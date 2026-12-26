@@ -61,7 +61,7 @@ registry 锁内 begin_attach(shmid)
   -> nattch +1，登记不可伪造 token，返回段快照
 释放 registry 锁
   -> MM 选择/预留 VA、映射共享页、TLB 处理
-成功 -> registry 锁内 finish_attach(token, task, base, readonly)
+成功 -> registry 锁内 finish_attach(token, aspace, base, readonly)
 失败 -> 先撤销已建 PTE，再 cancel_attach_reservation(token)
 ```
 
@@ -80,18 +80,14 @@ PTE 仍引用时返回 frame allocator。
 3. unmap 成功后 registry 锁内 `detach`，递减 `nattch`；
 4. 若这是已删除段最后一个 attachment，registry 才释放物理帧。
 
-不能先 detach 再 unmap。任务 exit/exec 也应逐 attachment 采用同样顺序；地址空间句柄已经
-无效时只能在上层证明页表整体销毁已不再引用这些帧，之后才可 `drop_task`。
-
-“地址空间销毁写回失败”类日志要先检查清理调用是否仍持有正确的旧 aspace handle，以及
-清理是否发生在地址空间最终销毁之前；SHM registry 本身不应写回文件页。
+不能先 detach 再 unmap。退出或 exec 可能只释放一个持有者。`drop_address_space`
+由最后一个地址空间持有者负责调用，`CLONE_VM` 共享者仍在用时保留登记。
 
 ## 7. fork 事务
 
-地址空间 fork 根据 `External` VMA 原样复制共享 PTE，且不增减通用 frame 引用；随后
-`fork_task(parent, child)` 只复制 attachment 元数据并为每段增加 `nattch`，不再重复替换
-子地址空间 PTE。registry 当前对 `nattch` overflow 采用跳过策略，仍可能让子页表与 attachment
-表不完整；后续应把元数据复制改成全有或全无的可失败事务。
+私有 fork 依据 `External` VMA 复制共享 PTE。`fork_address_space(parent, child)` 按段统计新增引用，
+先检查所有 `nattch` 增量和子地址空间键，校验失败时原表不变。`MappingGuard::snapshot`
+覆盖页表和登记的复制过程。`CLONE_VM` 不再重复登记，见[共享规则](../../readme.md)。
 
 ## 8. 锁顺序和内存分配
 
@@ -122,7 +118,7 @@ PTE 仍引用时返回 frame allocator。
 
 - 段永久不释放：核对 reservations、attachments 和 `nattch` 三者；
 - frame already-free：检查 MM 是否错误 dealloc 共享页，或 detach 是否重复；
-- 页表仍映射但段消失：检查是否先 detach/drop_task 后 unmap；
+- 页表仍映射但段消失：检查是否先 detach/drop_address_space 后 unmap；
 - fork/exec 后增长：检查失败回滚与旧地址空间清理顺序；
 - 同 key 查到已删除段：检查 `IPC_RMID` 是否同步移除 key_index；
 - `/proc` 观测卡住：检查是否持 registry 锁格式化或复制大 pages 向量。

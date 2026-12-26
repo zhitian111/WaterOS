@@ -80,14 +80,16 @@ pub(crate) fn sys_shmget(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EINVAL);
     }
     let credentials = cred::current_credentials();
+    let pid = process_id();
+    let created = now_seconds();
     match ipc::shm::registry().lock()
                               .create_or_get_with_metadata(key,
                                                           size,
                                                           flags,
                                                           credentials.effective_uid.0,
                                                           credentials.effective_gid.0,
-                                                          process_id(),
-                                                          now_seconds())
+                                                          pid,
+                                                          created)
     {
         Ok(shmid) => UserRet::from_success(shmid),
         Err(error) => UserRet::from_error(shm_error_to_errno(error)),
@@ -156,6 +158,7 @@ pub(crate) fn sys_shmctl(args : SyscallArgs) -> UserRet {
             } else {
                 let update = copy_from_user_struct::<Shmid64Ds>(pointer);
                 update.and_then(|update| {
+                    let changed = now_seconds();
                     let mut registry = ipc::shm::registry().lock();
                     let segment = registry.segment_info(shmid).map_err(shm_error_to_errno)?;
                     if !permissions(&segment).administer(&credentials) {
@@ -165,7 +168,7 @@ pub(crate) fn sys_shmctl(args : SyscallArgs) -> UserRet {
                                                 update.perm.uid,
                                                 update.perm.gid,
                                                 update.perm.mode as usize,
-                                                now_seconds())
+                                                changed)
                             .map_err(shm_error_to_errno)?;
                     Ok(0)
                 })
@@ -286,14 +289,12 @@ pub(crate) fn sys_shmat(args : SyscallArgs) -> UserRet {
                                readonly,
                                pages : segment.pages };
 
-    match ipc::shm::registry().lock()
-                              .finish_attach_with_metadata(&reservation,
-                                                           handle,
-                                                           base,
-                                                           readonly,
-                                                           process_id(),
-                                                           now_seconds())
-    {
+    // match 的临时锁守卫会活到整个分支结束。必须先释放锁，错误路径才可解除映射并取消预留。
+    let pid = process_id();
+    let attached = now_seconds();
+    let result = ipc::shm::registry().lock()
+        .finish_attach_with_metadata(&reservation, handle, base, readonly, pid, attached);
+    match result {
         Ok(_) => UserRet::from_success(base),
         Err(error) => {
             let _ = unmap_shared_range(handle, &info);
@@ -335,11 +336,9 @@ pub(crate) fn sys_shmdt(args : SyscallArgs) -> UserRet {
     if let Err(error) = unmap_shared_range(handle, &info) {
         return UserRet::from_error(error);
     }
-    match ipc::shm::registry().lock()
-                              .detach_with_metadata(handle,
-                                                    base,
-                                                    process_id(),
-                                                    now_seconds()) {
+    let pid = process_id();
+    let detached = now_seconds();
+    match ipc::shm::registry().lock().detach_with_metadata(handle, base, pid, detached) {
         Ok(_) => UserRet::from_success(0),
         Err(error) => UserRet::from_error(shm_error_to_errno(error)),
     }

@@ -2,7 +2,7 @@
 
 [IPC 总览](../../../README.md) · [MM API](../../../../wateros-mm/mm-api/api-v0/README.md)
 
-该实现拥有 SysV SHM 的 key/id/权限/时间/attachment 元数据与普通物理帧。syscall/MM 选择用户 VA、安装 external PTE、撤销映射和 TLB；registry 不保存地址空间 handle。`ShmSegment.pages` 是唯一物理 owner，所有快照里的 PPN 只是映射清单，调用方绝不能 dealloc。
+该实现拥有 SysV SHM 的 key/id/权限/时间/attachment 元数据与普通物理帧。syscall/MM 选择用户 VA、安装 external PTE、撤销映射和 TLB；registry 用地址空间 handle 作索引，生命周期由 task 管理。`ShmSegment.pages` 是唯一物理 owner，所有快照里的 PPN 只是映射清单，调用方绝不能 dealloc。
 
 ## Registry 状态
 
@@ -10,7 +10,7 @@
 
 - `segments: BTreeMap<ShmId, ShmSegment>` 是 owner 主表；
 - `key_index` 只含未 RMID 且非 IPC_PRIVATE 的 key；
-- `attachments: TaskId -> Vec<(shmid,base,size,readonly)>`；
+- `attachments: aspace -> Vec<(shmid,base,size,readonly)>`；
 - `attach_reservations: token -> shmid` 保护映射中窗口；
 - 两个 next id wrapping 线性探测，跳过 0。
 
@@ -24,7 +24,7 @@
 
 `create_or_get` 在持全局 SHM registry 锁时分配并清零整个段，大段可长时间阻塞所有 shmget/shmat/shmdt/exit，并形成 SHM→frame allocator 锁序。可靠事务应：锁内检查 key并登记 Creating token → 解锁分配/清零 → 重锁验证 key/token并提交；并发 create 的等待/失败语义要明确。
 
-`segment_info`、`attachment_info`、`task_attachments`、`segment_infos` 都 clone 整个 pages Vec，且大多在 registry 锁内用不可失败分配。`sys_shmat` 目前先 `segment_info` 做权限，再 `begin_attach` 内部又 clone 一次，形成重复临时页号数组。大 SHM 下会推高固定 kernel heap。可把权限检查与 begin 合并，并用 `Arc<[PhysPageNum]>`/引用计数 backing 避免每次复制。
+`segment_info`、`attachment_info`、`attachments_for_space`、`segment_infos` 都 clone 整个 pages Vec，且大多在 registry 锁内用不可失败分配。`sys_shmat` 目前先 `segment_info` 做权限，再 `begin_attach` 内部又 clone 一次，形成重复临时页号数组。大 SHM 下会推高固定 kernel heap。可把权限检查与 begin 合并，并用 `Arc<[PhysPageNum]>`/引用计数 backing 避免每次复制。
 
 ## 两阶段 attach
 
@@ -38,19 +38,20 @@ begin_attach
 
 把“正在 MM 映射”计入 nattch 可防并发 RMID 释放帧。token 字段私有，finish/cancel 校验 `(id,shmid)`，必须恰好一次。
 
-`finish_attach` 先构造 pages clone，再向 task attachment Vec push，最后删除 reservation；clone/push 都可能 heap panic。若改成 fallible 操作，失败必须保留 reservation 供 caller cancel，不能先删 token或少减 nattch。
+`finish_attach` 先构造 pages clone，再向地址空间的 attachment Vec push，最后删除 reservation；clone/push 都可能 heap panic。若改成 fallible 操作，失败必须保留 reservation 供 caller cancel，不能先删 token或少减 nattch。
 
 `SHM_REMAP` 可能先破坏目标旧映射，整个流程不是天然事务，MM 手册中的 FIXED 风险同样适用。
 
-detach 正确链是 registry `attachment_info` 快照 → 解锁 → `unmap_shared_range` → 重锁 `detach`。若 unmap 失败，attachment/nattch 保留；若 detach 在成功 unmap 后异常失败，则 registry 与页表不一致，源码假定同一 task 不会并发修改。
+detach 正确链是 registry `attachment_info` 快照 → 解锁 → `unmap_shared_range` → 重锁 `detach`。若 unmap 失败，attachment/nattch 保留；若 detach 在成功 unmap 后异常失败，则 registry 与页表不一致，`MappingGuard::change` 排除同一地址空间上的并发映射修改。
 
 `detach_attachment` 与 cancel 使用 `saturating_sub`，可能掩盖计数下溢；正常不变量应使用 checked_sub 并记录严重错误，而不是把 0 保持为 0 后继续释放段。
 
 ## fork、exec、exit
 
-`fork_task` 在 registry 锁内 clone 父 attachment、逐段 nattch++ 并向 child Vec push；地址空间 fork 已依据 `External` VMA 复制 PTE，syscall 不再逐项替换或复制 pages 快照。遇单段 nattch overflow仍只跳过该 attachment，不使整个 fork 失败，可能导致子页表与 SHM registry 不完整；Vec clone/push也不可失败。应把 registry 复制改成可失败 reservation transaction，全部元数据预留成功后一次提交。
+`fork_address_space` 在 registry 锁内按 segment 汇总增量，先统一检查溢出，再复制 attachment 并计数。
+所有通过 `CLONE_VM` 创建的共享者使用同一地址空间键。最后一个映像所有者通过 `drop_address_space`
+注销登记。完整时序见 [API 手册](../../shm-api/api-v0/README.md)。
 
-exec/exit 对旧 aspace先 snapshot attachments，逐个成功 unmap 后 detach。若 aspace handle=0，当前直接 drop_task 元数据；这只在地址空间已经由其它路径彻底销毁、external PTE不会再引用 frame 时安全。
 
 ## 删除与锁序
 

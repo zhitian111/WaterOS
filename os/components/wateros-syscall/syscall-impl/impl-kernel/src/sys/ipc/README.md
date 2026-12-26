@@ -17,7 +17,7 @@ waitqueue 机制来自 `wateros-ipc`；signalfd/eventfd、SysV message/semaphore
 | `futex.rs` | 私有/共享 key 转换和命令解码 | waiter 真状态在 `ipc::futex`，key 必须跨进程稳定 |
 | `robust.rs` | 每 task robust-list head | exec/exit 遍历 owner-died 并 wake |
 | `eventfd.rs` | 64 位 counter、semaphore 模式和 waiter | counter 上限、阻塞/非阻塞、poll 一致 |
-| `shm.rs` | SysV SHM ABI 与每 task attachment | segment frame 由 IPC 所有，MM 只映射外部页 |
+| `shm.rs` | SysV SHM ABI 与地址空间 attachment | segment frame 由 IPC 所有，MM 只映射外部页 |
 | `sysv_msg.rs` | `MESSAGE_REGISTRY`、queue、message reservation | 全局锁外复制/睡眠，reservation 防重复消费 |
 | `sysv_sem.rs` | `SEMAPHORES`、set values/wait counts/SEM_UNDO | 整组 semop 先模拟后原子提交 |
 | `kill_target.rs` | pid/tid/process-group 目标解析 | 权限由 credential + signal 规则决定 |
@@ -95,8 +95,10 @@ task 退出路径必须调用 `sysv_sem::task_exit` 回放 undo；这已由 task
 ## SHM 页面所有权
 
 SHM segment 拥有物理 frame；`shmat` 在地址空间登记外部映射，普通 MM unmap/destroy 不得把 frame
-交回通用分配器。`shm.rs` 维护每 task attachment，使 fork 可复制 attachment，shmdt/exit 可解除映射，
-segment 在 `IPC_RMID` 且最后 attach 消失后回收。
+交回通用分配器。`shm.rs` 按地址空间登记映射。`CLONE_VM` 共用一份登记，
+私有 fork 在快照保护下复制登记。最后一个地址空间所有者离开后解除绑定。
+`shmat` 先在锁内预留，锁外安装页表，再在锁内提交。提交结果先保存到局部变量，
+释放 registry 锁后再判断是否需要撤销页表并重新加锁取消预留。
 
 ## 阻塞和锁规则
 
