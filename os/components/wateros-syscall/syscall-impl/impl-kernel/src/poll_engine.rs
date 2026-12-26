@@ -1,6 +1,5 @@
 //! 共享 `poll` / `ppoll` / `pselect6` / `select` 就绪扫描与阻塞等待。
 
-//! 本模块代码由AI完成
 extern crate alloc;
 
 use api_v0::ErrNo;
@@ -14,27 +13,20 @@ use wateros_base_config::task::SCHED_TIMER_PERIOD_MS;
 use crate::socket_fd;
 use crate::user_copy::{copy_from_user_array, copy_from_user_struct, copy_to_user_struct};
 
-// 本变量代码由AI完成
 pub(crate) const POLLIN : i16 = 0x001;
-// 本变量代码由AI完成
 pub(crate) const POLLOUT : i16 = 0x004;
 pub(crate) const POLLPRI : i16 = 0x002;
 pub(crate) const POLLRDHUP : i16 = 0x2000;
-// 本变量代码由AI完成
 pub(crate) const POLLERR : i16 = 0x008;
-// 本变量代码由AI完成
 pub(crate) const POLLHUP : i16 = 0x010;
-// 本变量代码由AI完成
 pub(crate) const POLLNVAL : i16 = 0x020;
 
-// 本变量代码由AI完成
 pub(crate) const FD_SETSIZE : usize = 1024;
 const FD_SET_WORDS : usize = FD_SETSIZE / 64;
 const SOCKET_READY_YIELD_SPINS : usize = 4;
 
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
-// 本结构代码由AI完成
 pub(crate) struct PollFd {
     /// 被监视的文件描述符。
     pub fd : i32,
@@ -46,7 +38,6 @@ pub(crate) struct PollFd {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-// 本结构代码由AI完成
 pub(crate) struct UserTimespec {
     /// 秒数；超时接口拒绝负值。
     pub sec : isize,
@@ -274,9 +265,11 @@ fn poll_socket_revents_for_ref(socket : &network::SocketRef, events : i16) -> i1
     revents
 }
 
-// 本方法代码由AI完成
-pub(crate) fn poll_revents_fd(fd : usize, events : i16) -> i16 {
-    poll_revents_fd_with_socket(fd, events, socket_fd::lookup(fd))
+pub(crate) fn poll_revents_lease(lease : &vfs::fd::FdIoLease, events : i16) -> i16 {
+    if let Some(socket) = socket_fd::lookup_lease(lease) {
+        return poll_socket_revents_for_ref(&socket, events);
+    }
+    lease.with_io(|handle| handle.poll_revents(events)).unwrap_or(POLLNVAL)
 }
 
 fn poll_revents_fd_with_socket(fd : usize,
@@ -417,7 +410,6 @@ fn poll_block_until_ready(pollfds : PollSet,
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn do_poll_with_deadline(fds_ptr : usize,
                                     nfds : usize,
                                     deadline : PollDeadline)
@@ -740,7 +732,6 @@ fn poll_block_fd_sets(inputs : FdSetInputs,
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn do_pselect_with_deadline(nfds : usize,
                                        readfds_ptr : usize,
                                        writefds_ptr : usize,

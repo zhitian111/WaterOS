@@ -7,6 +7,7 @@
 
 ## 按目的选择
 
+- [运行内核接口回归](../workflows/kernel-design.md)，使用 `scripts/testing/kernel_design_smoke.py`。
 - [验证 initramfs、换根和比赛队列](../workflows/initramfs.md)，使用 `scripts/testing/initramfs_smoke.py`。
 - Makefile 设计、参数传播、目标分层与扩展约定：[`makefile.md`](./makefile.md)。
 - 脚本选型、直接调用场景与状态影响：[`scripts/README.md`](./scripts/README.md)。

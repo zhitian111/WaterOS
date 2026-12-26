@@ -4,7 +4,7 @@
 [VFS](../../../../../../wateros-vfs/README.md)
 
 本目录负责 Linux socket ABI。IPv4 TCP/UDP 的协议状态属于 `wateros-network`/smoltcp，fd 生命周期属于
-VFS；AF_UNIX 目前由 impl-kernel 根目录的 `unix_sock.rs` 维护独立 registry 和 VFS handle。
+VFS；AF_UNIX 目前由 impl-kernel 根目录的 `unix_sock.rs` 维护地址绑定和 VFS handle。
 
 ## 文件地图
 
@@ -17,7 +17,7 @@ VFS；AF_UNIX 目前由 impl-kernel 根目录的 `unix_sock.rs` 维护独立 reg
 | `sockname.rs` / `sockopt.rs` / `shutdown.rs` | 查询、option、半关闭 |
 | `../../socket_fd.rs` | fd handle 到 `SocketRef`、共享 status flags |
 | `../../socket_block.rs` | NONBLOCK/EINTR/tick sleep 的统一重试 |
-| `../../unix_sock.rs` | AF_UNIX bound path、accept queue、datagram inbox、每任务 fd side table |
+| `../../unix_sock.rs` | AF_UNIX bound path、accept queue、datagram inbox |
 
 ## socket 创建与回滚
 
@@ -27,10 +27,9 @@ flowchart TD
     B --> C{family}
     C -->|AF_INET| D[network::stack 创建 TCP/UDP SocketRef]
     C -->|AF_UNIX| E[alloc_unix_socket]
-    D --> F[构造 VfsIoHandle 并 alloc_fd]
+    D --> F[构造含 NONBLOCK 的 VFS 句柄]
     E --> F
-    F --> G[设置 OFD NONBLOCK 和 descriptor CLOEXEC]
-    G -->|失败| H[close_fd + 删除 side registration]
+    F --> G[install_fd 同时发布描述符与 CLOEXEC]
 ```
 
 family/type/protocol 的区别对应 `EAFNOSUPPORT/EPROTONOSUPPORT/ESOCKTNOSUPPORT` 等错误，不能统一
@@ -47,9 +46,9 @@ signal。任何 socket/stack 锁必须在睡眠和用户复制前释放。
 
 ## AF_UNIX 特有生命周期
 
-`unix_sock.rs` 的 `FD_TABLE` 以 `(task_id,fd)` 关联 `UnixSockRef`，`BOUND` 保存 pathname/abstract endpoint，
-stream 有 accept queue，datagram 有有界 inbox。dup、fork、close、exec、exit 必须同步 side registration；
-相关入口是 `duplicate_registration/copy_fds_from_parent/unregister/drop_task`。
+`UnixSocketHandle` 持有端点。通过 VFS 取得一次端点引用后，阻塞期间不会因 fd 复用改用其他对象。
+`BOUND` 仅保存 pathname/abstract 地址、accept 队列与数据报收件箱。最后一份引用释放时撤销地址绑定，
+离开地址表锁后再关闭收件箱。
 
 新增 SCM_RIGHTS 等功能时，消息必须持有被传递 handle 的引用，并在接收成功时原子安装 fd；复制失败、
 队列删除和接收进程退出都要释放引用，不能只传递整数 fd。

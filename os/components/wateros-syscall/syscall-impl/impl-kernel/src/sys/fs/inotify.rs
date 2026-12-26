@@ -56,7 +56,6 @@ const IN_ALL_EVENTS : u32 = 0x0000_0fff;
 
 const IN_NONBLOCK : usize = 0o0004000;
 const IN_CLOEXEC : usize = 0o2000000;
-const FD_CLOEXEC : usize = 1;
 const POLLIN : i16 = 0x001;
 const EVENT_HEADER_LEN : usize = 16;
 const MAX_QUEUED_EVENTS : usize = 4096;
@@ -483,19 +482,9 @@ pub(crate) fn sys_inotify_init1(args : SyscallArgs) -> UserRet {
     if flags & !(IN_NONBLOCK | IN_CLOEXEC) != 0 {
         return UserRet::from_error(ErrNo::EINVAL);
     }
-    let fd_number = match fd::alloc_fd(Box::new(InotifyHandle {
+    crate::vfs_util::install_fd(Box::new(InotifyHandle {
         state : InotifyState::new(flags & IN_NONBLOCK != 0),
-    })) {
-        Ok(fd_number) => fd_number,
-        Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
-    };
-    if flags & IN_CLOEXEC != 0 {
-        if let Err(error) = fd::set_fd_flags(fd_number, FD_CLOEXEC) {
-            let _ = fd::close_fd(fd_number);
-            return UserRet::from_error(vfs_error_to_errno(error));
-        }
-    }
-    UserRet::from_success(fd_number)
+    }), flags & IN_CLOEXEC != 0)
 }
 
 pub(crate) fn sys_inotify_add_watch(args : SyscallArgs) -> UserRet {

@@ -11,15 +11,12 @@ use vfs::{
         VfsCopyProgress, VfsError, VfsIoHandle, VfsMetadata, VfsNodeType, VfsPreparedRead,
         VfsReadFinish, VfsReadLease, VfsResult,
     },
-    fd,
 };
 
-use crate::vfs_util::vfs_error_to_errno;
 
 const EFD_SEMAPHORE : usize = 1;
 const EFD_NONBLOCK : usize = 0o0004000;
 const EFD_CLOEXEC : usize = 0o2000000;
-const FD_CLOEXEC : usize = 1;
 const POLLIN : i16 = 0x001;
 const POLLOUT : i16 = 0x004;
 const MAX_COUNTER : u64 = u64::MAX - 1;
@@ -359,15 +356,5 @@ pub(crate) fn sys_eventfd2(args : SyscallArgs) -> UserRet {
     let handle = EventFdHandle::new(initial,
                                     flags & EFD_NONBLOCK != 0,
                                     flags & EFD_SEMAPHORE != 0);
-    let event_fd = match fd::alloc_fd(Box::new(handle)) {
-        Ok(fd) => fd,
-        Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
-    };
-    if flags & EFD_CLOEXEC != 0 {
-        if let Err(error) = fd::set_fd_flags(event_fd, FD_CLOEXEC) {
-            let _ = fd::close_fd(event_fd);
-            return UserRet::from_error(vfs_error_to_errno(error));
-        }
-    }
-    UserRet::from_success(event_fd)
+    crate::vfs_util::install_fd(Box::new(handle), flags & EFD_CLOEXEC != 0)
 }

@@ -541,7 +541,8 @@ pub trait VfsIoHandle: Send + VfsHandleAny {
         Err(VfsError::Unsupported)
     }
 
-    /// 复制本句柄为新的独立 fd 对象（`dup` / `fork` 继承）。
+    /// 获取可独立加锁的临时 I/O 句柄，供阻塞操作、映射等使用。
+    /// 副本应保留底层资源及需要共享的偏移和状态。dup 和 fork 直接共享原 OFD。
     fn duplicate(&self) -> VfsResult<Box<dyn VfsIoHandle>> {
         Err(VfsError::Unsupported)
     }

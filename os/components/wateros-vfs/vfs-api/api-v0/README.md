@@ -22,7 +22,9 @@
 2. 稳定节点身份是 `(mount_generation, mount_id, node_id, content version)`；打开后即使路径删除，句柄仍可持有节点。
 3. open file description（OFD）保存共享 offset/status flags。一次 `open` 新建 OFD，`dup` 与普通 fork 共享它；`FD_CLOEXEC` 属于 fd slot，不属于 OFD。
 
-因此，不能以路径字符串代替已打开文件的永久身份，也不能为 dup 后每个 fd 各自保存 offset。
+`VfsIoHandle::duplicate` 用于需要独立临时句柄的 I/O 或映射。描述符别名直接共享原 OFD，
+无需后端支持 duplicate。等待集合可通过 [fd 会话](../../vfs-impl/impl-fd-session/README.md)
+提供的弱租约区分同一 fd 号的不同打开实例。
 
 ## prepared read 契约
 

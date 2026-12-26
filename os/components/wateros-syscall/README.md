@@ -12,7 +12,7 @@ socket 的长期状态；这些分别属于 VFS、task、MM、IPC 与 network。
 转成一次可失败的内核事务：先按 generic64 调用号选择 handler，再验证标志、长度、对齐和
 用户指针，随后调用 VFS、MM、task、IPC 或网络等真正持有状态的子系统。各层错误在边界处
 收敛为 Linux 风格的 `-errno`，读写类调用则保留已完成的部分传输，避免跨页 fault 丢失可见
-进度。它还为 epoll、poll 和 AF_UNIX 维护 ABI 所需的少量附属登记，并把信号中断、可重启调用
+进度。它还负责就绪扫描和 AF_UNIX 地址管理，并把信号中断、可重启调用
 和退出清理接回 trap、调度与生命周期路径；这些适配不改变下游组件对资源、锁和唤醒的所有权。
 
 ## 定位和配置
@@ -46,8 +46,8 @@ VFS、IPC、cred、TTY、network、platform 和 klog。两种已支持架构共�
 | `ErrNo`、`KernelResult<T>`、`UserRet` | `api-v0/src/{errno,return_value}.rs` 的边界类型 | errno 在内核中始终为正；仅以 `UserRet` 在最后一步编码为非负成功值或 `-errno`，避免重复取负。 |
 | 号表 | `syscall_nr_dispatch.rs` 的编译期 `ARG_SYSCALL_TABLE` 与 `SPECIAL_SYSCALL_TABLE` | 表长是 `EPOLL_PWAIT2 + 1`；普通 handler 返回 `UserRet`，签名特殊者经第二表适配；越界和空槽恒为 `ENOSYS`。 |
 | 用户写入进度 | `user_copy.rs` 的 `UserWriteProgress` 临时值 | 同时携带已复制字节和可选错误，供读取类 syscall 先提交已成功部分，避免把跨页 fault 伪装成全量成功。 |
-| epoll 实例与登记表 | `epoll_fd.rs`：`Arc<Mutex<EpollInstance>>`，全局 `EPOLL_FD_REGISTRY: Mutex<_>` | `interests` 保存 fd 与 edge/oneshot 状态；匿名 handle 以 `handle_refs` 的 AcqRel 递减至零时清空兴趣项。登记表按 task id 映射，并有 fork copy、线程共享和 task drop 钩子。 |
-| AF_UNIX 附属表 | `unix_sock.rs` 的全局绑定/FD 表和 `Arc<Mutex<...>>` socket 内部状态 | 仅保存 UNIX 域端点与 fd 的关联，关闭和重复 fd 时清理最后一个引用；inet socket 的 fd 生命周期刻意只由 VFS fd 表管理（`socket_fd.rs`）。 |
+| epoll 实例 | `epoll_fd.rs` 的 `EpollHandle` 持有共享实例 | 兴趣项以 fd 和原打开对象为键，以弱引用观察目标。成功交付事件后才更新边沿和一次性状态。 |
+| AF_UNIX 地址 | `unix_sock.rs` 的 `BOUND` 和 `UnixSocketHandle` | VFS 负责描述符生命周期。最后一个端点引用释放时撤销绑定。 |
 | poll 的短期上下文 | `poll_engine.rs` 的 `PollSet`、`PollDeadline` 与扫描上下文 | 只在一次 syscall 存活；从用户导入 pollfd、反复扫描并等待，不缓存 VFS 或 network 的就绪状态。 |
 
 ## 关键链路
@@ -181,9 +181,7 @@ fd 就绪并向用户回写，再短暂加锁更新 edge/oneshot 位，避免在
 
 本组件没有独立全局初始化入口；正确前提是 trap 已提取参数、当前 task/用户地址空间已建立，
 且由 feature 选择的 VFS、MM、IPC 等实现已完成启动。`syscall_nr_dispatch.rs` 的表为编译期常量；
-`NEXT_EPOLL_INODE` 仅以 Relaxed 分配匿名 inode 编号，epoll handle 引用计数用 Acquire/AcqRel
-决定最后一个 handle 的清理。任务复制、共享和回收路径调用 `epoll_fd::{copy_from_parent,
-share_from_parent,drop_task}`；退出时门面另提供 syscall 所有资源的 reaped-task 清理转发。
+`NEXT_EPOLL_INODE` 仅以 Relaxed 分配匿名 inode 编号。复制、共享和回收路径统一操作 VFS 描述符表。
 
 可观测性包括每次分发的 `sys::record_syscall()`、成功 I/O 的 `/proc/<pid>/io` 记账、futex 的
 trace 日志，以及可选 `user-copy-diagnostics`。后者在 RISC-V 和 LoongArch 记录地址空间 token
@@ -195,7 +193,7 @@ trace 日志，以及可选 `user-copy-diagnostics`。后者在 RISC-V 和 Loong
 - generic64 调用号常量并不意味着每个号都已实现；未登记或架构不适用调用稳定返回 `ENOSYS`。
 - 可自动重启的 syscall 是 `is_restartable_syscall_nr` 的显式集合，不应由调用者推断所有
   `EINTR` 都会重启。
-- epoll 的兴趣表与 AF_UNIX 附属登记是本层为 ABI/生命周期维护的状态；网络协议栈、VFS fd
+- epoll 的兴趣表与 AF_UNIX 地址登记是本层为 ABI/生命周期维护的状态；网络协议栈、VFS fd
   表、pipe/futex 等待队列及其唤醒正确性仍由各自组件负责。
 - poll 的等待实现会按 tick 反复扫描，并非宣称具备 Linux 所有事件驱动或公平性语义；文档仅
   描述 `poll_engine.rs` 现有的重扫、信号和 deadline 处理。

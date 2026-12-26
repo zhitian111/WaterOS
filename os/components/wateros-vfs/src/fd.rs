@@ -11,13 +11,10 @@ use api_v0::{
     VfsTerminalEndpoint,
 };
 use base::sync::MultiprocessorSafeCell;
-use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicUsize, Ordering};
-use impl_fd_session::PerTaskFdRegistry;
+use impl_fd_session::{FdSlotSnapshot, PerTaskFdRegistry, SharedIoHandle, WeakIoHandle};
 
-static mut FD_REGISTRY : MaybeUninit<MultiprocessorSafeCell<PerTaskFdRegistry>> =
-    MaybeUninit::uninit();
-static FD_REGISTRY_READY : AtomicUsize = AtomicUsize::new(0);
+static FD_REGISTRY : MultiprocessorSafeCell<PerTaskFdRegistry> =
+    MultiprocessorSafeCell::new(PerTaskFdRegistry::new());
 
 /// 全局文件描述符注册表的只读调试摘要。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,35 +33,100 @@ pub struct FdRegistryStats {
 /// 期间长期持有任务 fd 表锁。
 #[derive(Clone)]
 pub struct FdIoLease {
-    /// 共享打开文件描述，负责实际 I/O 和偏移。
-    handle : impl_fd_session::SharedIoHandle,
-    /// fd 槽位状态标志。
+    handle : SharedIoHandle,
     flags : u8,
-    /// 资源类别，用于区分普通文件、管道、socket 等。
-    resource_kind : VfsResourceKind,
-    /// 关联终端 ID；非终端为 `None`。
-    terminal_id : Option<tty::TerminalId>,
+}
+
+/// 等待集合持有的弱租约。它不保持文件打开，fd 复用也不会把它重定向到新文件。
+#[derive(Clone)]
+pub struct WeakFdIoLease {
+    handle : WeakIoHandle,
+    flags : u8,
+}
+
+impl WeakFdIoLease {
+    /// 尝试获得原 OFD 的强租约。描述符标志仍为注册时的快照。
+    pub fn upgrade(&self) -> Option<FdIoLease> {
+        Some(FdIoLease { handle : self.handle
+                                      .upgrade()?,
+                         flags : self.flags })
+    }
+
+    /// 用于内核内部比较的 OFD 身份，弱租约在时保持唯一，不能暴露给用户。
+    pub fn identity(&self) -> usize {
+        self.handle
+            .identity()
+    }
+
+    /// 仅检查强引用计数，不会触发最后一次 close。返回 false 时仍需检查 upgrade。
+    pub fn is_expired(&self) -> bool {
+        self.handle
+            .is_expired()
+    }
+}
+
+impl From<FdSlotSnapshot> for FdIoLease {
+    fn from(slot : FdSlotSnapshot) -> Self {
+        Self { flags : slot.flags(),
+               handle : slot.handle }
+    }
 }
 
 impl FdIoLease {
     pub fn flags(&self) -> u8 { self.flags }
 
-    pub fn resource_kind(&self) -> VfsResourceKind { self.resource_kind }
+    pub fn resource_kind(&self) -> VfsResourceKind {
+        self.handle
+            .resource_kind()
+    }
 
-    pub fn terminal_id(&self) -> Option<tty::TerminalId> { self.terminal_id }
+    pub fn terminal_id(&self) -> Option<tty::TerminalId> {
+        self.handle
+            .terminal_id()
+    }
 
     pub fn is_path_only(&self) -> bool {
-        self.flags & impl_fd_session::registry::FD_PATH_ONLY != 0
+        self.handle
+            .is_path_only()
+    }
+
+    /// 放弃所有权前，可将原 OFD 的弱引用交给 epoll 等观察者。
+    pub fn downgrade(&self) -> WeakFdIoLease {
+        WeakFdIoLease { handle : self.handle
+                                     .downgrade(),
+                        flags : self.flags }
+    }
+
+    /// 在 OFD 锁内从具体句柄提取自有状态，例如克隆内部 Arc。类型不符返回 None。
+    /// 闭包不得等待、发起 I/O、访问用户指针或递归获取同一 OFD。
+    pub fn handle_state<T : VfsIoHandle + 'static, R>(&self,
+                                                      project : impl FnOnce(&T) -> R)
+                                                      -> VfsResult<Option<R>> {
+        self.with_io(|handle| {
+                Ok(handle.as_any()
+                         .downcast_ref::<T>()
+                         .map(project))
+            })
+    }
+
+    /// 在锁外操作该 OFD 的临时句柄。适用于 poll 等待和可阻塞的写入。
+    pub fn with_io_detached<R>(&self,
+                               f : impl FnOnce(&mut (dyn VfsIoHandle + '_)) -> VfsResult<R>)
+                               -> VfsResult<R> {
+        self.handle
+            .with_io_detached(f)
     }
 
     pub fn with_io<R>(&self,
                       f : impl FnOnce(&mut (dyn VfsIoHandle + '_)) -> VfsResult<R>)
                       -> VfsResult<R> {
-        self.handle.with_io(f)
+        self.handle
+            .with_io(f)
     }
 
     pub fn prepare_read(&self, max_len : usize) -> VfsResult<Box<dyn VfsPreparedRead>> {
-        self.handle.prepare_read(max_len)
+        self.handle
+            .prepare_read(max_len)
     }
 
     pub fn pty_endpoint(&self) -> VfsResult<Option<tty::PtyEndpointHandle>> {
@@ -75,22 +137,15 @@ impl FdIoLease {
 /// 在一次 registry 查找中取得 I/O syscall 所需的全部 fd 槽状态。
 pub fn current_io_lease(fd : usize) -> VfsResult<FdIoLease> {
     let task_id = current_task_id()?;
-    let slot = with_fd_registry(|registry| registry.fd_slot_for_task(task_id, fd))?;
-    Ok(FdIoLease { handle : slot.handle,
-                   flags : slot.flags,
-                   resource_kind : slot.resource_kind,
-                   terminal_id : slot.terminal_id })
+    with_registry(|registry| registry.fd_slot_for_task(task_id, fd)).map(FdIoLease::from)
 }
 
-/// 全局 per-task fd 注册表（自旋锁保护）。
-pub fn registry() -> &'static MultiprocessorSafeCell<PerTaskFdRegistry> {
-    if FD_REGISTRY_READY.load(Ordering::Acquire) == 0 {
-        unsafe {
-            FD_REGISTRY.write(MultiprocessorSafeCell::new(PerTaskFdRegistry::new()));
-        }
-        FD_REGISTRY_READY.store(1, Ordering::Release);
-    }
-    unsafe { &*FD_REGISTRY.as_ptr() }
+/// 仅查找一次当前 fd 的稳定租约，类型不匹配返回 Ok(None)，坏 fd 返回 BadFd。
+/// 闭包约束见 [FdIoLease::handle_state]。
+pub fn current_handle_state<T : VfsIoHandle + 'static, R>(fd : usize,
+                                                          project : impl FnOnce(&T) -> R)
+                                                          -> VfsResult<Option<R>> {
+    current_io_lease(fd)?.handle_state(project)
 }
 
 /// 当前任务 id；无运行任务时 [`VfsError::NoTask`]。
@@ -110,9 +165,9 @@ pub fn poll_console_input_once() -> (bool, Option<tty::TtyControlEvent>) {
 /// 在“本核不可抢占 + 跨核互斥”的临界区内访问 fd 注册表。
 ///
 /// 闭包内只应执行短小的注册表操作；不要阻塞，也不要调用可能再次访问 fd 表的代码。
-pub fn with_registry<R>(f : impl FnOnce(&mut PerTaskFdRegistry) -> R) -> R {
+fn with_registry<R>(f : impl FnOnce(&mut PerTaskFdRegistry) -> R) -> R {
     impl_fd_session::with_interrupt_disabled(|| {
-        let cell = registry();
+        let cell = &FD_REGISTRY;
         let cpu = arch::cpu::current_cpu_id().raw();
         let object = cell as *const _ as usize;
         let mut registry = if debug::ENABLED {
@@ -139,10 +194,6 @@ pub fn with_registry<R>(f : impl FnOnce(&mut PerTaskFdRegistry) -> R) -> R {
 
 /// 返回全局 fd 表摘要；仅用于 dashboard 等低频诊断路径。
 pub fn registry_stats() -> FdRegistryStats {
-    // 观测不应改变系统状态：尚未有任何 fd 操作时不懒初始化注册表。
-    if FD_REGISTRY_READY.load(Ordering::Acquire) == 0 {
-        return FdRegistryStats::default();
-    }
     with_registry(|registry| {
         let (task_bindings, table_count, open_fd_count) = registry.debug_counts();
         FdRegistryStats { task_bindings,
@@ -153,9 +204,6 @@ pub fn registry_stats() -> FdRegistryStats {
 
 /// 返回指定任务当前打开的 fd 号快照。
 pub fn open_fds_for_task(task_id : task::TaskId) -> Vec<usize> {
-    if FD_REGISTRY_READY.load(Ordering::Acquire) == 0 {
-        return Vec::new();
-    }
     with_registry(|registry| registry.open_fds_for_task(task_id))
 }
 
@@ -166,138 +214,137 @@ pub fn open_fds_for_task(task_id : task::TaskId) -> Vec<usize> {
 /// `ttyname_r()` 依赖该链接识别控制终端。其余（管道/socket 等）保持 procfs 的
 /// `anon_inode` 占位符。
 pub fn fd_target_for_task(task_id : task::TaskId, fd : usize) -> Option<alloc::string::String> {
-    with_task_io(task_id, fd, |handle| {
-        Ok(match handle.special_device_info() {
-            Some(VfsSpecialDeviceInfo::Terminal(info)) => match info.endpoint {
-                VfsTerminalEndpoint::PtySlave => {
-                    info.pty_number
-                        .map(|number| alloc::format!("/dev/pts/{number}"))
-                }
-                VfsTerminalEndpoint::PtyMaster => Some(alloc::string::String::from("/dev/ptmx")),
-                VfsTerminalEndpoint::Console => Some(alloc::string::String::from("/dev/console")),
-            },
-            _ => handle.backing_path()
-                       .map(alloc::string::String::from)
-                       .or_else(|| handle.linked_tmpfile_path()),
-        })
-    }).ok()
+    let io = with_registry(|registry| registry.existing_handle(task_id, fd)).ok()?;
+    io.with_io(|handle| {
+          Ok(match handle.special_device_info() {
+              Some(VfsSpecialDeviceInfo::Terminal(info)) => match info.endpoint {
+                  VfsTerminalEndpoint::PtySlave => {
+                      info.pty_number
+                          .map(|number| alloc::format!("/dev/pts/{number}"))
+                  }
+                  VfsTerminalEndpoint::PtyMaster => Some(alloc::string::String::from("/dev/ptmx")),
+                  VfsTerminalEndpoint::Console => Some(alloc::string::String::from("/dev/console")),
+              },
+              _ => handle.backing_path()
+                         .map(alloc::string::String::from)
+                         .or_else(|| handle.linked_tmpfile_path()),
+          })
+      })
+      .ok()
       .flatten()
 }
 
-fn with_fd_registry<R>(f : impl FnOnce(&mut PerTaskFdRegistry) -> VfsResult<R>) -> VfsResult<R> {
-    with_registry(f)
-}
-
-/// 在持有注册表锁的情况下执行 `f`（传入可变注册表与当前任务 id）。
-pub fn with_current_task<R>(f : impl FnOnce(&mut PerTaskFdRegistry, task::TaskId) -> VfsResult<R>)
-                            -> VfsResult<R> {
+fn with_current_task<R>(f : impl FnOnce(&mut PerTaskFdRegistry, task::TaskId) -> VfsResult<R>)
+                        -> VfsResult<R> {
     let task_id = current_task_id()?;
-    with_fd_registry(|reg| f(reg, task_id))
+    with_registry(|reg| f(reg, task_id))
 }
 
 /// 取当前任务下 fd 对应句柄的可变引用（内部已加锁）。
 pub fn with_current_io<R>(fd : usize,
                           f : impl FnOnce(&mut (dyn VfsIoHandle + '_)) -> VfsResult<R>)
                           -> VfsResult<R> {
-    let task_id = current_task_id()?;
-    with_task_io(task_id, fd, f)
+    current_io_lease(fd)?.with_io(f)
 }
 
-/// 在独立的临时句柄上执行可能阻塞的 I/O。
-///
-/// 普通 `with_current_io` 在闭包返回前会一直持有共享 fd 槽锁；pipe 写入或
-/// poll 等待会主动切换任务，单核下另一个线程若访问同一 fd 就会在该锁上
-/// 自旋，并因 trap 内中断关闭而无法让持锁线程恢复。这里先复制打开文件描述，
-/// 随后只持有临时句柄自己的锁；底层文件偏移、pipe 和 socket 状态仍按
-/// `duplicate()` 的语义共享。
+/// 在临时句柄上执行可能阻塞的 I/O，等待期间不持有全局注册表或 OFD 锁。
 pub fn with_current_io_detached<R>(fd : usize,
                                    f : impl FnOnce(&mut (dyn VfsIoHandle + '_)) -> VfsResult<R>)
                                    -> VfsResult<R> {
-    let task_id = current_task_id()?;
-    let handle = with_fd_registry(|registry| registry.duplicate_handle_for_task(task_id, fd))?;
-    handle.with_io(f)
+    current_io_lease(fd)?.with_io_detached(f)
 }
 
-/// 捕获预备顺序读，不持有 fd 槽锁。
-pub fn prepare_current_read(fd : usize,
-                            max_len : usize)
-                            -> VfsResult<Box<dyn api_v0::VfsPreparedRead>> {
-    let task_id = current_task_id()?;
-    let handle = with_fd_registry(|reg| reg.io_handle_for_task(task_id, fd))?;
-    handle.prepare_read(max_len)
+/// 捕获预备顺序读，等待和用户拷贝时不持有 OFD 锁。
+pub fn prepare_current_read(fd : usize, max_len : usize) -> VfsResult<Box<dyn VfsPreparedRead>> {
+    current_io_lease(fd)?.prepare_read(max_len)
 }
 
-fn with_task_io<R>(task_id : task::TaskId,
-                   fd : usize,
-                   f : impl FnOnce(&mut (dyn VfsIoHandle + '_)) -> VfsResult<R>)
-                   -> VfsResult<R> {
-    let handle = with_fd_registry(|reg| reg.io_handle_for_task(task_id, fd))?;
-    handle.with_io(f)
-}
-
-/// 为当前任务分配 fd。
+/// 为当前任务安装普通描述符。
 pub fn alloc_fd(handle : Box<dyn VfsIoHandle>) -> VfsResult<usize> {
-    with_current_task(|reg, task_id| reg.alloc_fd_for_task(task_id, handle))
+    alloc_fd_with_flags(handle, false, false)
 }
 
-/// 复制另一个任务 fd 表中的打开文件描述，供 `pidfd_getfd` 等内核接口使用。
-pub fn duplicate_fd_from_task(task_id : task::TaskId,
-                              fd : usize)
-                              -> VfsResult<Box<dyn VfsIoHandle>> {
-    with_fd_registry(|registry| registry.duplicate_io_for_task(task_id, fd))
+/// 创建打开文件描述并一次性发布编号和标志。错误时在锁外释放传入句柄。
+pub fn alloc_fd_with_flags(handle : Box<dyn VfsIoHandle>,
+                           cloexec : bool,
+                           path_only : bool)
+                           -> VfsResult<usize> {
+    let handle = SharedIoHandle::new(handle, path_only);
+    with_current_task(|reg, task| reg.install_fd(task, &handle, 0, cloexec))
 }
 
-// 本方法代码由AI完成
-fn release_locks_for_current_process(handle : &(dyn VfsIoHandle + '_)) {
+/// 预留两个编号，在注册表锁外回写用户内存，仅当回写成功时才同时发布。
+/// 外层错误表示分配或提交失败，内层保留回调的原始错误。回调不得更换当前任务的 fd 表。
+pub fn alloc_fd_pair_with<E>(first : Box<dyn VfsIoHandle>,
+                             second : Box<dyn VfsIoHandle>,
+                             cloexec : bool,
+                             writeback : impl FnOnce(usize, usize) -> Result<(), E>)
+                             -> VfsResult<Result<(), E>> {
+    let first = SharedIoHandle::new(first, false);
+    let second = SharedIoHandle::new(second, false);
+    let pair = with_current_task(|reg, task| reg.reserve_pair(task))?;
+    let (a, b) = pair.fds();
+    let result = writeback(a, b);
+    let commit = result.is_ok()
+                       .then_some((&first, &second, cloexec));
+    with_registry(|reg| reg.finish_pair(pair, commit))?;
+    Ok(result)
+}
+
+/// pidfd_getfd 在一次查表中复制目标任务的 OFD，直接安装为带 CLOEXEC 的本地 fd。
+/// 调用方负责检查跨进程权限。源表已消失或源 fd 已关闭时返回 BadFd。
+pub fn dup_fd_from_task(task_id : task::TaskId, fd : usize) -> VfsResult<usize> {
+    with_current_task(|reg, current| {
+        let source = reg.existing_handle(task_id, fd)?;
+        reg.install_fd(current, &source, 0, true)
+    })
+}
+
+/// POSIX 记录锁按进程和 inode 归属，关闭任意别名都应解锁；flock 在最后一次 OFD 释放时处理。
+fn release_process_locks(handle : &SharedIoHandle) {
     let Some(pid) = task::current_process_task_snapshot().map(|snap| snap.pid) else {
         return;
     };
-    let Ok(meta) = handle.metadata() else {
-        return;
-    };
-    let Some(key) = inode_key_from_metadata(&meta) else {
-        return;
-    };
-    release_process_inode_locks(pid, &key);
-    if let Some(owner) = handle.flock_owner_id() {
-        release_flock_owner(&key, owner);
+    if let Ok(meta) = handle.with_io(|io| io.metadata()) {
+        if let Some(key) = inode_key_from_metadata(&meta) {
+            release_process_inode_locks(pid, &key);
+        }
     }
 }
 
-/// 关闭当前任务的 fd（调用句柄 `close`）。
-pub fn close_fd(fd : usize) -> VfsResult<()> {
-    let task_id = current_task_id()?;
-    let handle = with_fd_registry(|reg| reg.take_fd_for_close(task_id, fd))?;
-    handle.with_io(|io| {
-              release_locks_for_current_process(io);
-              Ok(())
-          })?;
-    handle.close()
-}
-
-/// 关闭当前任务 fd 区间内所有已打开 fd；未打开 fd 按 Linux `close_range` 语义忽略。
-pub fn close_fd_range(first : usize,
-                      last : usize)
-                      -> VfsResult<(Vec<usize>, Vec<tty::TerminalId>)> {
-    let task_id = current_task_id()?;
-    let handles = with_fd_registry(|reg| reg.take_fd_range_for_close(task_id, first, last))?;
-    let mut closed = Vec::new();
+/// 在注册表锁外完成批量清理。已摘除的 fd 不可回滚，单个 close 失败也要清理其余槽位。
+fn close_handles(handles : Vec<SharedIoHandle>, release_locks : bool) -> Vec<tty::TerminalId> {
     let mut terminal_ids = Vec::new();
-    for (fd, handle) in handles {
-        handle.with_io(|io| {
-                  release_locks_for_current_process(io);
-                  if let Some(endpoint) = impl_fd_session::pty_endpoint_for_handle(io) {
-                      let id = endpoint.id();
-                      if !terminal_ids.contains(&id) {
-                          terminal_ids.push(id);
-                      }
-                  }
-                  Ok(())
-              })?;
-        handle.close()?;
-        closed.push(fd);
+    for handle in handles {
+        if let Some(id) = handle.terminal_id() {
+            if !terminal_ids.contains(&id) {
+                terminal_ids.push(id);
+            }
+        }
+        if release_locks {
+            release_process_locks(&handle);
+        }
+        if let Err(error) = handle.close() {
+            log::warn!("[vfs-fd] close failed: {error:?}");
+        }
     }
-    Ok((closed, terminal_ids))
+    terminal_ids
+}
+
+/// 原子摘除当前任务的 fd。在锁外释放进程记录锁并报告同步关闭错误，成功时返回被摘除的 PTY 编号。
+pub fn close_fd(fd : usize) -> VfsResult<Option<tty::TerminalId>> {
+    let handle = with_current_task(|reg, task| reg.take_fd_for_close(task, fd))?;
+    release_process_locks(&handle);
+    let terminal = handle.terminal_id();
+    handle.close()?;
+    Ok(terminal)
+}
+
+/// 关闭闭区间内所有已打开 fd，忽略空洞和单个 close 错误，返回需处理挂断事件的 PTY。
+pub fn close_fd_range(first : usize, last : usize) -> VfsResult<Vec<tty::TerminalId>> {
+    let task = current_task_id()?;
+    let handles = with_registry(|reg| reg.take_fd_range_for_close(task, first, last));
+    Ok(close_handles(handles, true))
 }
 
 /// 请求全部打开句柄写回脏数据。
@@ -343,37 +390,31 @@ pub fn current_fd_is_rtc(fd : usize) -> VfsResult<bool> {
 
 /// `dup(oldfd)`：复制到 ≥ `minfd` 的最低可用 fd。
 pub fn dup_fd(oldfd : usize, minfd : usize) -> VfsResult<usize> {
-    let task_id = current_task_id()?;
-    let dup_handle = with_fd_registry(|reg| reg.duplicate_handle_for_task(task_id, oldfd))?;
-    with_fd_registry(|reg| reg.install_dup_fd_for_task(task_id, minfd, dup_handle))
+    dup_fd_with_cloexec(oldfd, minfd, false)
 }
 
-/// `dup3(oldfd, newfd, cloexec)`。
-pub fn dup3_fd(oldfd : usize, newfd : usize, cloexec : bool) -> VfsResult<usize> {
-    let task_id = current_task_id()?;
+/// F_DUPFD / F_DUPFD_CLOEXEC 在同一个临界区内取源、分配编号并安装独立的描述符标志。
+pub fn dup_fd_with_cloexec(oldfd : usize, minfd : usize, cloexec : bool) -> VfsResult<usize> {
+    with_current_task(|reg, task| reg.dup_fd_for_task(task, oldfd, minfd, cloexec))
+}
+
+/// 指定编号的原子替换，返回被替换的 PTY 编号。
+pub fn dup3_fd(oldfd : usize, newfd : usize, cloexec : bool) -> VfsResult<Option<tty::TerminalId>> {
     if oldfd == newfd {
-        with_fd_registry(|reg| {
-            reg.io_handle_for_task(task_id, oldfd)
-               .map(|_| ())
-        })?;
-        if cloexec {
-            set_fd_flags(newfd, 1)?;
-        }
-        return Ok(newfd);
+        current_io_lease(oldfd)?;
+        return Ok(None);
     }
-    let dup_handle = with_fd_registry(|reg| reg.duplicate_handle_for_task(task_id, oldfd))?;
-    let (fd, displaced) = with_fd_registry(|registry| {
-        registry.install_dup3_fd_for_task(task_id, newfd, cloexec, dup_handle)
-    })?;
+    let displaced =
+        with_current_task(|reg, task| reg.dup3_fd_for_task(task, oldfd, newfd, cloexec))?;
+    let terminal = displaced.as_ref().and_then(SharedIoHandle::terminal_id);
     if let Some(handle) = displaced {
-        let _ = handle.with_io(|io| {
-                          release_locks_for_current_process(io);
-                          Ok(())
-                      });
-        // dup3 已经原子替换 fd；Linux 语义不向调用方报告被覆盖 fd 的 close 错误。
-        let _ = handle.close();
+        release_process_locks(&handle);
+        // 新槽位已经发布，不能用被覆盖对象的关闭错误否定这次替换。
+        if let Err(error) = handle.close() {
+            log::warn!("[vfs-fd] dup3 displaced close failed: {error:?}");
+        }
     }
-    Ok(fd)
+    Ok(terminal)
 }
 
 /// `fcntl(F_GETFD)`。
@@ -396,11 +437,6 @@ pub fn is_path_only_fd(fd : usize) -> VfsResult<bool> {
     with_current_task(|reg, task_id| reg.is_fd_path_only(task_id, fd))
 }
 
-/// 将 `fd` 标记为 `O_PATH` 句柄。
-pub fn set_path_only_fd(fd : usize) -> VfsResult<()> {
-    with_current_task(|reg, task_id| reg.set_fd_path_only(task_id, fd))
-}
-
 pub use impl_fd_session::file_lock::{
     flock_op, inode_key_from_metadata, posix_getlk, posix_setlk, release_flock_owner,
     release_process_all_locks, release_process_inode_locks, Flock, InodeKey, F_RDLCK, F_UNLCK,
@@ -412,265 +448,42 @@ pub fn init_child_fd_table(child_id : task::TaskId) {
     with_registry(|registry| registry.init_child_fd_table(child_id));
 }
 
-/// fork 时复制父任务 fd 表。
+/// fork 创建独立表，槽位快照写时复制，打开文件描述保持共享。
 pub fn copy_fd_table_from_parent(child_id : task::TaskId, parent_id : task::TaskId) {
-    let snapshot = with_registry(|registry| registry.fd_table_fork_snapshot(parent_id));
-    with_registry(|registry| registry.install_fd_table_fork_snapshot(child_id, snapshot));
+    let retired = with_registry(|reg| reg.copy_fd_table_from_parent(child_id, parent_id));
+    close_handles(retired, false);
 }
 
-/// thread clone 时共享父任务 fd 表。
+/// CLONE_FILES 共享整个描述符表，与是否共享 cwd 无关。
 pub fn share_fd_table_from_parent(child_id : task::TaskId, parent_id : task::TaskId) {
-    with_registry(|registry| registry.share_fd_table_from_parent(child_id, parent_id));
+    let retired = with_registry(|reg| reg.share_fd_table_from_parent(child_id, parent_id));
+    close_handles(retired, false);
 }
 
-/// `close_range(CLOSE_RANGE_UNSHARE)`：若当前任务与他人共享 fd 表，则先复制出独立 fd 表。
+/// CLOSE_RANGE_UNSHARE 在修改之前让当前任务脱离共享表，保持所有 OFD 身份。
 pub fn unshare_fd_table() -> VfsResult<()> {
-    let task_id = current_task_id()?;
-    with_fd_registry(|reg| reg.unshare_fd_table(task_id))
+    let task = current_task_id()?;
+    with_registry(|reg| reg.unshare_fd_table(task));
+    Ok(())
 }
 
-/// `execve` 前关闭带 `FD_CLOEXEC` 的 fd。
-pub fn close_cloexec_fds_for_current_task() -> VfsResult<(Vec<usize>, Vec<tty::TerminalId>)> {
-    let task_id = current_task_id()?;
-    let handles = with_registry(|registry| registry.take_cloexec_fds_for_task(task_id));
-    let mut closed = Vec::with_capacity(handles.len());
-    let mut terminal_ids = Vec::new();
-    for (fd, handle) in handles {
-        if let Some(id) = handle.terminal_id() {
-            if !terminal_ids.contains(&id) {
-                terminal_ids.push(id);
-            }
-        }
-        handle.close()?;
-        closed.push(fd);
-    }
-    Ok((closed, terminal_ids))
+/// exec 提交后分离共享表并摘除带 CLOEXEC 的槽位，返回需处理挂断事件的 PTY。
+pub fn close_cloexec_fds_for_current_task() -> VfsResult<Vec<tty::TerminalId>> {
+    let task = current_task_id()?;
+    let handles = with_registry(|reg| reg.take_cloexec_fds_for_task(task));
+    Ok(close_handles(handles, true))
 }
 
-/// 任务退出后释放 fd 表。
+/// 任务退出后释放表的成员引用。进程记录锁由退出路径按进程清理。
 pub fn drop_task_fd_table(task_id : task::TaskId) -> Vec<tty::TerminalId> {
-    let handles = with_registry(|registry| registry.drain_task_fd_table(task_id));
-    let mut terminal_ids = Vec::new();
-    for handle in handles {
-        if let Ok(Some(endpoint)) =
-            handle.with_io(|io| Ok(impl_fd_session::pty_endpoint_for_handle(io)))
-        {
-            if !terminal_ids.contains(&endpoint.id()) {
-                terminal_ids.push(endpoint.id());
-            }
-        }
-        if let Err(e) = handle.close() {
-            log::warn!("[vfs-fd] drop_task_fd_table task_id={task_id} close failed: {e:?}");
-        }
-    }
-    terminal_ids
+    let retired = with_registry(|registry| registry.drain_task_fd_table(task_id));
+    close_handles(retired, false)
 }
 
-/// bring-up：两任务 fd 表隔离、dup 与 fork 继承烟囱。
+mod tests;
+
+/// 使用独立注册表检查描述符、打开文件描述和等待对象的寿命。
 pub fn self_test() {
     impl_fd_session::test();
-    with_registry(|reg| {
-        let stdio_task : task::TaskId = 20;
-        assert!(reg.close_fd_for_task(stdio_task, api_v0::VFS_STDIN_FD)
-                   .is_ok());
-        assert!(reg.close_fd_for_task(stdio_task, api_v0::VFS_STDIN_FD)
-                   .is_err());
-        assert!(reg.io_handle_for_task(stdio_task, api_v0::VFS_STDIN_FD)
-                   .is_err());
-        let reused_stdin = reg.alloc_fd_for_task(stdio_task, stdio_replacement_handle())
-                              .expect("alloc stdio");
-        assert_eq!(reused_stdin, api_v0::VFS_STDIN_FD);
-        reg.drop_task_fd_table(stdio_task);
-
-        let a : task::TaskId = 10;
-        let b : task::TaskId = 11;
-        let fd = reg.alloc_fd_for_task(a,
-                                       Box::new(impl_fd_session::ConsoleOutHandle))
-                    .expect("alloc fd");
-        let fd_b = reg.alloc_fd_for_task(b,
-                                         Box::new(impl_fd_session::ConsoleOutHandle))
-                      .expect("alloc fd");
-        assert_eq!(fd, fd_b);
-        assert!(reg.io_handle_for_task(a, fd)
-                   .is_ok());
-        assert_eq!(reg.fd_slot_for_task(a, fd)
-                      .expect("fd slot classification")
-                      .resource_kind,
-                   api_v0::VfsResourceKind::Terminal);
-        assert!(reg.io_handle_for_task(b, fd_b)
-                   .is_ok());
-        let dup_handle = reg.duplicate_handle_for_task(a, fd)
-                            .expect("dup source");
-        let rejected_dup = reg.install_dup_fd_for_task(a,
-                                                       task::nofile_rlimit_for_task(a) as usize,
-                                                       dup_handle.clone());
-        assert_eq!(rejected_dup,
-                   Err(VfsError::TooManyOpenFiles));
-        let dup_fd = reg.install_dup_fd_for_task(a, 0, dup_handle)
-                        .expect("dup");
-        assert_ne!(dup_fd, fd);
-        reg.set_fd_flags(a,
-                         fd,
-                         usize::from(impl_fd_session::registry::FD_CLOEXEC))
-           .expect("set source cloexec");
-        assert_eq!(reg.get_fd_flags(a, fd),
-                   Ok(usize::from(impl_fd_session::registry::FD_CLOEXEC)));
-        assert_eq!(reg.get_fd_flags(a, dup_fd),
-                   Ok(0),
-                   "dup descriptor flags must be independent");
-        assert_eq!(reg.fd_slot_for_task(a, dup_fd)
-                      .expect("dup slot classification")
-                      .resource_kind,
-                   api_v0::VfsResourceKind::Terminal,
-                   "dup must preserve cached resource classification");
-        assert!(reg.io_handle_for_task(a, dup_fd)
-                   .is_ok());
-        assert!(reg.close_fd_for_task(a, dup_fd)
-                   .is_ok());
-        assert!(reg.close_fd_for_task(a, fd)
-                   .is_ok());
-        assert!(reg.io_handle_for_task(a, fd)
-                   .is_err());
-        assert!(reg.io_handle_for_task(b, fd_b)
-                   .is_ok());
-
-        let parent_extra = reg.alloc_fd_for_task(a,
-                                                 Box::new(impl_fd_session::ConsoleOutHandle))
-                              .expect("alloc fd");
-        reg.set_fd_flags(a,
-                         parent_extra,
-                         usize::from(impl_fd_session::registry::FD_CLOEXEC))
-           .expect("set inherited cloexec");
-        let parent_table = reg.fd_table_fork_snapshot(a);
-        reg.install_fd_table_fork_snapshot(b, parent_table);
-        assert!(reg.io_handle_for_task(b, parent_extra)
-                   .is_ok());
-        assert!(reg.io_handle_for_task(a, parent_extra)
-                   .is_ok());
-        assert_eq!(reg.get_fd_flags(b, parent_extra),
-                   Ok(usize::from(impl_fd_session::registry::FD_CLOEXEC)));
-        assert_eq!(reg.fd_slot_for_task(b, parent_extra)
-                      .expect("fork slot classification")
-                      .resource_kind,
-                   api_v0::VfsResourceKind::Terminal,
-                   "fork must preserve cached resource classification");
-        reg.set_fd_flags(b, parent_extra, 0)
-           .expect("clear child cloexec");
-        assert_eq!(reg.get_fd_flags(a, parent_extra),
-                   Ok(usize::from(impl_fd_session::registry::FD_CLOEXEC)),
-                   "fork descriptor flags must use separate tables");
-        let c : task::TaskId = 12;
-        reg.share_fd_table_from_parent(c, a);
-        assert!(reg.io_handle_for_task(c, parent_extra)
-                   .is_ok());
-        reg.set_fd_flags(c, parent_extra, 0)
-           .expect("shared flags update");
-        assert_eq!(reg.get_fd_flags(a, parent_extra),
-                   Ok(0),
-                   "CLONE_FILES must expose the same fd slot state");
-        reg.set_fd_flags(a,
-                         parent_extra,
-                         usize::from(impl_fd_session::registry::FD_CLOEXEC))
-           .expect("restore shared cloexec");
-        reg.drop_task_fd_table(c);
-        assert!(reg.io_handle_for_task(a, parent_extra)
-                   .is_ok());
-
-        let _ = reg.close_fd_for_task(b, fd_b);
-        let _ = reg.close_fd_for_task(a, parent_extra);
-        let _ = reg.close_fd_for_task(b, parent_extra);
-        let fd_reuse = reg.alloc_fd_for_task(a,
-                                             Box::new(impl_fd_session::ConsoleOutHandle))
-                          .expect("alloc fd");
-        assert_eq!(fd_reuse, fd);
-        reg.drop_task_fd_table(a);
-        reg.drop_task_fd_table(b);
-
-        let unshare_owner : task::TaskId = 40;
-        let unshare_sibling : task::TaskId = 41;
-        let unshare_second_sibling : task::TaskId = 42;
-        let shared_fd = reg.alloc_fd_for_task(unshare_owner,
-                                              Box::new(impl_fd_session::ConsoleOutHandle))
-                           .expect("alloc shared fd");
-        reg.set_fd_flags(unshare_owner,
-                         shared_fd,
-                         usize::from(impl_fd_session::registry::FD_CLOEXEC))
-           .expect("set shared fd flags");
-        reg.share_fd_table_from_parent(unshare_sibling, unshare_owner);
-        reg.share_fd_table_from_parent(unshare_second_sibling, unshare_owner);
-        reg.unshare_fd_table(unshare_owner)
-           .expect("owner unshare");
-        for task_id in [unshare_owner, unshare_sibling, unshare_second_sibling] {
-            let slot = reg.fd_slot_for_task(task_id, shared_fd)
-                          .expect("unshare slot");
-            assert_eq!(slot.resource_kind, api_v0::VfsResourceKind::Terminal);
-            assert_eq!(slot.flags & impl_fd_session::registry::FD_CLOEXEC,
-                       impl_fd_session::registry::FD_CLOEXEC);
-        }
-        let owner_next = reg.alloc_fd_for_task(unshare_owner,
-                                               Box::new(impl_fd_session::ConsoleOutHandle))
-                            .expect("owner allocation after unshare");
-        let sibling_next = reg.alloc_fd_for_task(unshare_sibling,
-                                                 Box::new(impl_fd_session::ConsoleOutHandle))
-                              .expect("sibling allocation after owner migration");
-        assert_eq!(owner_next, shared_fd + 1);
-        assert_eq!(sibling_next, shared_fd + 1);
-        reg.drop_task_fd_table(unshare_owner);
-        reg.drop_task_fd_table(unshare_sibling);
-        reg.drop_task_fd_table(unshare_second_sibling);
-
-        // An in-flight stdio operation must keep the old table alive while the
-        // 任务退出；重新使用任务 ID 时必须获得全新的 stdio 表。
-        let lease_task : task::TaskId = 30;
-        let old_handle = reg.io_handle_for_task(lease_task, api_v0::VFS_STDIN_FD)
-                            .expect("stdio lease");
-        reg.drop_task_fd_table(lease_task);
-        let new_fd = reg.alloc_fd_for_task(lease_task,
-                                           Box::new(impl_fd_session::ConsoleOutHandle))
-                        .expect("reuse task id");
-        assert_eq!(new_fd, api_v0::VFS_FIRST_DYNAMIC_FD);
-        old_handle.close()
-                  .expect("close detached stdio");
-        assert!(reg.io_handle_for_task(lease_task, api_v0::VFS_STDIN_FD)
-                   .is_ok());
-        reg.drop_task_fd_table(lease_task);
-
-        if impl_fd_session::poll_pipe_smoke() {
-            log::info!("[poll] ppoll pipe ok");
-        } else {
-            log::warn!("[poll] ppoll pipe smoke failed");
-        }
-        if impl_fd_session::stream_pair_smoke() {
-            log::info!("[socketpair] stream pair ok");
-        } else {
-            log::warn!("[socketpair] stream pair smoke failed");
-        }
-    });
-}
-
-fn stdio_replacement_handle() -> Box<dyn VfsIoHandle> {
-    #[cfg(feature = "bridge-fs-api")]
-    {
-        match fs::devfs::active_impl::lookup_character_device("/dev/null") {
-            Ok(dev) => {
-                Box::new(impl_fd_session::CharDevHandle::from_devfs_path(dev, "/dev/null", 2))
-            }
-            Err(err) => {
-                log::warn!("[vfs][fd] /dev/null unavailable for stdio replacement: {:?}; \
-                            fallback to zero handle",
-                           err);
-                Box::new(impl_fd_session::ZeroDeviceHandle::new(
-                    2,
-                    impl_fd_session::devfs_node_inode("/dev/null"),
-                ))
-            }
-        }
-    }
-    #[cfg(not(feature = "bridge-fs-api"))]
-    {
-        Box::new(impl_fd_session::ZeroDeviceHandle::new(
-            2,
-            impl_fd_session::devfs_node_inode("/dev/null"),
-        ))
-    }
+    tests::run();
 }

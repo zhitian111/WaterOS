@@ -1,6 +1,5 @@
 //! `bind(2)`：将 socket 绑定到本地地址。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -14,7 +13,6 @@ const AF_INET : u16 = 2;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
-// 本结构代码由AI完成
 struct SockAddrIn {
     /// 地址族。
     sin_family : u16,
@@ -26,7 +24,6 @@ struct SockAddrIn {
     sin_zero : [u8; 8],
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_bind(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let addr_ptr = args.arg(1);
@@ -36,8 +33,8 @@ pub(crate) fn sys_bind(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EINVAL);
     }
 
-    if crate::unix_sock::is_unix_fd(fd) {
-        return match crate::unix_sock::bind(fd, addr_ptr, addrlen) {
+    if let Some(unix) = crate::unix_sock::lookup(fd) {
+        return match crate::unix_sock::bind(unix, addr_ptr, addrlen) {
             Ok(()) => UserRet::from_success(0),
             Err(e) => UserRet::from_error(e),
         };

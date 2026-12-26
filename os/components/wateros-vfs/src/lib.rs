@@ -620,7 +620,7 @@ pub fn self_test() {
     #[cfg(feature = "bridge-fs-api")]
     impl_fs_bridge::self_test();
     #[cfg(feature = "impl-fd-session")]
-    impl_fd_session::self_test();
+    fd::self_test();
     self_test::run();
     log::info!("[vfs] self_test complete; temporary VFS resources were reclaimed");
 }

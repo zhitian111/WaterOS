@@ -1,6 +1,5 @@
 //! `accept4(2)`：接受 TCP 连接并返回新 fd。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -13,11 +12,9 @@ use crate::user_copy::copy_to_user_struct;
 
 const SOCK_NONBLOCK : usize = 0o0004000;
 const SOCK_CLOEXEC : usize = 0o2000000;
-const FD_CLOEXEC : usize = 1;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
-// 本结构代码由AI完成
 struct SockAddrIn {
     /// 地址族，IPv4 为 2。
     sin_family : u16,
@@ -29,7 +26,6 @@ struct SockAddrIn {
     sin_zero : [u8; 8],
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_accept4(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let addr_ptr = args.arg(1);
@@ -38,7 +34,6 @@ pub(crate) fn sys_accept4(args : SyscallArgs) -> UserRet {
     accept_inner(fd, addr_ptr, addrlen_ptr, flags)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_accept(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let addr_ptr = args.arg(1);
@@ -55,8 +50,8 @@ fn accept_inner(fd : usize, addr_ptr : usize, addrlen_ptr : usize, flags : usize
         return UserRet::from_error(ErrNo::EBADF);
     }
 
-    if crate::unix_sock::is_unix_fd(fd) {
-        return accept_unix(fd, addr_ptr, addrlen_ptr, flags);
+    if let Some(unix) = crate::unix_sock::lookup(fd) {
+        return accept_unix(unix, flags);
     }
 
     let socket = match socket_fd::lookup(fd) {
@@ -106,16 +101,10 @@ fn accept_inner(fd : usize, addr_ptr : usize, addrlen_ptr : usize, flags : usize
         Ok(handle) => handle,
         Err(_) => return UserRet::from_error(ErrNo::ENOTSOCK),
     };
-    let new_fd = match vfs::fd::alloc_fd(io_handle) {
+    let new_fd = match vfs::fd::alloc_fd_with_flags(io_handle, flags & SOCK_CLOEXEC != 0, false) {
         Ok(fd) => fd,
-        Err(_) => return UserRet::from_error(ErrNo::ENOMEM),
+        Err(e) => return UserRet::from_error(crate::vfs_util::vfs_error_to_errno(e)),
     };
-    if flags & SOCK_CLOEXEC != 0 {
-        if vfs::fd::set_fd_flags(new_fd, FD_CLOEXEC).is_err() {
-            let _ = vfs::fd::close_fd(new_fd);
-            return UserRet::from_error(ErrNo::EBADF);
-        }
-    }
     // 写回客户端地址（如果有 addr 缓冲区）
     if addr_ptr != 0 && addrlen_ptr != 0 {
         let addr = SockAddrIn { sin_family : 2, // AF_INET
@@ -136,22 +125,12 @@ fn accept_inner(fd : usize, addr_ptr : usize, addrlen_ptr : usize, flags : usize
     UserRet::from_success(new_fd)
 }
 
-fn accept_unix(fd : usize, _addr_ptr : usize, _addrlen_ptr : usize, flags : usize) -> UserRet {
-    let (io_handle, sock) = match crate::unix_sock::accept(fd) {
+fn accept_unix(unix : crate::unix_sock::UnixSockRef, flags : usize) -> UserRet {
+    let io_handle = match crate::unix_sock::accept(unix, flags & SOCK_NONBLOCK != 0) {
         Ok(v) => v,
         Err(e) => return UserRet::from_error(e),
     };
-    let new_fd = match vfs::fd::alloc_fd(io_handle) {
-        Ok(fd) => fd,
-        Err(_) => return UserRet::from_error(ErrNo::ENOMEM),
-    };
-    if flags & SOCK_CLOEXEC != 0 {
-        if vfs::fd::set_fd_flags(new_fd, FD_CLOEXEC).is_err() {
-            return UserRet::from_error(ErrNo::EBADF);
-        }
-    }
-    crate::unix_sock::register(new_fd, sock);
-    UserRet::from_success(new_fd)
+    crate::vfs_util::install_fd(io_handle, flags & SOCK_CLOEXEC != 0)
 }
 
 fn drive_network_stack() {

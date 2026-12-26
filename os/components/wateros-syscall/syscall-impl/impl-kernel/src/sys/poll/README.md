@@ -14,7 +14,7 @@
 | `PollDeadline` | `poll_engine.rs` | 绝对 monotonic deadline；纳秒向上取整到 scheduler tick |
 | `PollSigmaskGuard` | `poll_engine.rs` | ppoll/pselect 临时替换 mask，任何返回路径都恢复 |
 | `EpollInstance` | `epoll_fd.rs` | interest map、LT/ET/ONESHOT delivered 状态和用户 data |
-| `EpollFdRegistry` | `epoll_fd.rs` | 每任务 fd 到 instance；fork copy/share、close/exit 清理 |
+| `EpollHandle` | `epoll_fd.rs` | VFS 持有实例。兴趣项用 `WeakFdIoLease` 观察原对象，最后一个强引用释放后自动失效 |
 
 ## poll 阻塞链
 
@@ -38,7 +38,7 @@ flowchart TD
 
 `epoll_ctl` 在 instance 锁内增删改 interest，但不能持锁调用可能睡眠的对象操作。wait 扫描目标 fd 后
 按 LT/ET/ONESHOT 更新 delivered 状态：ET 只在 readiness 边沿重新报告；ONESHOT 报告一次后禁用，直到
-MOD 重新武装。目标 fd 关闭、task fork/exec/exit 时 registry 必须避免悬空整数 fd 关联。
+MOD 重新武装。目标 fd 编号可以立即复用。扫描时从快照取得原对象的租约，交付时检查注册版本，防止覆盖并发 MOD。
 
 ## 用户复制与 signal mask
 

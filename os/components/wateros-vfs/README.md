@@ -27,7 +27,7 @@ ext4/inode 的磁盘实现（由 `wateros-fs`）、块设备传输（由 `watero
 | --- | --- | --- |
 | 聚合 facade | `src/lib.rs` | feature 选择 `active_impl::backend()`，导出路径解析、fd/cwd/mount_ns 和图形设备入口 |
 | 公共契约 | `vfs-api/api-v0/src/{backend,handle,fd,mount,resolve}.rs` | `VfsBackend`、`VfsIoHandle`、`VfsFdSession`、挂载/路径/错误契约；不依赖 FS |
-| fd 会话 | `vfs-impl/impl-fd-session/src/{registry,cwd,handles}.rs` | `PerTaskFdRegistry`、共享打开文件描述、cwd/root、pipe/console/字符设备和 flock |
+| fd 会话 | `vfs-impl/impl-fd-session/src/{registry,fd_table,open_description,cwd,handles}.rs` | `PerTaskFdRegistry`、共享打开文件描述、cwd/root、pipe/console/字符设备和 flock |
 | FS 桥接 | `vfs-impl/impl-fs-bridge/src/{lib,path_ops,mount_table,paged_handle,file_handle}.rs` | 根卷与伪 FS 路由、目录/普通文件/tmpfile/procfs/sysfs 句柄、稳定节点 |
 | 页缓存 | `vfs-impl/impl-page-cache/src/{lib,file_cache,cache_state}.rs` | 按挂载代次和文件身份索引的共享 LRU、脏页、预取和批量写回 |
 
@@ -54,12 +54,12 @@ sequenceDiagram
     participant S as syscall
     participant R as resolve_open_path
     participant B as FsBridge::open
-    participant F as PerTaskFdRegistry
+    participant F as VFS fd
     participant C as PagedFileHandle/page-cache
     S->>R: cwd + absolute path
     R->>B: resolve_route + symlink
     B-->>S: Box<dyn VfsIoHandle>
-    S->>F: alloc_fd_for_task
+    S->>F: alloc_fd_with_flags
     F->>F: SharedIoHandle::new
     S->>F: prepare_read(fd,len)
     F->>C: read/预约 VfsPreparedRead
@@ -95,8 +95,9 @@ flowchart TD
 
 - 路由顺序是 namespace 的最长前缀匹配；Root、AuxRw、AuxRo、proc/sys/security 伪挂载分别决定
   可写性，写入只允许 Root/AuxRw，否则返回 `ReadOnlyFs`。
-- fd 槽位区分普通 fd、`FD_CLOEXEC` 和 `FD_PATH_ONLY`；共享打开描述在并发 close/dup 时以
-  `closed` 和 `Busy` 防止重复释放或取得可变句柄失败。pipe/stream 的端点引用由句柄对象持有。
+- `FD_CLOEXEC` 属于槽位，`O_PATH` 属于打开文件描述。dup、fork、pidfd_getfd 共享打开文件描述，
+  `CLONE_FILES` 还共享表本身。通过强租约访问原对象，用弱租约跟踪等待对象，不因编号复用改变目标。
+  双端描述符预留、锁边界和清理规则见 [FD 会话手册](vfs-impl/impl-fd-session/README.md)。
 - 页缓存的 `mount_gen` 使用 `AtomicU64` Release/Acquire 发布；旧代次请求被忽略，新代次清空索引但
   复用帧池。写回只在 key、页号和版本仍一致时清脏，避免写回覆盖并发新数据。
 - FS/块设备调用不得在 page-cache `state` 锁内进行；读盘、写回和预取均在锁外完成。VFS 错误在

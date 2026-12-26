@@ -75,6 +75,7 @@ Makefile 调用的底层脚本传递运行环境。常用直接入口如下：
 | `syscall-profile/syscall-profile-{rv,la}.sh` | `build` 或 `run` | 输出文件、plugin `key=value` 选项和完整 QEMU 命令 |
 | `analysis/elf_syscalls.py` | ELF 可执行文件或动态库 | rootfs、动态库搜索目录、文本/JSON 输出和严格模式 |
 | `testing/initramfs_smoke.py` | `--arch {rv,la}` | `--smp`、`--timeout` |
+| `testing/kernel_design_smoke.py` | `--arch {rv,la}` | `--case` 可重复、`--smp`、`--timeout`、`--no-build` |
 | `testing/operator_smoke.py` | `--arch {rv,la}`，`--mode run` 时还需 `--script` | `--sdcard`、`--profile`、`--smp`、`--timeout`、`--log`、`--no-build`、`--vim` |
 | `testing/run_workloads.py` | `phases`、`perf`、`iozone` 或 `execve` | `--arch`、`--profile`、`--log-dir`、`--sdcard`，仅 `iozone` 接受单文件日志路径 |
 | `testing/ltp_hang_iterate.sh` | 无 | `--img`、`--reset-img`、`--resume-after`、`--once`、`--inject-only`、`--legacy-skip`、`--poll`、`--stable`、`--max-rounds` |
@@ -165,6 +166,7 @@ make rv_symbol_at ADDR=0x80200000
 | 脚本 | 场景 | 状态影响 |
 |:--|:--|:--|
 | `initramfs_smoke.py` | [外部归档、换根与比赛队列](../../docs/workflows/initramfs.md) | 构建 auto 内核，用临时 ext4 镜像与 QEMU 快照 |
+| `kernel_design_smoke.py` | [内核接口回归](../../docs/workflows/kernel-design.md) | 交叉编译指定 C 用例，使用临时 ext4 和 QEMU 快照 |
 | `operator_smoke.py` | 串口交互与救援终端，或脚本退出码与关机。`--sdcard none` 可验证无盘终端 | QEMU 快照，保存串口日志 |
 | `parse_qemu_test_log.py` | 解析当前 `[init] program=...` 及历史 `[busybox-bringup]` 日志 | 只读 |
 | `run_workloads.py` | 定义分组，每轮用 `MODE=run SCRIPT=...` 运行一个脚本 | 每轮新建 QEMU 快照，按组保存日志 |

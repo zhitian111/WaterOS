@@ -16,7 +16,7 @@ use vfs::api::{
     VfsReadReservation, VfsResourceKind, VfsResult, VfsSeekWhence,
 };
 
-use crate::{user_copy::copy_user_path_cstr, vfs_util::vfs_error_to_errno};
+use crate::user_copy::copy_user_path_cstr;
 
 const MFD_CLOEXEC : usize = 0x0001;
 const MFD_ALLOW_SEALING : usize = 0x0002;
@@ -36,7 +36,6 @@ pub(crate) const F_SEAL_EXEC : u32 = 0x0020;
 const F_SEAL_MASK : u32 = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW |
                           F_SEAL_WRITE | F_SEAL_FUTURE_WRITE | F_SEAL_EXEC;
 
-const FD_CLOEXEC : usize = 1;
 const O_APPEND : u32 = 0o0002000;
 const O_NONBLOCK : u32 = 0o0004000;
 const POLLIN : i16 = 0x001;
@@ -422,19 +421,9 @@ pub(crate) fn sys_memfd_create(args : SyscallArgs) -> UserRet {
     if flags & MFD_NOEXEC_SEAL != 0 {
         initial_seals |= F_SEAL_EXEC;
     }
-    let fd = match vfs::fd::alloc_fd(Box::new(MemFdHandle::new(initial_seals,
+    crate::vfs_util::install_fd(Box::new(MemFdHandle::new(initial_seals,
                                                                credentials.effective_uid.0,
-                                                               credentials.effective_gid.0))) {
-        Ok(fd) => fd,
-        Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
-    };
-    if flags & MFD_CLOEXEC != 0 {
-        if let Err(error) = vfs::fd::set_fd_flags(fd, FD_CLOEXEC) {
-            let _ = vfs::fd::close_fd(fd);
-            return UserRet::from_error(vfs_error_to_errno(error));
-        }
-    }
-    UserRet::from_success(fd)
+                                                               credentials.effective_gid.0)), flags & MFD_CLOEXEC != 0)
 }
 
 #[cfg(feature = "self_test")]

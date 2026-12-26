@@ -1,6 +1,5 @@
 //! AF_UNIX 域套接字：pathname / abstract bind、stream listen/accept/connect、dgram 投递。
 
-//! 本模块代码由AI完成
 extern crate alloc;
 
 use alloc::boxed::Box;
@@ -37,7 +36,6 @@ const UNIX_ACCEPT_QUEUE_MAX : usize = 128;
 const UNIX_DGRAM_INBOX_MAX : usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// 本结构代码由AI完成
 pub(crate) enum UnixSockType {
     Stream,
     Dgram,
@@ -172,7 +170,6 @@ impl DgramInbox {
 }
 
 static NEXT_INODE : AtomicU64 = AtomicU64::new(0x4_0000);
-static FD_TABLE : Mutex<BTreeMap<(usize, usize), UnixSockRef>> = Mutex::new(BTreeMap::new());
 static BOUND : Mutex<BTreeMap<Vec<u8>, BoundEntry>> = Mutex::new(BTreeMap::new());
 
 pub(crate) struct UnixSocketHandle {
@@ -262,95 +259,28 @@ impl Drop for DgramReadLease {
     }
 }
 
-pub(crate) fn is_unix_fd(fd : usize) -> bool {
-    let task_id = match vfs::fd::current_task_id() {
-        Ok(id) => id,
-        Err(_) => return false,
-    };
-    FD_TABLE.lock()
-            .contains_key(&(task_id, fd))
+/// 一次取得共享的 socket。后续操作不再通过可能已复用的 fd 寻址。
+pub(crate) fn lookup(fd : usize) -> Option<UnixSockRef> {
+    vfs::fd::current_handle_state::<UnixSocketHandle, _>(fd, |handle| handle.sock.clone())
+        .ok()
+        .flatten()
 }
 
-pub(crate) fn register(fd : usize, sock : UnixSockRef) {
-    let task_id = vfs::fd::current_task_id().expect("unix register requires task");
-    FD_TABLE.lock()
-            .insert((task_id, fd), sock);
-}
-
-pub(crate) fn unregister(task_id : usize, fd : usize) {
-    let mut table = FD_TABLE.lock();
-    let Some(sock) = table.remove(&(task_id, fd)) else {
-        return;
-    };
-    let still_referenced = table.values()
-                                .any(|other| Arc::ptr_eq(&other.inner, &sock.inner));
-    drop(table);
-    cleanup_removed_socket(sock, still_referenced);
-}
-
-pub(crate) fn duplicate_registration(task_id : usize, oldfd : usize, newfd : usize) {
-    let mut table = FD_TABLE.lock();
-    let source = table.get(&(task_id, oldfd))
-                      .cloned();
-    let displaced = table.remove(&(task_id, newfd));
-    if let Some(source) = source {
-        table.insert((task_id, newfd), source);
-    }
-    let displaced_still_referenced =
-        displaced.as_ref()
-                 .is_some_and(|sock| {
-                     table.values()
-                          .any(|other| Arc::ptr_eq(&other.inner, &sock.inner))
-                 });
-    drop(table);
-    if let Some(displaced) = displaced {
-        cleanup_removed_socket(displaced, displaced_still_referenced);
-    }
-}
-
-fn cleanup_removed_socket(sock : UnixSockRef, still_referenced : bool) {
-    let (key, inbox) = {
-        let inner = sock.inner.lock();
-        (inner.bound_key
-              .clone(),
-         inner.dgram_inbox
-              .clone())
-    };
-    drop(sock);
-    if !still_referenced {
-        if let Some(inbox) = inbox {
+impl Drop for UnixSockInner {
+    fn drop(&mut self) {
+        // 最后一个句柄和在途操作都释放后撤销地址。锁外释放排队端点，避免唤醒时重入。
+        if let Some(key) = self.bound_key.take() {
+            let entry = BOUND.lock().remove(&key);
+            drop(entry);
+        }
+        if let Some(inbox) = self.dgram_inbox.take() {
             inbox.close();
         }
-        if let Some(key) = key {
-            BOUND.lock()
-                 .remove(&key);
-        }
-    }
-}
-
-pub(crate) fn copy_fds_from_parent(child : usize, parent : usize) {
-    let mut table = FD_TABLE.lock();
-    let inherited : Vec<_> = table.range((parent, 0)..=(parent, usize::MAX))
-                                  .map(|(&(_, fd), sock)| ((child, fd), sock.clone()))
-                                  .collect();
-    for (key, sock) in inherited {
-        table.insert(key, sock);
-    }
-}
-
-pub(crate) fn drop_task(task_id : usize) {
-    let fds : Vec<usize> = FD_TABLE.lock()
-                                   .range((task_id, 0)..=(task_id, usize::MAX))
-                                   .map(|(&(_, fd), _)| fd)
-                                   .collect();
-    for fd in fds {
-        unregister(task_id, fd);
     }
 }
 
 /// 关闭 AF_UNIX 流式套接字的读方向、写方向或两个方向。
-pub(crate) fn shutdown(fd : usize, how : usize) -> Result<(), ErrNo> {
-    let sock = lookup_current(fd)?;
+pub(crate) fn shutdown(sock : UnixSockRef, how : usize) -> Result<(), ErrNo> {
     let inner = sock.inner.lock();
     let endpoint = inner.endpoint
                         .as_ref()
@@ -359,11 +289,10 @@ pub(crate) fn shutdown(fd : usize, how : usize) -> Result<(), ErrNo> {
     Ok(())
 }
 
-// 本方法代码由AI完成
 #[allow(private_interfaces)]
 pub(crate) fn alloc_unix_socket(typ : usize,
                                 status_flags : usize)
-                                -> Result<(Box<dyn VfsIoHandle>, UnixSockRef), ErrNo> {
+                                -> Result<Box<dyn VfsIoHandle>, ErrNo> {
     let sock_type = match typ {
         SOCK_STREAM | SOCK_SEQPACKET => UnixSockType::Stream,
         SOCK_DGRAM => UnixSockType::Dgram,
@@ -382,16 +311,14 @@ pub(crate) fn alloc_unix_socket(typ : usize,
                                                                      dgram_peer_inbox : None,
                                                                      dgram_inbox })) };
     let inode = NEXT_INODE.fetch_add(1, Ordering::Relaxed);
-    let handle = Box::new(UnixSocketHandle { sock : sock.clone(),
-                                             inode });
-    Ok((handle, sock))
+    Ok(Box::new(UnixSocketHandle { sock, inode }))
 }
 
-/// 创建 `socketpair(2)` 使用的两个已注册 AF_UNIX 端点。
+/// 创建 `socketpair(2)` 使用的两个已连接 AF_UNIX 端点。
 #[allow(private_interfaces)]
 pub(crate) fn alloc_unix_stream_pair(
     nonblocking : bool)
-    -> ((Box<dyn VfsIoHandle>, UnixSockRef), (Box<dyn VfsIoHandle>, UnixSockRef)) {
+    -> (Box<dyn VfsIoHandle>, Box<dyn VfsIoHandle>) {
     let (endpoint0, endpoint1) = vfs::stream_pair_handle_pair(nonblocking);
     let make_socket =
         |endpoint| {
@@ -408,9 +335,7 @@ pub(crate) fn alloc_unix_stream_pair(
                                                                       dgram_peer_inbox : None,
                                                                       dgram_inbox : None })) };
             let inode = NEXT_INODE.fetch_add(1, Ordering::Relaxed);
-            let handle : Box<dyn VfsIoHandle> = Box::new(UnixSocketHandle { sock : sock.clone(),
-                                                                            inode });
-            (handle, sock)
+            Box::new(UnixSocketHandle { sock, inode }) as Box<dyn VfsIoHandle>
         };
     (make_socket(endpoint0), make_socket(endpoint1))
 }
@@ -419,7 +344,7 @@ pub(crate) fn alloc_unix_stream_pair(
 #[allow(private_interfaces)]
 pub(crate) fn alloc_unix_dgram_pair(
     nonblocking : bool)
-    -> ((Box<dyn VfsIoHandle>, UnixSockRef), (Box<dyn VfsIoHandle>, UnixSockRef)) {
+    -> (Box<dyn VfsIoHandle>, Box<dyn VfsIoHandle>) {
     let inbox0 = Arc::new(DgramInbox::new());
     let inbox1 = Arc::new(DgramInbox::new());
     let make_socket = |inbox : Arc<DgramInbox>, peer : Arc<DgramInbox>| {
@@ -438,9 +363,7 @@ pub(crate) fn alloc_unix_dgram_pair(
                                                                          dgram_inbox:
                                                                              Some(inbox) })) };
         let inode = NEXT_INODE.fetch_add(1, Ordering::Relaxed);
-        let handle : Box<dyn VfsIoHandle> = Box::new(UnixSocketHandle { sock : sock.clone(),
-                                                                        inode });
-        (handle, sock)
+        Box::new(UnixSocketHandle { sock, inode }) as Box<dyn VfsIoHandle>
     };
     (make_socket(inbox0.clone(), inbox1.clone()), make_socket(inbox1, inbox0))
 }
@@ -482,10 +405,8 @@ struct UnixAddr {
     abstract_ns : bool,
 }
 
-// 本方法代码由AI完成
-pub(crate) fn bind(fd : usize, addr_ptr : usize, addrlen : usize) -> Result<(), ErrNo> {
+pub(crate) fn bind(sock : UnixSockRef, addr_ptr : usize, addrlen : usize) -> Result<(), ErrNo> {
     let addr = parse_sockaddr_un(addr_ptr, addrlen)?;
-    let sock = lookup_current(fd)?;
     {
         let inner = sock.inner.lock();
         if inner.bound_key
@@ -501,6 +422,9 @@ pub(crate) fn bind(fd : usize, addr_ptr : usize, addrlen : usize) -> Result<(), 
         }
     }
     let mut inner = sock.inner.lock();
+    if inner.bound_key.is_some() {
+        return Err(ErrNo::EINVAL);
+    }
     let mut bound = BOUND.lock();
     if bound.contains_key(&addr.key) {
         return Err(ErrNo::EADDRINUSE);
@@ -516,9 +440,7 @@ pub(crate) fn bind(fd : usize, addr_ptr : usize, addrlen : usize) -> Result<(), 
     Ok(())
 }
 
-// 本方法代码由AI完成
-pub(crate) fn listen(fd : usize, _backlog : usize) -> Result<(), ErrNo> {
-    let sock = lookup_current(fd)?;
+pub(crate) fn listen(sock : UnixSockRef, _backlog : usize) -> Result<(), ErrNo> {
     let mut inner = sock.inner.lock();
     let key = inner.bound_key
                    .clone()
@@ -534,10 +456,8 @@ pub(crate) fn listen(fd : usize, _backlog : usize) -> Result<(), ErrNo> {
     Ok(())
 }
 
-// 本方法代码由AI完成
-pub(crate) fn connect(fd : usize, addr_ptr : usize, addrlen : usize) -> Result<(), ErrNo> {
+pub(crate) fn connect(sock : UnixSockRef, addr_ptr : usize, addrlen : usize) -> Result<(), ErrNo> {
     let addr = parse_sockaddr_un(addr_ptr, addrlen)?;
-    let sock = lookup_current(fd)?;
     let mut inner = sock.inner.lock();
     match inner.sock_type {
         UnixSockType::Stream => connect_stream(&mut inner, &addr.key),
@@ -578,8 +498,7 @@ fn connect_stream(inner : &mut UnixSockInner, key : &[u8]) -> Result<(), ErrNo> 
     Ok(())
 }
 
-pub(crate) fn getsockname(fd : usize, addr_ptr : usize, addrlen_ptr : usize) -> Result<(), ErrNo> {
-    let sock = lookup_current(fd)?;
+pub(crate) fn getsockname(sock : UnixSockRef, addr_ptr : usize, addrlen_ptr : usize) -> Result<(), ErrNo> {
     let key = sock.inner
                   .lock()
                   .bound_key
@@ -588,8 +507,7 @@ pub(crate) fn getsockname(fd : usize, addr_ptr : usize, addrlen_ptr : usize) -> 
     write_unix_addr_to_user(addr_ptr, addrlen_ptr, &key)
 }
 
-pub(crate) fn getpeername(fd : usize, addr_ptr : usize, addrlen_ptr : usize) -> Result<(), ErrNo> {
-    let sock = lookup_current(fd)?;
+pub(crate) fn getpeername(sock : UnixSockRef, addr_ptr : usize, addrlen_ptr : usize) -> Result<(), ErrNo> {
     let inner = sock.inner.lock();
     let key = inner.peer_key
                    .clone()
@@ -601,8 +519,7 @@ pub(crate) fn getpeername(fd : usize, addr_ptr : usize, addrlen_ptr : usize) -> 
     write_unix_addr_to_user(addr_ptr, addrlen_ptr, &key)
 }
 
-pub(crate) fn accept(fd : usize) -> Result<(Box<dyn VfsIoHandle>, UnixSockRef), ErrNo> {
-    let sock = lookup_current(fd)?;
+pub(crate) fn accept(sock : UnixSockRef, nonblocking : bool) -> Result<Box<dyn VfsIoHandle>, ErrNo> {
     let key = {
         let inner = sock.inner.lock();
         if inner.sock_type != UnixSockType::Stream || !inner.listening {
@@ -625,10 +542,7 @@ pub(crate) fn accept(fd : usize) -> Result<(Box<dyn VfsIoHandle>, UnixSockRef), 
                 UnixSockRef { inner:
                                   Arc::new(Mutex::new(UnixSockInner { sock_type:
                                                                           UnixSockType::Stream,
-                                                                      nonblocking:
-                                                                          sock.inner
-                                                                              .lock()
-                                                                              .nonblocking,
+                                                                      nonblocking,
                                                                       bound_key : None,
                                                                       peer_key : None,
                                                                       listening : false,
@@ -637,9 +551,7 @@ pub(crate) fn accept(fd : usize) -> Result<(Box<dyn VfsIoHandle>, UnixSockRef), 
                                                                       dgram_peer_inbox : None,
                                                                       dgram_inbox : None })) };
             let inode = NEXT_INODE.fetch_add(1, Ordering::Relaxed);
-            return Ok((Box::new(UnixSocketHandle { sock : accepted.clone(),
-                                                   inode }),
-                       accepted));
+            return Ok(Box::new(UnixSocketHandle { sock : accepted, inode }));
         }
         let nonblocking = sock.inner
                               .lock()
@@ -652,12 +564,11 @@ pub(crate) fn accept(fd : usize) -> Result<(Box<dyn VfsIoHandle>, UnixSockRef), 
     }
 }
 
-pub(crate) fn sendto_unix(fd : usize,
+pub(crate) fn sendto_unix(sock : UnixSockRef,
                           buf : &[u8],
                           addr_ptr : usize,
                           addrlen : usize)
                           -> Result<usize, ErrNo> {
-    let sock = lookup_current(fd)?;
     let inner = sock.inner.lock();
     if let Some(mut endpoint) = inner.endpoint
                                      .clone()
@@ -707,13 +618,12 @@ pub(crate) fn sendto_unix(fd : usize,
     Ok(buf.len())
 }
 
-pub(crate) fn recvfrom_unix(fd : usize,
+pub(crate) fn recvfrom_unix(sock : UnixSockRef,
                             buf_ptr : usize,
                             max_len : usize,
                             addr_ptr : usize,
                             addrlen_ptr : usize)
                             -> Result<usize, ErrNo> {
-    let sock = lookup_current(fd)?;
     let (endpoint, inbox, nonblocking) = {
         let inner = sock.inner.lock();
         (inner.endpoint
@@ -722,8 +632,8 @@ pub(crate) fn recvfrom_unix(fd : usize,
               .clone(),
          inner.nonblocking)
     };
-    if endpoint.is_some() {
-        let prepared = vfs::fd::prepare_current_read(fd, max_len).map_err(vfs_error_to_errno)?;
+    if let Some(mut endpoint) = endpoint {
+        let prepared = endpoint.prepare_read(max_len).map_err(vfs_error_to_errno)?;
         let lease = prepared.acquire()
                             .map_err(vfs_error_to_errno)?;
         let progress = copy_to_user_progress(buf_ptr, lease.bytes());
@@ -804,21 +714,6 @@ fn deliver_dgram(peer : &[u8], buf : &[u8], sender : Option<Vec<u8>>) -> Result<
     inbox.push(DgramPacket { data : buf.to_vec(),
                              sender })?;
     Ok(buf.len())
-}
-
-fn lookup_current(fd : usize) -> Result<UnixSockRef, ErrNo> {
-    let task_id = vfs::fd::current_task_id().map_err(vfs_error_to_errno)?;
-    if let Some(sock) = FD_TABLE.lock()
-                                .get(&(task_id, fd))
-                                .cloned()
-    {
-        return Ok(sock);
-    }
-    if vfs::fd::with_current_io(fd, |_| Ok(())).is_ok() {
-        Err(ErrNo::ENOTSOCK)
-    } else {
-        Err(ErrNo::EBADF)
-    }
 }
 
 fn validate_pathname_bind(key : &[u8]) -> Result<(), ErrNo> {

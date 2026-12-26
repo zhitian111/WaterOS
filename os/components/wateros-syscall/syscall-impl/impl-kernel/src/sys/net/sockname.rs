@@ -1,6 +1,5 @@
 //! `getsockname(2)` / `getpeername(2)` — 获取 socket 地址。
 
-//! 本模块代码由AI完成
 use crate::socket_fd;
 use crate::user_copy::{copy_from_user_struct, copy_to_user, copy_to_user_struct};
 use api_v0::ErrNo;
@@ -9,7 +8,6 @@ use api_v0::UserRet;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
-// 本结构代码由AI完成
 struct SockAddrIn {
     /// 地址族。
     sin_family : u16,
@@ -46,14 +44,13 @@ fn copy_socket_address(addr_ptr : usize,
     copy_to_user_struct(addrlen_ptr, &(actual as u32))
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_getsockname(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let addr_ptr = args.arg(1);
     let addrlen_ptr = args.arg(2);
 
-    if crate::unix_sock::is_unix_fd(fd) {
-        return match crate::unix_sock::getsockname(fd, addr_ptr, addrlen_ptr) {
+    if let Some(unix) = crate::unix_sock::lookup(fd) {
+        return match crate::unix_sock::getsockname(unix, addr_ptr, addrlen_ptr) {
             Ok(()) => UserRet::from_success(0),
             Err(e) => UserRet::from_error(e),
         };
@@ -81,14 +78,13 @@ pub(crate) fn sys_getsockname(args : SyscallArgs) -> UserRet {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_getpeername(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let addr_ptr = args.arg(1);
     let addrlen_ptr = args.arg(2);
 
-    if crate::unix_sock::is_unix_fd(fd) {
-        return match crate::unix_sock::getpeername(fd, addr_ptr, addrlen_ptr) {
+    if let Some(unix) = crate::unix_sock::lookup(fd) {
+        return match crate::unix_sock::getpeername(unix, addr_ptr, addrlen_ptr) {
             Ok(()) => UserRet::from_success(0),
             Err(e) => UserRet::from_error(e),
         };

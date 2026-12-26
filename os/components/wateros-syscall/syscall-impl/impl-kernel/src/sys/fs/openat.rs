@@ -28,7 +28,6 @@ const O_NOFOLLOW : u32 = 0o400_000;
 const O_EXCL : u32 = 0o200;
 const O_CREAT : u32 = 0o100;
 const O_TRUNC : u32 = 0o1000;
-const FD_CLOEXEC : usize = 1;
 
 const O_APPEND : u32 = 0o2000;
 const O_NONBLOCK : u32 = 0o4000;
@@ -163,7 +162,7 @@ fn open_resolved_path_unchecked(resolved : &str, flags : u32, mode : u32) -> Use
         }
     }
 
-    match vfs::fd::alloc_fd(handle) {
+    match install_open_file(handle, flags) {
         Ok(fd) => {
             // UNIX98 PTY slave：session leader 在未指定 O_NOCTTY 时自动取得控制终端。
             // nxterm 使用 setsid()+open(ptsname) 而不会额外调用 TIOCSCTTY。
@@ -179,27 +178,6 @@ fn open_resolved_path_unchecked(resolved : &str, flags : u32, mode : u32) -> Use
                                                     process.sid.raw(),
                                                     process.pgid.raw());
                     }
-                }
-            }
-            if flags & O_CLOEXEC != 0 {
-                if let Err(e) = vfs::fd::set_fd_flags(fd, FD_CLOEXEC) {
-                    let _ = vfs::fd::close_fd(fd);
-                    return UserRet::from_error(vfs_error_to_errno(e));
-                }
-            }
-            let open_status_flags = flags & (O_APPEND | O_NONBLOCK | O_SYNC);
-            if open_status_flags != 0 {
-                if let Err(e) = vfs::fd::with_current_io(fd, |h| {
-                    h.set_open_status_flags(h.open_status_flags() | open_status_flags)
-                }) {
-                    let _ = vfs::fd::close_fd(fd);
-                    return UserRet::from_error(vfs_error_to_errno(e));
-                }
-            }
-            if flags & O_PATH != 0 {
-                if let Err(e) = vfs::fd::set_path_only_fd(fd) {
-                    let _ = vfs::fd::close_fd(fd);
-                    return UserRet::from_error(vfs_error_to_errno(e));
                 }
             }
             let is_dir = active_impl::backend().metadata(open_path.as_str())
@@ -244,26 +222,20 @@ fn open_tmpfile(directory : &str, flags : u32, mode : u32) -> UserRet {
         Ok(handle) => handle,
         Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
     };
-    let fd = match vfs::fd::alloc_fd(handle) {
-        Ok(fd) => fd,
-        Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
-    };
-    if flags & O_CLOEXEC != 0 {
-        if let Err(error) = vfs::fd::set_fd_flags(fd, FD_CLOEXEC) {
-            let _ = vfs::fd::close_fd(fd);
-            return UserRet::from_error(vfs_error_to_errno(error));
-        }
+    match install_open_file(handle, flags) {
+        Ok(fd) => UserRet::from_success(fd),
+        Err(error) => UserRet::from_error(vfs_error_to_errno(error)),
     }
-    let open_status_flags = flags & (O_APPEND | O_NONBLOCK | O_SYNC);
-    if open_status_flags != 0 {
-        if let Err(error) = vfs::fd::with_current_io(fd, |handle| {
-            handle.set_open_status_flags(handle.open_status_flags() | open_status_flags)
-        }) {
-            let _ = vfs::fd::close_fd(fd);
-            return UserRet::from_error(vfs_error_to_errno(error));
-        }
+}
+
+/// 先建立共享的文件状态，再发布带有独立标志的描述符槽。
+fn install_open_file(mut handle : alloc::boxed::Box<dyn vfs::VfsIoHandle>,
+                     flags : u32) -> vfs::VfsResult<usize> {
+    let status = flags & (O_APPEND | O_NONBLOCK | O_SYNC);
+    if status != 0 {
+        handle.set_open_status_flags(handle.open_status_flags() | status)?;
     }
-    UserRet::from_success(fd)
+    vfs::fd::alloc_fd_with_flags(handle, flags & O_CLOEXEC != 0, flags & O_PATH != 0)
 }
 
 fn prepare_open_path(resolved : &str, flags : u32) -> Result<String, ErrNo> {

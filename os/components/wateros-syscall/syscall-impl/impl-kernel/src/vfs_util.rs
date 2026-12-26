@@ -1,10 +1,32 @@
-//! [`VfsError`] 到 ABI [`ErrNo`] 的映射。
-//! 本模块代码由AI完成
+//! 系统调用与 VFS 之间的参数、返回值和描述符安装适配。
 
-use api_v0::ErrNo;
-use vfs::api::{VfsError, VfsOpenFlags};
+use alloc::boxed::Box;
+use api_v0::{ErrNo, UserRet};
+use vfs::api::{VfsError, VfsIoHandle, VfsOpenFlags};
 
-// 本方法代码由AI完成
+/// 将初始化完毕的对象连同描述符标志一次发布。
+pub(crate) fn install_fd(handle : Box<dyn VfsIoHandle>, cloexec : bool) -> UserRet {
+    match vfs::fd::alloc_fd_with_flags(handle, cloexec, false) {
+        Ok(fd) => UserRet::from_success(fd),
+        Err(e) => UserRet::from_error(vfs_error_to_errno(e)),
+    }
+}
+
+/// pipe2 和 socketpair 共用预留与回写路径。用户复制失败时不会发布任何一端。
+pub(crate) fn install_fd_pair(first : Box<dyn VfsIoHandle>,
+                              second : Box<dyn VfsIoHandle>,
+                              cloexec : bool,
+                              output : usize)
+                              -> UserRet {
+    match vfs::fd::alloc_fd_pair_with(first, second, cloexec, |a, b| {
+              crate::user_copy::copy_to_user_struct(output, &[a as i32, b as i32])
+          }) {
+        Ok(Ok(())) => UserRet::from_success(0),
+        Ok(Err(e)) => UserRet::from_error(e),
+        Err(e) => UserRet::from_error(vfs_error_to_errno(e)),
+    }
+}
+
 pub(crate) fn vfs_error_to_errno(err : VfsError) -> ErrNo {
     match err {
         VfsError::BadFd => ErrNo::EBADF,
@@ -37,7 +59,6 @@ pub(crate) fn vfs_error_to_errno(err : VfsError) -> ErrNo {
 }
 
 /// `pread`/`pwrite`/`sendfile` 路径：不可 seek 的句柄（pipe/socket 等）→ `ESPIPE`。
-// 本方法代码由AI完成
 pub(crate) fn vfs_io_at_error_to_errno(err : VfsError) -> ErrNo {
     match err {
         VfsError::Unsupported => ErrNo::ESPIPE,
@@ -46,7 +67,6 @@ pub(crate) fn vfs_io_at_error_to_errno(err : VfsError) -> ErrNo {
 }
 
 /// Linux `openat(2)` flags → [`VfsOpenFlags`]。
-// 本方法代码由AI完成
 pub(crate) fn linux_open_flags_to_vfs(flags : u32) -> VfsOpenFlags {
     const O_ACCMODE : u32 = 3;
     const O_WRONLY : u32 = 1;

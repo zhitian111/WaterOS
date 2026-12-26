@@ -1,6 +1,5 @@
 //! `socket(2)`：创建 socket 并分配 fd。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -14,11 +13,9 @@ const SOCK_RAW : usize = 3;
 const SOCK_SEQPACKET : usize = 5;
 const SOCK_NONBLOCK : usize = 0o4000;
 const SOCK_CLOEXEC : usize = 0o2000000;
-const FD_CLOEXEC : usize = 1;
 const IPPROTO_TCP : usize = 6;
 const IPPROTO_UDP : usize = 17;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_socket(args : SyscallArgs) -> UserRet {
     let domain = args.arg(0);
     let mut typ = args.arg(1);
@@ -42,21 +39,11 @@ pub(crate) fn sys_socket(args : SyscallArgs) -> UserRet {
         {
             return UserRet::from_error(ErrNo::EINVAL);
         }
-        let (io_handle, sock) = match crate::unix_sock::alloc_unix_socket(typ, status_flags) {
+        let io_handle = match crate::unix_sock::alloc_unix_socket(typ, status_flags) {
             Ok(v) => v,
             Err(e) => return UserRet::from_error(e),
         };
-        let fd = match vfs::fd::alloc_fd(io_handle) {
-            Ok(fd) => fd,
-            Err(_) => return UserRet::from_error(ErrNo::ENOMEM),
-        };
-        if cloexec {
-            if vfs::fd::set_fd_flags(fd, FD_CLOEXEC).is_err() {
-                return UserRet::from_error(ErrNo::EBADF);
-            }
-        }
-        crate::unix_sock::register(fd, sock);
-        return UserRet::from_success(fd);
+        return crate::vfs_util::install_fd(io_handle, cloexec);
     }
 
     if domain != AF_INET {
@@ -89,15 +76,5 @@ pub(crate) fn sys_socket(args : SyscallArgs) -> UserRet {
         Err(_) => return UserRet::from_error(ErrNo::ENOTSOCK),
     };
 
-    let fd = match vfs::fd::alloc_fd(io_handle) {
-        Ok(fd) => fd,
-        Err(_) => return UserRet::from_error(ErrNo::ENOMEM),
-    };
-    if cloexec {
-        if vfs::fd::set_fd_flags(fd, FD_CLOEXEC).is_err() {
-            let _ = vfs::fd::close_fd(fd);
-            return UserRet::from_error(ErrNo::EBADF);
-        }
-    }
-    UserRet::from_success(fd)
+    crate::vfs_util::install_fd(io_handle, cloexec)
 }

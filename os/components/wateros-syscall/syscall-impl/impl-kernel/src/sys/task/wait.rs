@@ -186,8 +186,6 @@ pub(crate) fn drop_task_runtime_resources_with_aspace(task_id : task::TaskId, as
                 task::ProcessId::from_raw(event.process_group), event.signal);
         }
     }
-    crate::epoll_fd::drop_task(task_id);
-    crate::unix_sock::drop_task(task_id);
     // 不在这里删除凭证。这个函数也由“当前线程正在退出”的路径调用，
     // 后续退出收尾（信号、vfork、记账）仍可能查询 current credentials。
     // 凭证由 reap/rollback 路径回收。

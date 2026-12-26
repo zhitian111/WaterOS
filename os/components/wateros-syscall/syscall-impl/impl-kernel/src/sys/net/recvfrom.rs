@@ -1,6 +1,5 @@
 //! `recvfrom(2)`：接收 TCP/UDP 数据。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -19,7 +18,6 @@ const MSG_ERRQUEUE : usize = 0x2000;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
-// 本结构代码由AI完成
 struct SockAddrIn {
     /// 地址族。
     sin_family : u16,
@@ -31,7 +29,6 @@ struct SockAddrIn {
     sin_zero : [u8; 8],
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_recvfrom(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let buf_ptr = args.arg(1);
@@ -53,8 +50,8 @@ pub(crate) fn sys_recvfrom(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EAGAIN);
     }
 
-    if crate::unix_sock::is_unix_fd(fd) {
-        return match crate::unix_sock::recvfrom_unix(fd,
+    if let Some(unix) = crate::unix_sock::lookup(fd) {
+        return match crate::unix_sock::recvfrom_unix(unix,
                                                      buf_ptr,
                                                      len.min(SYSCALL_IO_MAX),
                                                      addr_ptr,

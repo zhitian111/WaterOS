@@ -14,7 +14,6 @@ use vfs::{
         VfsCopyProgress, VfsError, VfsIoHandle, VfsMetadata, VfsNodeType, VfsPreparedRead,
         VfsReadFinish, VfsReadLease, VfsResult,
     },
-    fd,
 };
 
 use crate::{
@@ -30,7 +29,6 @@ const TFD_TIMER_ABSTIME : usize = 1;
 const TFD_TIMER_CANCEL_ON_SET : usize = 2;
 const TFD_NONBLOCK : usize = 0o0004000;
 const TFD_CLOEXEC : usize = 0o2000000;
-const FD_CLOEXEC : usize = 1;
 
 const POLLIN : i16 = 0x001;
 
@@ -405,18 +403,8 @@ pub(crate) fn sys_timerfd_create(args : SyscallArgs) -> UserRet {
     if flags & !(TFD_NONBLOCK | TFD_CLOEXEC) != 0 {
         return UserRet::from_error(ErrNo::EINVAL);
     }
-    let timer_fd = match fd::alloc_fd(Box::new(TimerFdHandle::new(clock,
-                                                                  flags & TFD_NONBLOCK != 0))) {
-        Ok(fd) => fd,
-        Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
-    };
-    if flags & TFD_CLOEXEC != 0 {
-        if let Err(error) = fd::set_fd_flags(timer_fd, FD_CLOEXEC) {
-            let _ = fd::close_fd(timer_fd);
-            return UserRet::from_error(vfs_error_to_errno(error));
-        }
-    }
-    UserRet::from_success(timer_fd)
+    crate::vfs_util::install_fd(Box::new(TimerFdHandle::new(clock,
+                                                                  flags & TFD_NONBLOCK != 0)), flags & TFD_CLOEXEC != 0)
 }
 
 pub(crate) fn sys_timerfd_settime(args : SyscallArgs) -> UserRet {

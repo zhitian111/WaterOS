@@ -23,7 +23,6 @@ use crate::{
 
 const SFD_NONBLOCK : usize = 0o0004000;
 const SFD_CLOEXEC : usize = 0o2000000;
-const FD_CLOEXEC : usize = 1;
 const POLLIN : i16 = 0x001;
 const SIGNALFD_SIGINFO_SIZE : usize = 128;
 
@@ -339,19 +338,9 @@ pub(crate) fn sys_signalfd4(args : SyscallArgs) -> UserRet {
     if raw_fd != -1 {
         return UserRet::from_error(ErrNo::EINVAL);
     }
-    let signal_fd = match fd::alloc_fd(Box::new(SignalFdHandle {
+    crate::vfs_util::install_fd(Box::new(SignalFdHandle {
         state : Arc::new(SignalFdState::new(mask, flags & SFD_NONBLOCK != 0)),
-    })) {
-        Ok(fd) => fd,
-        Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
-    };
-    if flags & SFD_CLOEXEC != 0 {
-        if let Err(error) = fd::set_fd_flags(signal_fd, FD_CLOEXEC) {
-            let _ = fd::close_fd(signal_fd);
-            return UserRet::from_error(vfs_error_to_errno(error));
-        }
-    }
-    UserRet::from_success(signal_fd)
+    }), flags & SFD_CLOEXEC != 0)
 }
 
 #[cfg(feature = "self_test")]

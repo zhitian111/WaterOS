@@ -1,6 +1,5 @@
 //! `connect(2)`：发起 TCP 连接。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -17,7 +16,6 @@ const TCP_CONNECT_WAIT_TICKS : usize = 3_000;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
-// 本结构代码由AI完成
 struct SockAddrIn {
     /// 地址族。
     sin_family : u16,
@@ -29,7 +27,6 @@ struct SockAddrIn {
     sin_zero : [u8; 8],
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_connect(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let addr_ptr = args.arg(1);
@@ -39,8 +36,8 @@ pub(crate) fn sys_connect(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EINVAL);
     }
 
-    if crate::unix_sock::is_unix_fd(fd) {
-        return match crate::unix_sock::connect(fd, addr_ptr, addrlen) {
+    if let Some(unix) = crate::unix_sock::lookup(fd) {
+        return match crate::unix_sock::connect(unix, addr_ptr, addrlen) {
             Ok(()) => UserRet::from_success(0),
             Err(e) => UserRet::from_error(e),
         };

@@ -625,10 +625,7 @@ fn namespace_ioctl(kind: VfsNamespaceKind, request: u32, argp: usize) -> UserRet
                 Ok(handle) => handle,
                 Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
             };
-            match vfs::fd::alloc_fd(handle) {
-                Ok(new_fd) => UserRet::from_success(new_fd),
-                Err(error) => UserRet::from_error(vfs_error_to_errno(error)),
-            }
+            crate::vfs_util::install_fd(handle, true)
         }
         NS_GET_PARENT => {
             // 初始 namespace 没有用户可见父 namespace。

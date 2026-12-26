@@ -20,6 +20,7 @@ make run ARCH=rv PROFILE=pre
 Makefile 负责校验参数、选择 Cargo features、确定内核和镜像，并调用底层 QEMU 或调试
 脚本。只有以下情况适合直接进入 `scripts/`：
 
+- [运行内核接口回归](../../workflows/kernel-design.md)，使用 `scripts/testing/kernel_design_smoke.py`。
 - [验证 initramfs、换根和比赛队列](../../workflows/initramfs.md)，使用 `scripts/testing/initramfs_smoke.py`。
 - 分析 PC、等待时间或 syscall 热点；
 - 静态盘点 ELF 及其递归动态库依赖的 Linux syscall 候选；

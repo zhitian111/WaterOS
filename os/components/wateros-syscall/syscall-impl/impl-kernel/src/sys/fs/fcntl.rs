@@ -1,6 +1,5 @@
 //! `fcntl(2)` — 文件描述符控制。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -42,19 +41,17 @@ const UNSUPPORTED_SETFL_MASK : usize = O_DIRECT | O_ASYNC | O_NOATIME;
 const PAGE_SIZE : usize = 4096;
 const MAX_PIPE_SIZE : usize = 1 << 20;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_fcntl(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let cmd = args.arg(1);
     let arg = args.arg(2);
 
     let result = match cmd {
-        F_DUPFD => fcntl_dupfd(fd, arg),
+        F_DUPFD | F_DUPFD_CLOEXEC => fcntl_dupfd(fd, arg, cmd == F_DUPFD_CLOEXEC),
         F_GETFD => fcntl_getfd(fd),
         F_SETFD => fcntl_setfd(fd, arg),
         F_GETFL => fcntl_getfl(fd),
         F_SETFL => fcntl_setfl(fd, arg),
-        F_DUPFD_CLOEXEC => fcntl_dupfd_cloexec(fd, arg),
         F_GETLK => fcntl_getlk(fd, arg),
         F_SETLK => fcntl_setlk(fd, arg, false),
         F_SETLKW => fcntl_setlk(fd, arg, true),
@@ -80,37 +77,12 @@ fn fcntl_unknown_cmd(fd : usize) -> Result<usize, ErrNo> {
     Err(ErrNo::EINVAL)
 }
 
-fn fcntl_dupfd(fd : usize, minfd : usize) -> Result<usize, ErrNo> {
+fn fcntl_dupfd(fd : usize, minfd : usize, cloexec : bool) -> Result<usize, ErrNo> {
     let task_id = vfs::fd::current_task_id().map_err(vfs_error_to_errno)?;
     if minfd >= task::nofile_rlimit_for_task(task_id) as usize {
         return Err(ErrNo::EINVAL);
     }
-    let epoll = crate::epoll_fd::lookup(fd);
-    let newfd = vfs::fd::dup_fd(fd, minfd).map_err(vfs_error_to_errno)?;
-    crate::unix_sock::duplicate_registration(task_id, fd, newfd);
-    if let Some(instance) = epoll {
-        crate::epoll_fd::register(newfd, instance);
-    }
-    Ok(newfd)
-}
-
-fn fcntl_dupfd_cloexec(fd : usize, minfd : usize) -> Result<usize, ErrNo> {
-    let task_id = vfs::fd::current_task_id().map_err(vfs_error_to_errno)?;
-    if minfd >= task::nofile_rlimit_for_task(task_id) as usize {
-        return Err(ErrNo::EINVAL);
-    }
-    let epoll = crate::epoll_fd::lookup(fd);
-    let newfd = vfs::fd::dup_fd(fd, minfd).map_err(vfs_error_to_errno)?;
-    crate::unix_sock::duplicate_registration(task_id, fd, newfd);
-    if let Some(instance) = epoll {
-        crate::epoll_fd::register(newfd, instance);
-    }
-    if let Err(error) = vfs::fd::set_fd_flags(newfd, FD_CLOEXEC) {
-        crate::epoll_fd::remove(newfd);
-        let _ = vfs::fd::close_fd(newfd);
-        return Err(vfs_error_to_errno(error));
-    }
-    Ok(newfd)
+    vfs::fd::dup_fd_with_cloexec(fd, minfd, cloexec).map_err(vfs_error_to_errno)
 }
 
 fn fcntl_getfd(fd : usize) -> Result<usize, ErrNo> {

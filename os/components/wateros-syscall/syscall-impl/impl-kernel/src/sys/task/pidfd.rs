@@ -98,14 +98,8 @@ pub(crate) fn pidfd_process_id(fd : usize) -> Result<ProcessId, ErrNo> {
 }
 
 pub(crate) fn allocate_pidfd(pid : ProcessId, nonblocking : bool) -> Result<usize, ErrNo> {
-    let fd = vfs::fd::alloc_fd(Box::new(PidFdHandle::new(pid, nonblocking)))
-        .map_err(vfs_error_to_errno)?;
-    // Linux pidfd_open 总是返回 close-on-exec fd。
-    if let Err(error) = vfs::fd::set_fd_flags(fd, 1) {
-        let _ = vfs::fd::close_fd(fd);
-        return Err(vfs_error_to_errno(error));
-    }
-    Ok(fd)
+    vfs::fd::alloc_fd_with_flags(Box::new(PidFdHandle::new(pid, nonblocking)), true, false)
+        .map_err(vfs_error_to_errno)
 }
 
 /// `pidfd_open(pid, flags)`。
@@ -175,11 +169,7 @@ pub(crate) fn sys_pidfd_getfd(args : SyscallArgs) -> UserRet {
     let Some(task_id) = task::leader_task_for_process(pid) else {
         return UserRet::from_error(ErrNo::ESRCH);
     };
-    let handle = match vfs::fd::duplicate_fd_from_task(task_id, target_fd) {
-        Ok(handle) => handle,
-        Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
-    };
-    match vfs::fd::alloc_fd(handle) {
+    match vfs::fd::dup_fd_from_task(task_id, target_fd) {
         Ok(fd) => UserRet::from_success(fd),
         Err(error) => UserRet::from_error(vfs_error_to_errno(error)),
     }

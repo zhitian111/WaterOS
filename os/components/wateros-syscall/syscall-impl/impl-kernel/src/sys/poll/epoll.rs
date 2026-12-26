@@ -1,6 +1,5 @@
 //! `epoll_create1` / `epoll_ctl` / `epoll_wait` / `epoll_pwait` / `epoll_pwait2`。
 
-//! 本模块代码由AI完成
 extern crate alloc;
 
 use api_v0::ErrNo;
@@ -9,130 +8,57 @@ use api_v0::UserRet;
 use task::TaskTick;
 
 use crate::epoll_fd::{
-    self, epoll_to_poll_events, poll_to_epoll_events, EpollEvent, EpollHandle, EpollInterest,
-    EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP,
-    EPOLLET, EPOLLONESHOT, EPOLLOUT, EPOLL_VALID_EVENTS,
+    self, epoll_to_poll_events, poll_to_epoll_events, EpollEvent, EpollHandle, EPOLLERR, EPOLLET,
+    EPOLLHUP, EPOLLONESHOT, EPOLLOUT, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD,
+    EPOLL_VALID_EVENTS,
 };
 use crate::poll_engine::{
-    install_poll_sigmask, poll_revents_fd, PollDeadline, POLLIN, POLLNVAL, POLLOUT, POLLPRI,
+    install_poll_sigmask, poll_revents_lease, PollDeadline, POLLIN, POLLNVAL, POLLOUT, POLLPRI,
 };
 use crate::user_copy::{copy_from_user, copy_to_user};
-use crate::vfs_util::vfs_error_to_errno;
 
-const FD_CLOEXEC: usize = 1;
 
-// 本方法代码由AI完成
-pub(crate) fn sys_epoll_create1(args: SyscallArgs) -> UserRet {
+pub(crate) fn sys_epoll_create1(args : SyscallArgs) -> UserRet {
     let flags = args.arg(0);
     if flags & !EPOLL_CLOEXEC != 0 {
         return UserRet::from_error(ErrNo::EINVAL);
     }
-    create_epoll_fd(flags)
+    crate::vfs_util::install_fd(alloc::boxed::Box::new(EpollHandle::new()),
+                                flags & EPOLL_CLOEXEC != 0)
 }
 
-fn create_epoll_fd(flags: usize) -> UserRet {
-    let task_id = match vfs::fd::current_task_id() {
-        Ok(task_id) => task_id,
-        Err(err) => return UserRet::from_error(vfs_error_to_errno(err)),
-    };
-    let (handle, instance) = EpollHandle::new_pair();
-    let fd = match vfs::fd::with_registry(|reg| {
-        reg.alloc_fd_for_task(task_id, alloc::boxed::Box::new(handle))
-    }) {
-        Ok(fd) => fd,
-        Err(err) => return UserRet::from_error(vfs_error_to_errno(err)),
-    };
-    epoll_fd::register(fd, instance);
-    if flags & EPOLL_CLOEXEC != 0 {
-        if let Err(err) = vfs::fd::set_fd_flags(fd, FD_CLOEXEC) {
-            let _ = vfs::fd::close_fd(fd);
-            epoll_fd::remove(fd);
-            return UserRet::from_error(vfs_error_to_errno(err));
-        }
-    }
-    UserRet::from_success(fd)
-}
-
-// 本方法代码由AI完成
-pub(crate) fn sys_epoll_ctl(args: SyscallArgs) -> UserRet {
-    let epfd = args.arg(0);
+pub(crate) fn sys_epoll_ctl(args : SyscallArgs) -> UserRet {
     let op = args.arg(1);
     let target_fd = args.arg(2);
-    let event_ptr = args.arg(3);
-
-    let Some(instance) = epoll_fd::lookup(epfd) else {
-        if vfs::fd::with_current_io(epfd, |_| Ok(())).is_ok() {
-            return UserRet::from_error(ErrNo::EINVAL);
-        }
-        return UserRet::from_error(ErrNo::EBADF);
+    let instance = match epoll_fd::lookup(args.arg(0)) {
+        Ok(instance) => instance,
+        Err(e) => return UserRet::from_error(e),
     };
-
-    if target_fd == epfd {
-        return UserRet::from_error(ErrNo::EINVAL);
+    let event = match op {
+        EPOLL_CTL_DEL => EpollEvent::default(),
+        EPOLL_CTL_ADD | EPOLL_CTL_MOD => match read_epoll_event(args.arg(3)) {
+            Ok(event) if event.events & !EPOLL_VALID_EVENTS == 0 => event,
+            Ok(_) => return UserRet::from_error(ErrNo::EINVAL),
+            Err(e) => return UserRet::from_error(e),
+        },
+        _ => return UserRet::from_error(ErrNo::EINVAL),
+    };
+    let target = match vfs::fd::current_io_lease(target_fd) {
+        Ok(lease) if !lease.is_path_only() => lease,
+        _ => return UserRet::from_error(ErrNo::EBADF),
+    };
+    if target.resource_kind() != vfs::api::VfsResourceKind::Epoll &&
+       poll_revents_lease(&target, POLLIN | POLLOUT | POLLPRI) == POLLNVAL
+    {
+        return UserRet::from_error(ErrNo::EPERM);
     }
-
-    match op {
-        EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-            if event_ptr == 0 {
-                return UserRet::from_error(ErrNo::EFAULT);
-            }
-            let event = match read_epoll_event(event_ptr) {
-                Ok(event) => event,
-                Err(err) => return UserRet::from_error(err),
-            };
-            if event.events & !EPOLL_VALID_EVENTS != 0 {
-                return UserRet::from_error(ErrNo::EINVAL);
-            }
-            if !fd_is_pollable(target_fd) {
-                if vfs::fd::with_current_io(target_fd, |_| Ok(())).is_ok() {
-                    return UserRet::from_error(ErrNo::EPERM);
-                }
-                return UserRet::from_error(ErrNo::EBADF);
-            }
-            let edge_ready = if event.events & EPOLLET != 0 {
-                current_out_events(target_fd, event.events)
-                    .map(|events| events != 0)
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            let interest = EpollInterest {
-                events: event.events,
-                data: event.data,
-                edge_ready,
-                oneshot_armed: true,
-            };
-            let mut guard = instance.lock();
-            match op {
-                EPOLL_CTL_ADD => {
-                    if guard.interests.contains_key(&target_fd) {
-                        return UserRet::from_error(ErrNo::EEXIST);
-                    }
-                    guard.interests.insert(target_fd, interest);
-                }
-                EPOLL_CTL_MOD => {
-                    if !guard.interests.contains_key(&target_fd) {
-                        return UserRet::from_error(ErrNo::ENOENT);
-                    }
-                    guard.interests.insert(target_fd, interest);
-                }
-                _ => {}
-            }
-            UserRet::from_success(0)
-        }
-        EPOLL_CTL_DEL => {
-            let mut guard = instance.lock();
-            if !guard.interests.remove(&target_fd).is_some() {
-                return UserRet::from_error(ErrNo::ENOENT);
-            }
-            UserRet::from_success(0)
-        }
-        _ => UserRet::from_error(ErrNo::EINVAL),
+    match epoll_fd::control(&instance, op, target_fd, &target, event) {
+        Ok(()) => UserRet::from_success(0),
+        Err(e) => UserRet::from_error(e),
     }
 }
 
-// 本方法代码由AI完成
-pub(crate) fn sys_epoll_wait(args: SyscallArgs) -> UserRet {
+pub(crate) fn sys_epoll_wait(args : SyscallArgs) -> UserRet {
     let epfd = args.arg(0);
     let events_ptr = args.arg(1);
     let maxevents = args.arg(2) as isize;
@@ -144,8 +70,7 @@ pub(crate) fn sys_epoll_wait(args: SyscallArgs) -> UserRet {
     do_epoll_wait(epfd, events_ptr, maxevents, deadline)
 }
 
-// 本方法代码由AI完成
-pub(crate) fn sys_epoll_pwait(args: SyscallArgs) -> UserRet {
+pub(crate) fn sys_epoll_pwait(args : SyscallArgs) -> UserRet {
     let sigmask_guard = match install_poll_sigmask(args.arg(4), args.arg(5)) {
         Ok(guard) => guard,
         Err(error) => return UserRet::from_error(error),
@@ -157,8 +82,7 @@ pub(crate) fn sys_epoll_pwait(args: SyscallArgs) -> UserRet {
     result
 }
 
-// 本方法代码由AI完成
-pub(crate) fn sys_epoll_pwait2(args: SyscallArgs) -> UserRet {
+pub(crate) fn sys_epoll_pwait2(args : SyscallArgs) -> UserRet {
     let sigmask_guard = match install_poll_sigmask(args.arg(4), args.arg(5)) {
         Ok(guard) => guard,
         Err(error) => return UserRet::from_error(error),
@@ -177,12 +101,11 @@ pub(crate) fn sys_epoll_pwait2(args: SyscallArgs) -> UserRet {
     result
 }
 
-fn do_epoll_wait(
-    epfd: usize,
-    events_ptr: usize,
-    maxevents: isize,
-    deadline: PollDeadline,
-) -> UserRet {
+fn do_epoll_wait(epfd : usize,
+                 events_ptr : usize,
+                 maxevents : isize,
+                 deadline : PollDeadline)
+                 -> UserRet {
     if maxevents <= 0 {
         return UserRet::from_error(ErrNo::EINVAL);
     }
@@ -191,17 +114,12 @@ fn do_epoll_wait(
         return UserRet::from_error(ErrNo::EFAULT);
     }
 
-    let Some(instance) = epoll_fd::lookup(epfd) else {
-        if vfs::fd::with_current_io(epfd, |_| Ok(())).is_ok() {
-            return UserRet::from_error(ErrNo::EINVAL);
-        }
-        return UserRet::from_error(ErrNo::EBADF);
+    let instance = match epoll_fd::lookup(epfd) {
+        Ok(instance) => instance,
+        Err(e) => return UserRet::from_error(e),
     };
 
     loop {
-        if instance.lock().is_closed() {
-            return UserRet::from_error(ErrNo::EBADF);
-        }
         match scan_epoll_ready(&instance, events_ptr, maxevents) {
             Ok(0) => {}
             Ok(n) => return UserRet::from_success(n),
@@ -215,16 +133,11 @@ fn do_epoll_wait(
             return UserRet::from_success(0);
         }
 
-        let mut still_waiting = || -> bool {
-            scan_epoll_ready(&instance, events_ptr, maxevents)
-                .map(|n| n == 0 && !deadline.expired())
-                .unwrap_or(false)
-        };
-        match epoll_wait_interests(&instance, &deadline, &mut still_waiting) {
+        match epoll_wait_interests(&instance, &deadline) {
             Ok(true) => continue,
             Ok(false) => {
-                if task::sleep_for_ticks(1.min(deadline.remaining_ticks()) as TaskTick)
-                    == task::TaskWaitResult::Interrupted
+                if task::sleep_for_ticks(1.min(deadline.remaining_ticks()) as TaskTick) ==
+                   task::TaskWaitResult::Interrupted
                 {
                     return UserRet::from_error(ErrNo::EINTR);
                 }
@@ -232,10 +145,6 @@ fn do_epoll_wait(
             Err(e) => return UserRet::from_error(e),
         }
     }
-}
-
-fn fd_is_pollable(fd: usize) -> bool {
-    poll_revents_fd(fd, POLLIN | POLLOUT | POLLPRI) != POLLNVAL
 }
 
 fn read_epoll_event(ptr : usize) -> Result<EpollEvent, ErrNo> {
@@ -247,18 +156,18 @@ fn read_epoll_event(ptr : usize) -> Result<EpollEvent, ErrNo> {
     Ok(EpollEvent::from_abi_bytes(&bytes))
 }
 
-fn current_out_events(fd : usize, events : u32) -> Option<u32> {
+fn current_out_events(target : &vfs::fd::FdIoLease, events : u32) -> Option<u32> {
     let poll_events = epoll_to_poll_events(events);
-    let revents = poll_revents_fd(fd, poll_events);
+    let revents = poll_revents_lease(target, poll_events);
     if revents & POLLNVAL != 0 {
         return None;
     }
     let mut out_events = poll_to_epoll_events(revents);
     out_events &= events | EPOLLERR | EPOLLHUP;
     if events & EPOLLET != 0 && events & EPOLLOUT != 0 {
-        let pipe_len = vfs::fd::with_current_io(fd, |handle| Ok(handle.pipe_buffer_len()))
-            .ok()
-            .flatten();
+        let pipe_len = target.with_io(|handle| Ok(handle.pipe_buffer_len()))
+                             .ok()
+                             .flatten();
         if let Some(len) = pipe_len {
             if len != 0 {
                 out_events &= !EPOLLOUT;
@@ -268,115 +177,94 @@ fn current_out_events(fd : usize, events : u32) -> Option<u32> {
     Some(out_events)
 }
 
-fn scan_epoll_ready(
-    instance: &alloc::sync::Arc<spin::Mutex<epoll_fd::EpollInstance>>,
-    events_ptr: usize,
-    maxevents: usize,
-) -> Result<usize, ErrNo> {
+fn scan_epoll_ready(instance : &epoll_fd::Instance,
+                    events_ptr : usize,
+                    maxevents : usize)
+                    -> Result<usize, ErrNo> {
     crate::poll_engine::drive_network_stack();
-    let mut interests : alloc::vec::Vec<(usize, EpollInterest)> = {
-        let guard = instance.lock();
-        guard.interests
-             .iter()
-             .map(|(&fd, interest)| (fd, interest.clone()))
-             .collect()
-    };
+    let interests = instance.lock()
+                            .snapshot();
     let mut ready = 0usize;
-    let event_size = EpollEvent::ABI_SIZE;
-
-    for (fd, mut interest) in interests.drain(..) {
-        let oneshot = interest.events & EPOLLONESHOT != 0;
-        let edge = interest.events & EPOLLET != 0;
-        if oneshot && !interest.oneshot_armed {
+    for (key, mut interest) in interests {
+        if ready == maxevents {
+            break;
+        }
+        if !interest.oneshot_armed {
             continue;
         }
-        let Some(out_events) = current_out_events(fd, interest.events) else {
+        let Some(target) = interest.target
+                                   .upgrade()
+        else {
             continue;
         };
-
-        if edge {
-            if out_events != 0 {
-                if !interest.edge_ready {
-                    interest.edge_ready = true;
-                    if oneshot {
-                        interest.oneshot_armed = false;
-                    }
-                    if ready < maxevents {
-                        let out = EpollEvent {
-                            events: out_events,
-                            data: interest.data,
-                        };
-                        let ptr = events_ptr + ready * event_size;
-                        let bytes = out.to_abi_bytes();
-                        if copy_to_user(ptr, &bytes)? != bytes.len() {
-                            return Err(ErrNo::EFAULT);
-                        }
-                        ready += 1;
-                    }
-                }
-            } else {
+        let Some(events) = current_out_events(&target, interest.events) else {
+            continue;
+        };
+        let edge = interest.events & EPOLLET != 0;
+        if events == 0 {
+            if edge && interest.edge_ready {
                 interest.edge_ready = false;
+                instance.lock()
+                        .commit(key, &interest);
             }
-        } else if out_events != 0 {
-            if oneshot {
-                interest.oneshot_armed = false;
-            }
-            if ready < maxevents {
-                let out = EpollEvent {
-                    events: out_events,
-                    data: interest.data,
-                };
-                let ptr = events_ptr + ready * event_size;
-                let bytes = out.to_abi_bytes();
-                if copy_to_user(ptr, &bytes)? != bytes.len() {
-                    return Err(ErrNo::EFAULT);
-                }
-                ready += 1;
-            }
+            continue;
         }
-        if let Some(slot) = instance.lock().interests.get_mut(&fd) {
-            *slot = interest;
+        if edge && interest.edge_ready {
+            continue;
         }
+        let out = EpollEvent { events,
+                               data : interest.data }.to_abi_bytes();
+        let ptr = events_ptr.checked_add(ready * EpollEvent::ABI_SIZE)
+                            .ok_or(ErrNo::EFAULT)?;
+        if !matches!(copy_to_user(ptr, &out), Ok(n) if n == out.len()) {
+            return if ready == 0 {
+                Err(ErrNo::EFAULT)
+            } else {
+                Ok(ready)
+            };
+        }
+        ready += 1;
+        // 仅在事件完整交给用户后消耗 one-shot 或边沿。
+        interest.edge_ready = edge;
+        interest.oneshot_armed = interest.events & EPOLLONESHOT == 0;
+        instance.lock()
+                .commit(key, &interest);
     }
     Ok(ready)
 }
 
-fn epoll_wait_interests(
-    instance: &alloc::sync::Arc<spin::Mutex<epoll_fd::EpollInstance>>,
-    deadline: &PollDeadline,
-    still_waiting: &mut dyn FnMut() -> bool,
-) -> Result<bool, ErrNo> {
-    let remaining = deadline.remaining_ticks();
-    if remaining == 0 {
+fn epoll_wait_interests(instance : &epoll_fd::Instance,
+                        deadline : &PollDeadline)
+                        -> Result<bool, ErrNo> {
+    let ticks = deadline.remaining_ticks()
+                        .min(1);
+    if ticks == 0 {
         return Ok(false);
     }
-    let wait_ticks = remaining.min(1);
-    let interests: alloc::vec::Vec<(usize, i16)> = {
-        let guard = instance.lock();
-        guard
-            .interests
-            .iter()
-            .map(|(&fd, interest)| (fd, epoll_to_poll_events(interest.events)))
-            .collect()
-    };
-
-    let mut any_wait = false;
-    for (fd, events) in interests {
-        if !still_waiting() {
-            return Ok(true);
-        }
-        if crate::socket_fd::lookup(fd).is_some() {
+    let interests = instance.lock()
+                            .snapshot();
+    for (_, interest) in interests {
+        if !interest.oneshot_armed {
             continue;
         }
-        let mut wait_on_this_fd = || !deadline.expired();
-        // poll wait 可以阻塞；使用独立句柄，不能跨睡眠持有共享 OFD 锁。
-        match vfs::fd::with_current_io_detached(fd, |handle| {
-            handle.poll_wait_for_ticks(events, wait_ticks, &mut wait_on_this_fd)
-        }) {
-            Ok(()) => any_wait = true,
+        let Some(target) = interest.target
+                                   .upgrade()
+        else {
+            continue;
+        };
+        if target.resource_kind() == vfs::api::VfsResourceKind::Socket {
+            continue;
+        }
+        let events = epoll_to_poll_events(interest.events);
+        // 等待回调不可向用户写入或消耗事件，唤醒后统一回到 scan_epoll_ready。
+        let mut pending = || !deadline.expired();
+        match target.with_io_detached(|handle| {
+                        handle.poll_wait_for_ticks(events, ticks, &mut pending)
+                    }) {
+            Ok(()) => return Ok(true),
             Err(vfs::api::VfsError::Interrupted) => return Err(ErrNo::EINTR),
             Err(_) => {}
         }
     }
-    Ok(any_wait)
+    Ok(false)
 }

@@ -10,7 +10,10 @@
 
 | 文件 | 职责 |
 |---|---|
-| `registry.rs` | fd table、owner/refcount、OFD 包装、dup/fork/exec/exit |
+| `registry.rs` | 任务绑定、表共享、编号预留、dup/fork/exec/exit |
+| `fd_table.rs` | 单张表中的编号、槽位、CLOEXEC 和区间操作 |
+| `open_description.rs` | 打开文件描述、强弱引用、临时 I/O 与最后一次关闭 |
+| `console_device.rs` | 标准输入输出的设备选择、控制台输入轮询 |
 | `cwd.rs` | cwd/root、exe path、argv/env/auxv 与 `CLONE_FS` 共享 |
 | `file_lock.rs` | 每 inode POSIX byte-range lock 与 flock |
 | `handles.rs` | console、null/zero/random、pipe/FIFO、Unix stream pair |
@@ -20,169 +23,75 @@
 | `interrupt_guard.rs` | 在 irq-disabled 临界区执行闭包的薄封装 |
 | `lib.rs` | 特殊设备注册/探测和 self-test 聚合 |
 
-## 2. fd、slot、OFD 与底层对象
+## 2. 描述符、打开文件描述和租约
 
-必须区分四层：
-
-```text
-进程/线程的整数 fd
-  -> FdSlot（descriptor flags：CLOEXEC/O_PATH）
-  -> SharedIoHandle
-  -> OpenFileDescription（handle + closed）
-  -> 具体 VfsIoHandle（文件、pipe endpoint、PTY、设备……）
-```
-
-### 2.1 `OpenFileDescription`
-
-```rust
-handle: Box<dyn VfsIoHandle>
-closed: bool
-```
-
-`close_once()` 先置 `closed=true`，再调用 handle.close，保证即使后端 close 返回错误也不会重复关闭。Drop 再调用一次但忽略结果。因此显式 close 是向用户报告 writeback/设备错误的唯一可靠位置。
-
-### 2.2 `SharedIoHandle`
-
-关键字段：
-
-- `inner: Arc<Mutex<OpenFileDescription>>`：实际 live OFD；
-- `snapshot`：安装时通过 handle.duplicate 取得的备用描述；
-- `terminal_id/resource_kind`：安装时缓存的不可变分类，close-on-exec 不必等待阻塞 I/O。
-
-`with_io` 在 OFD mutex 下运行整个回调，可能长时间阻塞；调用方必须先从全局 fd registry 克隆 `SharedIoHandle`，释放 registry 锁后再调用。
-
-`prepare_read` 只在 OFD 锁下创建独立 reservation，随后设备等待和用户 copy 不持 registry/OFD 锁。
-
-`duplicate()`：
-
-1. live inner 可 `try_lock` 时调用 live handle.duplicate；
-2. live I/O 正在持锁时，改从安装时 snapshot duplicate；
-3. snapshot 不存在则返回 Busy，不能无锁读 live handle。
-
-这个 snapshot 是可用性折衷：若 concrete handle 的可变状态没有通过内部 `Arc` 共享，而是只存在对象字段中，旧 snapshot 可能落后。新增 handle 时必须明确 duplicate 后哪些状态共享、哪些独立。
-
-### 2.3 `FdSlot`
-
-`flags` 当前：
-
-- `FD_CLOEXEC=1`：descriptor flag；
-- `FD_PATH_ONLY=2`：O_PATH，只允许路径/metadata 类操作。
-
-这些不是 OFD status flags。O_APPEND/O_NONBLOCK/O_SYNC 等由 concrete handle 的 `open_status_flags` 管理，dup/fork 后按 OFD 语义共享。
-
-slot 还缓存 `resource_kind` 和 PTY `terminal_id`，用于无需进入阻塞 handle 的分类、hangup 与 close-on-exec 编排。
-
-## 3. `PerTaskFdRegistry` 数据结构
+同一个文件名可以打开多次，每次打开有独立的打开文件描述（OFD）。`dup`、普通 fork、
+`CLONE_FILES` 和 `pidfd_getfd` 保留原 OFD 的身份。即使设备不支持
+`VfsIoHandle::duplicate`，这些操作也不需要重新打开或复制具体设备。
 
 ```text
-tables:      owner TaskId -> Arc<Vec<Option<FdSlot>>>
-owners:      member TaskId -> owner TaskId
-ref_counts:  owner TaskId -> 共享 fd-table 的任务数
-open_counts: owner TaskId -> 已占用 slot 数
-free_fds:    owner TaskId -> BTreeSet<空洞 fd>
+TaskId → TableId → Files → Arc<FdTable> → fd → FdSlotSnapshot
+                                                   ├─ cloexec
+                                                   └─ SharedIoHandle → Arc<OpenFileDescription>
+                                                                            ├─ O_PATH、资源类别、PTY ID
+                                                                            └─ Mutex<Box<dyn VfsIoHandle>>
 ```
 
-`open_counts/free_fds` 是索引，不是真实所有权；任何批量替换 table 后必须 `rebuild_table_indexes`。
+偏移和状态标志由具体句柄管理。描述符的 CLOEXEC 只影响该槽位，O_PATH 随 OFD 保留。
+`FdIoLease::flags()` 为两者在查表时的快照，`fcntl(F_GETFD)` 只读取 CLOEXEC。
 
-### 3.1 惰性初始化
+`fd::current_io_lease` 从表中取出强引用并立即释放注册表锁。调用者可根据用途选择下列入口。
 
-`ensure_task` 为新 owner 创建表并安装：
+| 场景 | 入口 | 持锁约束 |
+|---|---|---|
+| 获取 Unix socket、epoll 等对象 | `current_handle_state` 或 `lease.handle_state` | 闭包内只取自有值或克隆 Arc。类型不符返回 Ok(None)，坏 fd 返回 BadFd |
+| 短操作 | `lease.with_io` | 持有 OFD 锁，不能递归进入同一 OFD 或等待设备 |
+| 阻塞写、poll 等待 | `lease.with_io_detached` | 锁内获取临时句柄，锁外操作并关闭副本 |
+| 用户空间读取 | `lease.prepare_read` | 锁内捕获读状态，锁外等待和复制 |
 
-```text
-fd 0 -> 默认 serial stdin 或 ConsoleInHandle
-fd 1 -> 默认 serial stdout 或 ConsoleOutHandle
-fd 2 -> 独立默认 stdout handle
-首个动态 fd = VFS_FIRST_DYNAMIC_FD
-```
+等待集合用 `FdIoLease::downgrade` 生成弱租约。可以用原始 fd 号和
+`WeakFdIoLease::identity()` 一起区分重复注册、别名和 fd 复用。身份值只供内核比较，
+弱引用存在时不会重用。清理过期项可调用 `is_expired`，真正使用前仍需检查
+`upgrade` 的返回值。不要在集合锁内释放可能触发最后一次关闭的强租约。
 
-如果任务创建 hook 遗漏，首次 fd syscall 会兜底生成标准 fd，但不会自动继承父资源。因此 fork/clone 必须使用显式 snapshot/share 两阶段 hook。
+## 3. 描述符表的分配与发布
 
-VFS 聚合层的全局 `FD_REGISTRY` 与 `CWD_REGISTRY` 当前都是 `MaybeUninit + READY Atomic` 的裸惰性初始化，没有 once 状态机；首次访问必须在串行 bring-up 完成。多 CPU 同时首次调用可能并发写静态存储。扩展时应采用统一 once-cell。
+`PerTaskFdRegistry` 只维护任务到表 ID、表 ID 到 `Files` 的映射。每张表记录成员数、
+已发布槽位和双端创建期间预留的编号。表 ID 独立于 TID，创建者先退出时不必迁移其它任务。
+全局注册表由 `MultiprocessorSafeCell::new` 静态初始化，访问入口集中在 VFS 的 `src/fd.rs`。
 
-### 3.2 fd 分配
+新任务首次创建表时安装 0、1、2 三个标准描述符。跨任务查询只查看已存在的表，不能为已退出
+任务重建 stdio。`FdTable` 用有序映射保存已打开编号，`next_free` 指示搜索可用编号的
+下界。查找跳过已安装和预留的编号，结果必须小于当前任务的 RLIMIT_NOFILE。缩小限制不关闭
+已有的高编号，稀疏 `dup3` 不需要为中间所有空洞分配存储。
 
-- 先检查当前 task 的 `RLIMIT_NOFILE` 和 `open_counts`；
-- 有空洞时从 `free_fds.range(minfd..)` 取最低 fd；
-- 无空洞时扩展 Vec；
-- `dup3(newfd)` 若目标已打开，先从表中取出 displaced handle，安装新 slot 后由调用方在 registry 锁外关闭 displaced；
-- `newfd >= rlimit`：dup3 返回 BadFd；普通 dup/minfd 返回 TooManyOpenFiles。
+单个对象使用 `alloc_fd_with_flags` 一次发布句柄与标志。pipe2、socketpair 使用
+`alloc_fd_pair_with`，先在共享表中预留两个编号，再释放锁并回写用户内存。回写成功后一次
+发布两端，失败时只撤销预留。期间读、关闭和 fork 看不到这两个描述符，普通分配跳过预留，
+指定编号的 `dup3` 遇到预留则返回 Busy。
 
-表扩容、BTreeMap/BTreeSet 插入和很多 `Vec` 操作当前是不可失败分配，内核堆 OOM 会 panic。增加批量 fd API 时必须增加显式上限和 fallible allocation，而不能只依赖 RLIMIT 的数值检查。
+## 4. fork、CLONE_FILES、unshare、exec 与退出
 
-## 4. fork、CLONE_FILES、unshare、exec、exit
+| 操作 | 描述符表 | 打开文件描述 |
+|---|---|---|
+| fork | 新表 ID，已发布槽位通过 Arc 写时复制 | 共享原 OFD |
+| CLONE_FILES | 同一个表 ID，修改立即可见 | 共享原 OFD |
+| CLOSE_RANGE_UNSHARE | 共享时先创建私有表，再处理指定区间 | 未关闭的描述符保留原 OFD |
+| exec 成功 | 先分离共享表，再摘除 CLOEXEC 槽位 | 其它成员原有的引用继续有效 |
+| 退出 | 解除绑定，最终成员释放该表 | 其它表或在途 I/O 仍可使用原 OFD |
 
-### 4.1 普通 fork
+`CLONE_FS` 控制 cwd 和 root 的共享，与 `CLONE_FILES` 相互独立。
 
-高性能路径：
+## 5. 关闭与并发 I/O
 
-```text
-registry lock
-  -> fd_table_fork_snapshot(parent)：克隆 Arc<Vec<FdSlot>>，O(1)
-release lock
-  -> child task/MM/其它资源准备
-registry lock
-  -> install_fd_table_fork_snapshot(child)
-  -> child 自己成为 owner，table Arc 与 parent 暂时相同
-后续任一 descriptor-table 修改
-  -> Arc::make_mut：复制 slot Vec
-  -> slot 中 SharedIoHandle 仍共享同一 OFD
-```
+单个关闭、批量关闭和 `dup3` 替换在注册表锁内摘除槽位，在锁外清理锁状态、处理 PTY ID
+并释放引用。进程关闭任意别名时清理该 inode 上的 POSIX 记录锁，flock 在 OFD 最后一次释放
+时清理。最后一个强引用执行 `OpenFileDescription::close_once`，即使后端关闭失败也不会
+重复调用。显式 close 只有在同步执行关闭时才能返回后端错误。区间关闭和 exec 会继续清理
+全部已摘下的句柄，并由上层分发终端事件。
 
-因此父子 close/dup/CLOEXEC 修改各自表，不互相删 slot；但文件 offset、pipe endpoint、O_APPEND 等 OFD 状态仍共享，符合 fork 语义。
-
-旧的 `fd_table_copy_snapshot/install_fd_table_copy` 是两阶段逐槽安装入口；调用 handle duplicate 必须在 registry 锁外。
-
-### 4.2 `CLONE_FILES`
-
-`share_fd_table_from_parent` 让 child 的 owners 指向同一 owner并增加 refcount。descriptor table 修改立即对所有线程可见，包括 close、dup 和 FD_CLOEXEC。
-
-### 4.3 `close_range(CLOSE_RANGE_UNSHARE)`
-
-若 refcount>1：
-
-1. 复制原 table；
-2. 对每个 slot 调用 `FdSlot::duplicate`；
-3. caller 是 owner 时，把其余共享者 re-home 到某个 sibling；
-4. caller 安装独立表并重建索引。
-
-当前每槽 duplicate 失败用 `.ok()` 静默转换为 `None`，即该 fd 在新表中被关闭，而整个 `unshare_fd_table()` 仍返回成功。这是明确的兼容性/可靠性缺口；严格实现应先全部 fallible duplicate 到临时表，任一失败则不发布新 owner/table。
-
-### 4.4 exec
-
-正确链路应先在 registry 锁内 `take_cloexec_fds_for_task`，再在锁外逐个：
-
-- 处理 PTY/终端 hangup 所需信息；
-- 释放 record/flock 状态；
-- 调用 `SharedIoHandle::close`。
-
-不能持 registry 锁调用可能写回、睡眠或进入 driver 的 close。只有 exec 成功提交时才应永久关闭 CLOEXEC；exec 回滚边界由 syscall/task 层定义。
-
-### 4.5 exit/reap
-
-`drain_task_fd_table`/`drop_task_fd_table` 先解除 member→owner：
-
-- shared table 仍有成员：当前 task 不遍历/关闭 slot；
-- 最后成员：`Arc::try_unwrap` 成功后取出每个 handle；
-- 具体 close 应尽量在全局 registry 锁外完成；
-- POSIX process locks 还需在进程最后线程退出时调用 `release_process_all_locks`，不能只等 parent reap。
-
-## 5. close 与并发 I/O
-
-推荐关闭协议：
-
-```text
-registry lock
-  -> take_fd_for_close：slot 立即变 None，更新 open/free 索引
-release registry lock
-  -> 查询 metadata/inode，释放相应锁
-  -> SharedIoHandle::close
-       ├─ inner Arc 最后一份：立刻 close_once
-       └─ 仍有 I/O lease/其它 slot：只 drop 此 Arc，最后引用时 Drop close
-```
-
-这保证新 syscall 立刻看到 EBADF，同时旧的稳定 handle snapshot 可以完成已经开始的 I/O。
-
-`get_io/get_io_for_task` 只在 inner Arc 唯一时返回裸 `&mut dyn VfsIoHandle`，否则 Busy。通用 syscall 应使用 `io_handle_for_task/fd_slot_for_task` 克隆稳定 handle，释放 registry 锁后 `with_io`；不要为绕过 Busy 使用裸指针。
+`VfsFdSession::get_io` 要求独占访问具体对象，共享时可能返回 Busy。通用 syscall 通过
+`current_io_lease` 获得稳定租约，避免在注册表互斥期间执行 I/O。
 
 ## 6. prepared read 两阶段协议
 
@@ -312,37 +221,18 @@ POSIX range：`len=0` 表示直到 EOF/无限；end 用 saturating 运算。对�
 
 ### 10.2 close/exit 释放
 
-Linux POSIX record locks：进程关闭该 inode 的任意 fd 时释放该进程在 inode 上所有 record locks；当前 `close_slot` 符合此规则。进程最后线程退出还调用 `release_process_all_locks`，避免孤儿未 reap 时永久残留。
-
-flock 应随 open-file description 最后引用释放。当前 `close_slot` 在每个 descriptor close 时都会调用 `release_flock_owner`，即使同 owner 仍有 dup/fork fd；这会过早解锁，是已知语义缺口。修复应把 flock cleanup 放到 OFD 的最后引用/`close_once` 生命周期，而不是每个 slot removal。
+关闭任意别名后，VFS 按进程和 inode 释放 POSIX 记录锁。进程最后线程退出时还要调用
+`release_process_all_locks`。flock 的释放由 `OpenFileDescription::close_once` 执行，
+其它描述符或强租约仍在时不会提前解锁。
 
 `drop_inode_if_empty` 先检查 data 为空再从全局表 remove；新增并发操作时要避免“检查为空→另一个线程取得旧 Arc 并加锁→全局 entry 被删除→同 inode 出现两套锁状态”的竞态。当前 get/remove 没有 generation 校验，压力测试必须覆盖这一窗口。
 
 ## 11. 新增 fd syscall 实例
 
-例：新增 `fcntl` 类操作：
-
-```text
-syscall handler 复制参数
-  -> current TaskId
-  -> fd::with_registry
-       -> fd_slot_for_task(fd)，克隆稳定 SharedIoHandle + flags/class
-  -> 释放 registry 锁
-  -> 若 FD_PATH_ONLY 且操作不允许：EBADF
-  -> handle.with_io(|io| ...)
-  -> VfsError 精确映射 errno
-```
-
-若操作会安装/替换 fd（dup、pidfd_getfd）：
-
-```text
-registry 锁：snapshot source
-release
-  -> fallible duplicate concrete handle
-registry 锁：再次校验/安装目标，取出 displaced
-release
-  -> close displaced，反馈或记录错误
-```
+新增 `fcntl` 类操作时，先取得 `fd::current_io_lease`，检查 O_PATH 和资源分类，
+再通过租约访问句柄，将 VfsError 映射到对应 errno。需要安装或替换描述符时，
+用 `dup_fd_with_cloexec`、`dup3_fd`、`dup_fd_from_task` 等入口在同一临界区取得源、
+发布目标并取出被覆盖的旧句柄。VFS 在锁外清理旧句柄。
 
 不要持 registry 锁做 user copy、FS writeback、pipe wait、driver ioctl 或调度。
 
@@ -362,23 +252,23 @@ release
 | 症状 | 优先检查 |
 |---|---|
 | fork 后 close 影响父 slot | table 是否 COW；是否误用 CLONE_FILES share |
-| fork 后 offset 不共享 | concrete handle duplicate 是否共享 OFD state |
-| dup 时偶发 Busy | live handle 被长 I/O 锁住且 snapshot 不可用 |
+| fork 后 offset 不共享 | 父子租约是否指向同一 OFD |
+| dup3 时偶发 Busy | 目标编号是否正由 pipe2/socketpair 预留 |
 | close 卡死全系统 fd 操作 | 是否持 registry 锁进入 handle.close/writeback |
-| fd 数越来越大不复用 | free_fds/open_counts 与 table 是否同步 |
-| 低于 RLIMIT 仍 EMFILE | shared owner 的 open_count 与 task rlimit |
+| fd 数越来越大不复用 | 移除槽位时是否更新 next_free，下界是否跳过空洞 |
+| 低于 RLIMIT 仍 EMFILE | minfd 和预留编号是否已覆盖上限以内的所有空位 |
 | exec 后 CLOEXEC 仍在 | take/close 两阶段或 shared table owner |
-| close_range unshare 后 fd 消失 | duplicate 失败被 `.ok()` 静默降级 |
+| close_range unshare 后 fd 消失 | unshare 是否只复制已发布槽位，是否先分离再修改 |
 | pipe/TTY EFAULT 后数据丢失 | prepared read Drop/cancel/partial commit |
 | blocking device 无进展 | 检查等待是否真正阻塞；仅 yield 可能让关中断 syscall 不断选回自身 |
-| dup 一个 fd 后 close 另一个导致 flock 消失 | 当前每 slot 提前 release_flock_owner 缺口 |
+| dup 一个 fd 后 close 另一个导致 flock 消失 | 检查是否绕过 close_once 提前清理 flock |
 | 文件锁永久阻塞 | process exit cleanup、inode key、wake_all |
 | 同 inode 出现互不冲突的两套锁 | empty-entry remove 与并发 get 的竞态 |
 | `/dev/tty` ENXIO | 当前 SID 没有 controlling terminal且无 console fallback |
 | PTY read 永不返回 | canonical/VMIN/VTIME/nonblock/hangup 条件 |
 | 设备 stat/fstat inode 不同 | special path hash 与 opened handle metadata |
 
-调试 fd 泄漏至少记录：task、owner、refcount、table count、open_count、fd、slot flags、resource kind、inner Arc count、terminal id。只统计整数 fd 数无法区分共享表和共享 OFD。
+调试 fd 泄漏至少记录：task、TableId、members、table count、槽位数、fd、slot flags、resource kind、inner Arc count、terminal id。只统计整数 fd 数无法区分共享表和共享 OFD。
 
 ## 13. 锁序与禁止事项
 
@@ -408,8 +298,8 @@ release registry
 ### fd table/clone
 
 - 普通 fork、CLONE_FILES、spawn、clone rollback；
-- owner 本人先 exit/unshare 时的 re-home；
-- Arc table COW 后 indexes；
+- 创建者先 exit/unshare 后的表成员数及 TID 复用；
+- Arc table COW 后的 next_free 和预留编号；
 - RLIMIT、最低空洞、dup2/dup3 displaced close；
 - CLOEXEC 与 exec 失败/成功边界；
 - 所有 close 在 registry 锁外。

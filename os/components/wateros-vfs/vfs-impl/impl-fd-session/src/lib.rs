@@ -6,10 +6,13 @@
 extern crate alloc;
 
 pub mod char_dev_handle;
+mod console_device;
 pub mod cwd;
+mod fd_table;
 pub mod file_lock;
 pub mod handles;
 pub mod interrupt_guard;
+mod open_description;
 mod pty;
 pub mod registry;
 #[cfg(feature = "user-graphics")]
@@ -26,7 +29,10 @@ pub use handles::{
     UnixStreamPairEnd, UrandomDeviceHandle, ZeroDeviceHandle,
 };
 pub use interrupt_guard::with_interrupt_disabled;
-pub use registry::{poll_console_input_once, FdSlotSnapshot, PerTaskFdRegistry, SharedIoHandle};
+pub use fd_table::FdSlotSnapshot;
+pub use open_description::{SharedIoHandle, WeakIoHandle};
+pub use console_device::poll_console_input_once;
+pub use registry::PerTaskFdRegistry;
 
 #[cfg(feature = "user-graphics")]
 pub use user_graphics::{initialize_user_graphics_devices, user_graphics_input_worker};

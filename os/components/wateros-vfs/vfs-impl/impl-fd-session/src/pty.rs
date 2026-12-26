@@ -253,7 +253,7 @@ pub fn open_pty_special_device(path: &str, accmode: u32, nonblocking: bool,
         match tty::terminal_for_session(sid, accmode, nonblocking) {
             Ok(endpoint) => return Some(Ok(Box::new(PtyVfsHandle::new(endpoint)))),
             Err(PtyError::NotFound) if tty::controlling_sid() == sid => {
-                return Some(crate::registry::open_console_tty(accmode).ok_or(VfsError::NoDevice));
+                return Some(crate::console_device::open_console_tty(accmode).ok_or(VfsError::NoDevice));
             }
             Err(error) => Err(error),
         }

@@ -364,17 +364,14 @@ fn do_clone_request(request : CloneRequest) -> UserRet {
 
     if clone_flags.contains(task::CloneFlags::CLONE_FILES) {
         vfs::fd::share_fd_table_from_parent(child_id, parent_id);
-        crate::epoll_fd::share_from_parent(child_id, parent_id);
     } else {
         vfs::fd::copy_fd_table_from_parent(child_id, parent_id);
-        crate::epoll_fd::copy_from_parent(child_id, parent_id);
     }
     if clone_flags.contains(task::CloneFlags::CLONE_NEWNS) {
         vfs::mount_ns::copy_mount_ns_from_parent(child_id, parent_id);
     } else {
         vfs::mount_ns::share_mount_ns_from_parent(child_id, parent_id);
     }
-    crate::unix_sock::copy_fds_from_parent(child_id, parent_id);
 
     cred::fork_cred(parent_id, child_id);
     if let Err(error) =
@@ -516,13 +513,10 @@ fn do_clone_thread(clone_flags : task::CloneFlags,
     }
     if clone_flags.contains(task::CloneFlags::CLONE_FILES) {
         vfs::fd::share_fd_table_from_parent(child_id, parent_id);
-        crate::epoll_fd::share_from_parent(child_id, parent_id);
     } else {
         vfs::fd::copy_fd_table_from_parent(child_id, parent_id);
-        crate::epoll_fd::copy_from_parent(child_id, parent_id);
     }
     vfs::mount_ns::share_mount_ns_from_parent(child_id, parent_id);
-    crate::unix_sock::copy_fds_from_parent(child_id, parent_id);
     cred::share_cred(parent_id, child_id);
 
     crate::sys::misc::bringup_stats::record_clone_thread();

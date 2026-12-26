@@ -1,6 +1,5 @@
 //! `sendto(2)`：UDP 发送数据报到指定地址。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -18,7 +17,6 @@ const MSG_DONTWAIT : usize = 0x40;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
-// 本结构代码由AI完成
 struct SockAddrIn {
     /// 地址族。
     sin_family : u16,
@@ -30,7 +28,6 @@ struct SockAddrIn {
     sin_zero : [u8; 8],
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_sendto(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let buf_ptr = args.arg(1);
@@ -46,7 +43,7 @@ pub(crate) fn sys_sendto(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EINVAL);
     }
 
-    if crate::unix_sock::is_unix_fd(fd) {
+    if let Some(unix) = crate::unix_sock::lookup(fd) {
         let mut kbuf = match try_kbuf(len, SYSCALL_IO_MAX) {
             Ok(buf) => buf,
             Err(err) => return UserRet::from_error(err),
@@ -55,7 +52,7 @@ pub(crate) fn sys_sendto(args : SyscallArgs) -> UserRet {
             Ok(n) if n == len => {}
             _ => return UserRet::from_error(ErrNo::EFAULT),
         }
-        return match crate::unix_sock::sendto_unix(fd, &kbuf, addr_ptr, addrlen) {
+        return match crate::unix_sock::sendto_unix(unix, &kbuf, addr_ptr, addrlen) {
             Ok(n) => UserRet::from_success(n),
             Err(e) => UserRet::from_error(e),
         };

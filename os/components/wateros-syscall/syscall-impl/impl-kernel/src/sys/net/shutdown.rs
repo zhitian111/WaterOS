@@ -1,5 +1,4 @@
 //! `shutdown(2)` — 极简存根。
-//! 本模块代码由AI完成
 
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
@@ -8,7 +7,6 @@ use network::NetworkError;
 
 use crate::socket_fd;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_shutdown(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let how = args.arg(1);
@@ -17,8 +15,8 @@ pub(crate) fn sys_shutdown(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EINVAL);
     }
 
-    if crate::unix_sock::is_unix_fd(fd) {
-        return match crate::unix_sock::shutdown(fd, how) {
+    if let Some(unix) = crate::unix_sock::lookup(fd) {
+        return match crate::unix_sock::shutdown(unix, how) {
             Ok(()) => UserRet::from_success(0),
             Err(error) => UserRet::from_error(error),
         };
