@@ -504,12 +504,15 @@ packages/<name>/
 构建器会：
 
 1. 解析依赖、拓扑排序并拒绝依赖环；
-2. 将源码复制到 `build/work`，不修改 `vendor/`；
-3. 按文件名顺序应用 `patches/*.patch`；
-4. 运行 package 的 `build.py`，安装到独立 `DESTDIR`；
-5. 根据架构、工具链、源码、patch 和配置计算缓存键；
+2. 根据架构、工具链、源码、patch 和配置计算缓存键；
+3. 按架构和包名加文件锁，在锁内复查完成标记，已有结果可直接复用；
+4. 未命中时将源码复制到 `build/work`，按文件名顺序应用 `patches/*.patch`；
+5. 运行 package 的 `build.py`，安装到独立 `DESTDIR`，成功后发布完成标记；
 6. 合并 package 输出，同一路径冲突默认报错；
 7. 写入 `/var/lib/wateros/packages.json` 和宿主侧 manifest。
+
+内核的 initramfs 和镜像构建共用这套缓存。锁文件位于 `build/packages/<架构>/<包名>/.build.lock`，
+与可删除的缓存键目录分开。锁只保护单包构建，清理和写入同一个镜像仍需与构建错开。
 
 新增用户程序时只需增加 package。只要它在 `package.toml` 中声明支持目标架构且未设置
 `default = false`，默认的 `PACKAGE=all` 就会自动发现，无需修改镜像生成器或新增组合

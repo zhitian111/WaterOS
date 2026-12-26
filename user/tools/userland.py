@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import fcntl
 import hashlib
 import json
 import os
@@ -418,6 +419,16 @@ def build_package(package: Package, architecture: Architecture, jobs: int,
                   toolchain_version: str) -> tuple[Path, str]:
     cache_key = package_cache_key(package, architecture, toolchain_version)
     cache = BUILD_ROOT / "packages" / architecture.name / package.name / cache_key
+    # Cargo's debug and release builds share this cache and the package work
+    # tree. Lock outside the directory that an incomplete build will remove.
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with (cache.parent / ".build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _build_package_locked(package, architecture, jobs, cache, cache_key)
+
+
+def _build_package_locked(package: Package, architecture: Architecture, jobs: int,
+                          cache: Path, cache_key: str) -> tuple[Path, str]:
     destdir = cache / "root"
     complete = cache / ".complete"
     if complete.is_file() and destdir.is_dir():

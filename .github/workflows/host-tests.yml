@@ -32,4 +32,5 @@ jobs:
           RUSTUP_AUTO_INSTALL: "0"
         run: |
           make test-host
+          (cd ../user && python3 -m unittest tests.test_package_cache)
           git diff --exit-code

@@ -100,6 +100,8 @@ CARGO_NET_OFFLINE=true make test-host
 ## 持续集成
 
 [宿主工作流](../../.github/workflows/host-tests.yml)在 PR、推送到 main 或手动触发时运行。
+除 `make test-host` 外，还从 `user/` 执行 `python3 -m unittest tests.test_package_cache`，
+验证 initramfs 与镜像构建共享的包缓存能处理并发首次构建和失败重试。
 [内核工作流](../../.github/workflows/kernel.yml)在相同触发条件以及每周定时执行双架构检查和交付构建。
 准备阶段联网取得交叉编译器及 Cargo 依赖，随后设置 `CARGO_NET_OFFLINE=true` 和
 `RUSTUP_AUTO_INSTALL=0`，检查普通配置与 `self_test,user-graphics`。在新检出目录
