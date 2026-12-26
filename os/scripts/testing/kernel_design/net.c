@@ -34,6 +34,12 @@ int main(int argc, char **argv) {
     CHECK(length == sizeof(peer) && peer.sin_family == AF_INET);
     CHECK(peer.sin_addr.s_addr == host.sin_addr.s_addr && peer.sin_port == host.sin_port);
     CHECK(memcmp(reply, argv[2], size) == 0);
+    CHECK(connect(fd, (struct sockaddr *)&host, sizeof(host)) == 0);
+    CHECK(write(fd, argv[2], size) == (ssize_t)size);
+    CHECK(poll(&event, 1, 2000) == 1 && (event.revents & POLLIN));
+    memset(reply, 0, sizeof(reply));
+    CHECK(read(fd, reply, sizeof(reply)) == (ssize_t)size);
+    CHECK(memcmp(reply, argv[2], size) == 0);
     CHECK(close(fd) == 0);
     return 0;
 }

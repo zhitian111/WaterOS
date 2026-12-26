@@ -5,7 +5,8 @@ extern crate alloc;
 use api_v0::ErrNo;
 use api_v0::UserRet;
 use ipc::signal::SignalSet;
-use network::{stack, SocketKind, SocketState};
+use crate::socket_block::drive_network_stack;
+use network::{SocketKind, SocketState};
 use platform::wall_clock;
 use wateros_base_config::task::SCHED_TIMER_PERIOD_MS;
 use zerocopy::IntoBytes;
@@ -191,18 +192,6 @@ impl PollSet {
         Ok(Self { user_ptr : fds_ptr,
                   entries })
     }
-}
-
-pub(crate) fn drive_network_stack() {
-    match platform::timer::now_duration() {
-        Ok(now) => {
-            let millis = now.as_millis()
-                            .min(i64::MAX as u128) as i64;
-            stack::poll_at_millis(millis);
-        }
-        Err(_) => stack::poll(),
-    }
-    stack::poll_socket_events();
 }
 
 fn poll_socket_revents_for_ref(socket : &network::SocketRef, events : i16) -> i16 {

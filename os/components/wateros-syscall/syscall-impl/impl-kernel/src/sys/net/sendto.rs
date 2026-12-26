@@ -2,9 +2,10 @@
 
 use super::address::SockAddrIn;
 use api_v0::ErrNo;
+use crate::socket_block::drive_network_stack;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use network::{stack, Ipv4Endpoint, SocketKind, SocketRef, SocketSendError, SocketState};
+use network::{Ipv4Endpoint, SocketKind, SocketRef, SocketSendError, SocketState};
 
 use crate::fallible_buf::{try_kbuf, SYSCALL_IO_MAX};
 use crate::socket_block::socket_blocking_tick;
@@ -12,8 +13,6 @@ use crate::socket_fd;
 use crate::user_copy::{copy_from_user, copy_from_user_struct};
 
 const TCP_BULK_SEND_YIELD_THRESHOLD : usize = 64 * 1024;
-const TCP_MSS_BYTES : usize = 1460;
-const TCP_LOOPBACK_POLL_ROUNDS : usize = 4;
 const MSG_DONTWAIT : usize = 0x40;
 
 pub(crate) fn sys_sendto(args : SyscallArgs) -> UserRet {
@@ -126,12 +125,7 @@ fn send_tcp_blocking(socket : &SocketRef,
             }
             match socket.send(&kbuf) {
                 Ok(n) if n > 0 => {
-                    flush_segmented_loopback_send(socket, n);
-                    if n >= TCP_BULK_SEND_YIELD_THRESHOLD {
-                        drive_network_stack();
-                        task::yield_now();
-                        drive_network_stack();
-                    }
+                    crate::socket_block::finish_tcp_send(socket, n, TCP_BULK_SEND_YIELD_THRESHOLD);
                     return Ok(n);
                 }
                 Ok(_) => {}
@@ -188,29 +182,5 @@ pub(crate) fn socket_send_error_to_errno(err : SocketSendError) -> ErrNo {
         SocketSendError::InvalidDestination => ErrNo::EDESTADDRREQ,
         SocketSendError::InvalidSocket => ErrNo::ENOTSOCK,
         SocketSendError::StackUnavailable | SocketSendError::Io => ErrNo::EIO,
-    }
-}
-
-fn drive_network_stack() {
-    match platform::timer::now_duration() {
-        Ok(now) => {
-            let millis = now.as_millis()
-                            .min(i64::MAX as u128) as i64;
-            stack::poll_at_millis(millis);
-        }
-        Err(_) => stack::poll(),
-    }
-    stack::poll_socket_events();
-}
-
-fn flush_segmented_loopback_send(socket : &SocketRef, sent : usize) {
-    if sent <= TCP_MSS_BYTES ||
-       !socket.peer_is_loopback()
-              .unwrap_or(false)
-    {
-        return;
-    }
-    for _ in 0..TCP_LOOPBACK_POLL_ROUNDS {
-        drive_network_stack();
     }
 }

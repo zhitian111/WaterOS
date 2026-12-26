@@ -1,9 +1,9 @@
 //! `accept4(2)`：接受 TCP 连接并返回新 fd。
 
 use api_v0::ErrNo;
+use crate::socket_block::drive_network_stack;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use network::stack;
 use network::{NetworkError, SocketKind};
 
 use crate::socket_block::socket_blocking_tick;
@@ -108,16 +108,4 @@ fn accept_unix(unix : crate::unix_sock::UnixSockRef, flags : usize) -> UserRet {
         Err(e) => return UserRet::from_error(e),
     };
     crate::vfs_util::install_fd(io_handle, flags & SOCK_CLOEXEC != 0)
-}
-
-fn drive_network_stack() {
-    match platform::timer::now_duration() {
-        Ok(now) => {
-            let millis = now.as_millis()
-                            .min(i64::MAX as u128) as i64;
-            stack::poll_at_millis(millis);
-        }
-        Err(_) => stack::poll(),
-    }
-    stack::poll_socket_events();
 }

@@ -162,7 +162,7 @@ fn scan_epoll_ready(instance : &epoll_fd::Instance,
                     events_ptr : usize,
                     maxevents : usize)
                     -> Result<usize, ErrNo> {
-    crate::poll_engine::drive_network_stack();
+    crate::socket_block::drive_network_stack();
     let interests = instance.lock()
                             .snapshot();
     let mut ready = 0usize;

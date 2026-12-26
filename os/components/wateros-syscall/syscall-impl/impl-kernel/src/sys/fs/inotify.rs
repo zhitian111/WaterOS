@@ -600,8 +600,8 @@ pub(crate) fn notify_move(old_path : &str, new_path : &str, is_dir : bool) {
     }
 }
 
-pub(crate) fn notify_fd_modify(fd_number : usize) {
-    let path = fd::with_current_io(fd_number, |handle| {
+pub(crate) fn notify_fd_modify(lease : &fd::FdIoLease) {
+    let path = lease.with_io(|handle| {
         Ok(handle.backing_path().map(String::from))
     }).ok().flatten();
     if let Some(path) = path {

@@ -7,6 +7,8 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/uio.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -78,6 +80,28 @@ static void check_epoll(void) {
     CHECK(close(ep3) == 0 && close(q[0]) == 0 && close(q[1]) == 0 && close(p[1]) == 0);
 }
 
+static void check_file_description(void) {
+    int fd = open("/tmp/io-lease", O_CREAT | O_RDWR | O_TRUNC, 0600);
+    CHECK(fd >= 0);
+    int copy = dup(fd);
+    CHECK(copy >= 0);
+    struct iovec v[] = {{.iov_base = "ab", .iov_len = 2}, {.iov_base = "cd", .iov_len = 2}};
+    CHECK(writev(fd, v, 2) == 4);
+    CHECK(lseek(copy, 0, SEEK_CUR) == 4);
+    CHECK(pwrite(copy, "X", 1, 1) == 1);
+    CHECK(lseek(fd, 0, SEEK_CUR) == 4);
+    CHECK(close(fd) == 0);
+    int reuse = open("/tmp/io-other", O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    CHECK(reuse == fd);
+    CHECK(write(reuse, "y", 1) == 1);
+    CHECK(ftruncate(copy, 3) == 0);
+    char data[4];
+    CHECK(pread(copy, data, sizeof(data), 0) == 3 && memcmp(data, "aXc", 3) == 0);
+    CHECK(lseek(reuse, 0, SEEK_END) == 1);
+    CHECK(close(reuse) == 0 && close(copy) == 0);
+    CHECK(unlink("/tmp/io-lease") == 0 && unlink("/tmp/io-other") == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         CHECK(fcntl(60, F_GETFD) == -1 && errno == EBADF);
@@ -92,6 +116,7 @@ int main(int argc, char **argv) {
     CHECK(pipe2(pair, O_CLOEXEC) == 0 && pair[0] == first && pair[1] == first + 1);
     CHECK(fcntl(pair[1], F_GETFD) == FD_CLOEXEC);
     CHECK(close(pair[0]) == 0 && close(pair[1]) == 0);
+    check_file_description();
     check_pair(SOCK_STREAM);
     check_pair(SOCK_DGRAM);
     check_address();

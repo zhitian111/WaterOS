@@ -1,11 +1,13 @@
 //! `sendmsg(2)` / `recvmsg(2)` — 将 scatter/gather I/O 转换为内部 send/recv 调用。
 
 use super::address::SockAddrIn;
+use super::recvfrom::recv_error_to_errno;
 use api_v0::ErrNo;
+use crate::socket_block::drive_network_stack;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
 use network::{
-    stack, SocketKind, SocketReceiveLease, SocketRecvError, SocketRecvFinish, SocketRef,
+    SocketKind, SocketReceiveLease, SocketRecvError, SocketRecvFinish, SocketRef,
 };
 use wateros_base_config::task::SCHED_TIMER_PERIOD_MS;
 
@@ -477,15 +479,7 @@ fn recvmsg_receive_blocking(socket : &SocketRef,
     Err(ErrNo::EAGAIN)
 }
 
-fn recv_error_to_errno(error : SocketRecvError) -> ErrNo {
-    match error {
-        SocketRecvError::Busy | SocketRecvError::Empty => ErrNo::EAGAIN,
-        SocketRecvError::Finished => ErrNo::EIO,
-        SocketRecvError::InvalidSocket => ErrNo::ENOTSOCK,
-        SocketRecvError::NoMemory => ErrNo::ENOMEM,
-        SocketRecvError::Io => ErrNo::EIO,
-    }
-}
+
 
 fn socket_recv_wait_ticks(socket : &SocketRef, default_ticks : usize) -> usize {
     match socket.recv_timeout_ms() {
@@ -497,16 +491,4 @@ fn socket_recv_wait_ticks(socket : &SocketRef, default_ticks : usize) -> usize {
         }
         _ => default_ticks,
     }
-}
-
-fn drive_network_stack() {
-    match platform::timer::now_duration() {
-        Ok(now) => {
-            let millis = now.as_millis()
-                            .min(i64::MAX as u128) as i64;
-            stack::poll_at_millis(millis);
-        }
-        Err(_) => stack::poll(),
-    }
-    stack::poll_socket_events();
 }

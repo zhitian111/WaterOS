@@ -38,6 +38,7 @@ family/type/protocol 的区别对应 `EAFNOSUPPORT/EPROTONOSUPPORT/ESOCKTNOSUPPO
 
 ## 阻塞 I/O 与网络推进
 
+`socket_block.rs::drive_network_stack` 统一读取平台时间和派发事件，`finish_tcp_send` 负责分段回送与让出。
 smoltcp 需要 `stack::poll/poll_socket_events` 推进状态。connect/accept/send/recv/poll 在每次条件检查前后
 按统一路径驱动网络栈；不可完成时，NONBLOCK 返回 `EAGAIN/EINPROGRESS`，阻塞模式按 tick 睡眠并检查
 signal。任何 socket/stack 锁必须在睡眠和用户复制前释放。

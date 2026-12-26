@@ -1,9 +1,10 @@
 //! `recvfrom(2)`：接收 TCP/UDP 数据。
 
 use api_v0::ErrNo;
+use crate::socket_block::drive_network_stack;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use network::{stack, SocketKind, SocketReceiveLease, SocketRecvError, SocketRecvFinish};
+use network::{SocketKind, SocketReceiveLease, SocketRecvError, SocketRecvFinish};
 
 use crate::fallible_buf::SYSCALL_IO_MAX;
 use crate::socket_block::socket_blocking_tick;
@@ -132,7 +133,7 @@ fn receive_blocking(socket : &network::SocketRef,
     }
 }
 
-fn recv_error_to_errno(error : SocketRecvError) -> ErrNo {
+pub(super) fn recv_error_to_errno(error : SocketRecvError) -> ErrNo {
     match error {
         SocketRecvError::Busy | SocketRecvError::Empty => ErrNo::EAGAIN,
         SocketRecvError::Finished => ErrNo::EIO,
@@ -140,16 +141,4 @@ fn recv_error_to_errno(error : SocketRecvError) -> ErrNo {
         SocketRecvError::NoMemory => ErrNo::ENOMEM,
         SocketRecvError::Io => ErrNo::EIO,
     }
-}
-
-fn drive_network_stack() {
-    match platform::timer::now_duration() {
-        Ok(now) => {
-            let millis = now.as_millis()
-                            .min(i64::MAX as u128) as i64;
-            stack::poll_at_millis(millis);
-        }
-        Err(_) => stack::poll(),
-    }
-    stack::poll_socket_events();
 }

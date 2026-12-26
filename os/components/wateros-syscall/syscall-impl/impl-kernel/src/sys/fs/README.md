@@ -13,7 +13,8 @@
 | `path_at.rs` | 所有 `*at` 路径 | dirfd、`AT_FDCWD`、cwd/root 合成和符号链接解析 |
 | `permission.rs` / `faccessat.rs` | 文件和目录授权 | 元数据适配、父目录搜索、创建与 sticky 检查、真实或有效身份 |
 | `openat.rs` / `openat2.rs` | open flag、创建权限、`open_how` | `openat_path`、`OpenHow`、fd 安装回滚 |
-| `io.rs` | read/write/readv/pread 等 | `VfsReadLease`、iovec 导入、部分复制、socket 特例 |
+| `io.rs` | read/write/readv/writev | `VfsReadLease`、iovec 导入、部分复制与短传输 |
+| `io/positioned.rs` 与 `io/socket.rs` | 定位 I/O 与套接字写入 | 定位读写与 lseek 使用同一 OFD 租约，网络推进由 `socket_block.rs` 管理 |
 | `close.rs` / `dup.rs` / `fcntl.rs` | descriptor flag 和 OFD flag | close-range、dup、CLOEXEC、NONBLOCK/APPEND |
 | `dir.rs` / `getdents64.rs` | 目录和路径变更 | mkdir/unlink/link/symlink、目录游标 |
 | `fstat.rs` / `statfs.rs` / `attr.rs` | 元数据、权限、时间 | Linux stat 编码、cred 检查 |
@@ -75,6 +76,10 @@ sequenceDiagram
 
 大 I/O 由 `MAX_IO/SYSCALL_IO_MAX/IO_CHUNK` 限制和分批，不能按用户 count 一次性分配。iovec 先验证
 `IOV_MAX`、总长度溢出和非空项指针，再进入 I/O。
+
+写入、定位 I/O、ftruncate 和 fallocate 在查表后保留 `FdIoLease`，权限检查、等待后的重试、
+实际操作与 inotify 通知必须指向同一打开文件。其它线程可能在用户复制期间关闭并复用原编号。
+可阻塞写入使用 `with_io_detached`，锁外处理 PTY 控制事件。信号与通知不能在 OFD 锁中发出。
 
 ## 路径、权限与错误层次
 

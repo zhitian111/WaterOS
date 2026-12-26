@@ -38,8 +38,12 @@ pub(crate) fn sys_fallocate(args: SyscallArgs) -> UserRet {
         None => return UserRet::from_error(ErrNo::EINVAL),
     };
 
+    let lease = match vfs::fd::current_io_lease(fd) {
+        Ok(lease) => lease,
+        Err(error) => return UserRet::from_error(vfs_io_at_error_to_errno(error)),
+    };
     let result = loop {
-        let result = vfs::fd::with_current_io(fd, |handle| -> Result<(), VfsError> {
+        let result = lease.with_io(|handle| -> Result<(), VfsError> {
             const O_ACCMODE: u32 = 3;
             const O_RDONLY: u32 = 0;
             if handle.open_accmode() & O_ACCMODE == O_RDONLY {
@@ -70,7 +74,7 @@ pub(crate) fn sys_fallocate(args: SyscallArgs) -> UserRet {
 
     match result {
         Ok(()) => {
-            super::inotify::notify_fd_modify(fd);
+            super::inotify::notify_fd_modify(&lease);
             UserRet::from_success(0)
         }
         Err(VfsError::Unsupported) => UserRet::from_error(ErrNo::EOPNOTSUPP),
