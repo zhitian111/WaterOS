@@ -1,6 +1,5 @@
-//! `ppoll`(73) / `pselect6`(72) / `select`(23)。
+//! generic64 通过 `ppoll` 和 `pselect6` 接收用户空间的 poll/select 请求。
 
-//! 本模块代码由AI完成
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
 use api_v0::ErrNo;
@@ -19,7 +18,6 @@ struct Pselect6Sigmask {
     sigsetsize : usize,
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_ppoll(args: SyscallArgs) -> UserRet {
     let fds_ptr = args.arg(0);
     let nfds = args.arg(1);
@@ -43,7 +41,6 @@ pub(crate) fn sys_ppoll(args: SyscallArgs) -> UserRet {
     result
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_pselect6(args: SyscallArgs) -> UserRet {
     let nfds = args.arg(0);
     let readfds = args.arg(1);
@@ -74,19 +71,4 @@ pub(crate) fn sys_pselect6(args: SyscallArgs) -> UserRet {
         guard.finish(result.0 == ErrNo::EINTR.user_ret());
     }
     result
-}
-
-// 本方法代码由AI完成
-pub(crate) fn sys_select(args: SyscallArgs) -> UserRet {
-    let nfds = args.arg(0);
-    let readfds = args.arg(1);
-    let writefds = args.arg(2);
-    let exceptfds = args.arg(3);
-    let timeout_ptr = args.arg(4);
-
-    let deadline = match PollDeadline::from_timeval_ptr(timeout_ptr) {
-        Ok(d) => d,
-        Err(e) => return UserRet::from_error(e),
-    };
-    do_pselect_with_deadline(nfds, readfds, writefds, exceptfds, deadline)
 }

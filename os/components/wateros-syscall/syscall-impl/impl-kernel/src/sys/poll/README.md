@@ -2,7 +2,7 @@
 
 [返回 impl-kernel](../../../README.md)
 
-`poll_engine.rs` 负责 poll/ppoll/select/pselect6 扫描，所有接口与 epoll 共用 `PollDeadline::wait_next`。本目录的 `epoll.rs` 处理 ABI，
+generic64 的 libc 通过 `ppoll` 和 `pselect6` 进入 `poll_multiplex.rs`。`poll_engine.rs` 负责扫描，所有接口与 epoll 共用 `PollDeadline::wait_next`。本目录的 `epoll.rs` 处理 ABI，
 长期 epoll interest 状态在 impl-kernel 根目录 `epoll_fd.rs`。所有对象最终通过 `VfsIoHandle::poll_snapshot`、`poll_revents`
 或 socket snapshot 给出 readiness。
 

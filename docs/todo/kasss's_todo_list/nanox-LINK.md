@@ -689,13 +689,13 @@ fb_preselect()
 
 相应 syscall 入口：
 
-- [sys_socket():18](/home/kasss/WaterOS/os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/socket.rs)
-- [sys_bind():26](/home/kasss/WaterOS/os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/bind.rs)
-- [sys_listen():11](/home/kasss/WaterOS/os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/listen.rs)
-- [sys_connect():29](/home/kasss/WaterOS/os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/connect.rs)
-- [sys_accept():38](/home/kasss/WaterOS/os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/accept.rs)
-- [sys_poll():10](/home/kasss/WaterOS/os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/poll.rs)
-- [sys_select():78](/home/kasss/WaterOS/os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/poll_multiplex.rs)
+- [sys_socket():18](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/socket.rs)
+- [sys_bind():26](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/bind.rs)
+- [sys_listen():11](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/listen.rs)
+- [sys_connect():29](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/connect.rs)
+- [sys_accept():38](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/accept.rs)
+- [sys_ppoll()](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/poll_multiplex.rs)
+- [sys_pselect6()](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/poll_multiplex.rs)
 
 ---
 

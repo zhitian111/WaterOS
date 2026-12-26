@@ -12,7 +12,7 @@ use zerocopy::IntoBytes;
 
 use crate::socket_fd;
 use crate::user_copy::{
-    copy_from_user_array, copy_from_user_struct, copy_to_user_struct, UserTimeVal, UserTimespec,
+    copy_from_user_array, copy_from_user_struct, copy_to_user_struct, UserTimespec,
 };
 
 pub(crate) const POLLIN : i16 = 0x001;
@@ -88,15 +88,6 @@ impl PollDeadline {
         }
         let timeout_ns = (timeout_ms as u128).saturating_mul(1_000_000);
         Ok(Self { expire_ns : Some(Self::now_ns().saturating_add(timeout_ns)) })
-    }
-
-    pub(crate) fn from_timeval_ptr(ptr : usize) -> Result<Self, ErrNo> {
-        if ptr == 0 {
-            return Ok(Self::infinite());
-        }
-        let tv = copy_from_user_struct::<UserTimeVal>(ptr)?;
-        let duration_ns = tv.duration_ns()?;
-        Ok(Self { expire_ns : Some(Self::now_ns().saturating_add(duration_ns)) })
     }
 
     pub(crate) fn expired(&self) -> bool {

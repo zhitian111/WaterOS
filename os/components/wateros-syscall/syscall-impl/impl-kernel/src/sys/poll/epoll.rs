@@ -56,7 +56,7 @@ pub(crate) fn sys_epoll_ctl(args : SyscallArgs) -> UserRet {
     }
 }
 
-pub(crate) fn sys_epoll_wait(args : SyscallArgs) -> UserRet {
+fn sys_epoll_wait(args : SyscallArgs) -> UserRet {
     let epfd = args.arg(0);
     let events_ptr = args.arg(1);
     let maxevents = args.arg(2) as i32 as isize;

@@ -423,7 +423,7 @@
 ~~`os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/epoll.rs`~~（已完成）
 ~~`os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/mod.rs`~~（已完成）
 ~~`os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/poll_multiplex.rs`~~（已完成）
-~~`os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/poll.rs`~~（已完成）
+~~`os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/poll/poll.rs`~~（当时已完成，现由 `poll_multiplex.rs` 处理）
 ~~`os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/clone.rs`~~（已完成）
 ~~`os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/execve.rs`~~（已完成）
 ~~`os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/ioprio.rs`~~（已完成）
