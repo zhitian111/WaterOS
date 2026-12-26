@@ -401,9 +401,112 @@ static void check_concurrent_wait(void) {
     close(ready[1]);
 }
 
+/* Both waiters see one already published STOP or CONT. The loser must
+ * finish without consuming the next change or waiting for a second one. */
+struct job_waiter {
+    pthread_barrier_t *gate;
+    pid_t child;
+    int signal;
+    int waitid;
+    int consumed;
+};
+
+static void check_job_info(const siginfo_t *info, pid_t child, int sig) {
+    CHECK(info->si_pid == child && info->si_signo == SIGCHLD);
+    CHECK(info->si_code == (sig == SIGSTOP ? CLD_STOPPED : CLD_CONTINUED));
+    CHECK(info->si_status == sig);
+}
+
+static void *race_job_event(void *arg) {
+    struct job_waiter *w = arg;
+    int options = WNOHANG | (w->signal == SIGSTOP ? WUNTRACED : WCONTINUED);
+    int rc = pthread_barrier_wait(w->gate);
+    CHECK(rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+    if (w->waitid) {
+        siginfo_t info;
+        memset(&info, 0x5a, sizeof(info));
+        CHECK(syscall(SYS_waitid, P_PID, w->child, &info, options, NULL) == 0);
+        if (!info.si_pid) {
+            CHECK(!info.si_signo);
+            return NULL;
+        }
+        check_job_info(&info, w->child, w->signal);
+    } else {
+        int status = 0;
+        long pid = syscall(SYS_wait4, w->child, &status, options, NULL);
+        if (!pid) return NULL;
+        CHECK(pid == w->child);
+        if (w->signal == SIGSTOP) CHECK(WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP);
+        else CHECK(WIFCONTINUED(status));
+    }
+    w->consumed = 1;
+    return NULL;
+}
+
+static void check_job_event(pid_t child, int sig) {
+    int options = WNOHANG | (sig == SIGSTOP ? WSTOPPED : WCONTINUED);
+    CHECK(kill(child, sig) == 0);
+    siginfo_t info;
+    int status;
+    void *fault = (void *)4096;
+    /* Fail each ABI's primary write and the rusage write after a valid
+     * primary write. A failed peek must also leave the event available. */
+    CHECK(syscall(SYS_waitid, P_PID, child, fault, options | WNOWAIT, NULL) == -1
+          && errno == EFAULT);
+    CHECK(syscall(SYS_wait4, child, fault, options, NULL) == -1 && errno == EFAULT);
+    CHECK(syscall(SYS_wait4, child, &status, options, fault) == -1 && errno == EFAULT);
+    CHECK(syscall(SYS_waitid, P_PID, child, fault, options, NULL) == -1 && errno == EFAULT);
+    CHECK(syscall(SYS_waitid, P_PID, child, &info, options, fault) == -1 && errno == EFAULT);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(syscall(SYS_waitid, P_PID, child, &info, options | WNOWAIT, NULL) == 0);
+        check_job_info(&info, child, sig);
+    }
+
+    pthread_barrier_t gate;
+    CHECK(pthread_barrier_init(&gate, NULL, 2) == 0);
+    pthread_t threads[2];
+    struct job_waiter waiters[2] = {{ &gate, child, sig, 0, 0 }, { &gate, child, sig, 1, 0 }};
+    for (int i = 0; i < 2; ++i)
+        CHECK(pthread_create(&threads[i], NULL, race_job_event, &waiters[i]) == 0);
+    for (int i = 0; i < 2; ++i)
+        CHECK(pthread_join(threads[i], NULL) == 0);
+    CHECK(pthread_barrier_destroy(&gate) == 0);
+    CHECK(waiters[0].consumed + waiters[1].consumed == 1);
+    CHECK(syscall(SYS_wait4, child, NULL, options, NULL) == 0);
+    CHECK(syscall(SYS_waitid, P_PID, child, &info, options | WNOWAIT, NULL) == 0);
+    CHECK(!info.si_pid && !info.si_signo);
+}
+
+static void check_job_control(void) {
+    int ready[2], release[2];
+    CHECK(pipe(ready) == 0 && pipe(release) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    char byte;
+    if (!child) {
+        close(ready[0]);
+        close(release[1]);
+        CHECK(write(ready[1], "r", 1) == 1);
+        CHECK(read(release[0], &byte, 1) == 1);
+        _exit(0);
+    }
+    close(ready[1]);
+    close(release[0]);
+    CHECK(read(ready[0], &byte, 1) == 1);
+    for (int round = 0; round < 2; ++round) {
+        check_job_event(child, SIGSTOP);
+        check_job_event(child, SIGCONT);
+    }
+    CHECK(write(release[1], "g", 1) == 1);
+    reap(child);
+    close(release[1]);
+    close(ready[0]);
+}
+
 int main(void) {
     check_migration();
     check_concurrent_wait();
+    check_job_control();
     int id = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
     CHECK(id >= 0);
     {

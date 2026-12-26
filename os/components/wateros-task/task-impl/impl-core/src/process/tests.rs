@@ -520,3 +520,103 @@ fn subreaper_count_tracks_only_registered_processes() {
             .unwrap();
     assert_eq!(registry.subreaper_count, 0);
 }
+
+#[test]
+fn job_control_selects_one_waiter_and_retries_failed_writes() {
+    use super::{ChildWaitTarget, JobChange, JobWaitOptions};
+    let mut registry = ProcessRegistry::new();
+    let parent = registry.create_process_for_task(1, None, None)
+                         .unwrap();
+    let child = registry.create_process_like_fork(parent, 1, 2, None)
+                        .unwrap();
+    let target = ChildWaitTarget::Specific(child);
+    let wait = JobWaitOptions { stopped : true,
+                                continued : true,
+                                nowait : false };
+    let peek = JobWaitOptions { nowait : true,
+                                ..wait };
+    let other_group = ChildWaitTarget::ProcessGroup(child);
+    for change in [JobChange::Stopped(19),
+                   JobChange::Continued]
+    {
+        match change {
+            JobChange::Stopped(signo) => registry.mark_process_stopped(child, signo)
+                                                 .unwrap(),
+            JobChange::Continued => registry.mark_process_continued(child)
+                                            .unwrap(),
+        }
+        assert!(registry.select_job_event(parent, other_group, wait)
+                        .is_none());
+        assert!(registry.select_job_event(child, target, wait)
+                        .is_none());
+        let observer = registry.select_job_event(parent, target, peek)
+                               .unwrap();
+        assert_eq!(observer.change(), change);
+        let first = registry.select_job_event(parent, ChildWaitTarget::AnyChild, wait)
+                            .unwrap();
+        assert_eq!(first.pid(), child);
+        // 此时第一个等待者正在锁外拷贝。其它线程不能重复取走事件。
+        assert!(registry.select_job_event(parent, target, wait)
+                        .is_none());
+        assert!(!registry.restore_job_event(observer));
+        assert!(registry.select_job_event(parent, target, wait)
+                        .is_none());
+        assert!(registry.restore_job_event(first));
+        let retry = registry.select_job_event(parent,
+                                              ChildWaitTarget::ProcessGroup(parent),
+                                              wait)
+                            .unwrap();
+        assert_eq!(retry.change(), change);
+        assert!(registry.select_job_event(parent, target, peek)
+                        .is_none());
+    }
+}
+
+#[test]
+fn old_job_control_writes_cannot_change_a_later_event() {
+    use super::{ChildWaitTarget, JobChange, JobWaitOptions};
+    let mut registry = ProcessRegistry::new();
+    let parent = registry.create_process_for_task(1, None, None)
+                         .unwrap();
+    let child = registry.create_process_like_fork(parent, 1, 2, None)
+                        .unwrap();
+    let target = ChildWaitTarget::Specific(child);
+    let stopped = JobWaitOptions { stopped : true,
+                                   continued : false,
+                                   nowait : false };
+    let continued = JobWaitOptions { stopped : false,
+                                     continued : true,
+                                     nowait : false };
+    registry.mark_process_stopped(child, 19)
+            .unwrap();
+    assert!(registry.select_job_event(parent, target, continued)
+                    .is_none());
+    let old_stop = registry.select_job_event(parent, target, stopped)
+                           .unwrap();
+    registry.mark_process_continued(child)
+            .unwrap();
+    let old_continue = registry.select_job_event(parent, target, continued)
+                               .unwrap();
+    registry.mark_process_stopped(child, 19)
+            .unwrap();
+    // 后一次同号 stop 由另一等待者消费。旧 EFAULT 不能凭事件类型恢复它。
+    let stop = registry.select_job_event(parent, target, stopped)
+                       .unwrap();
+    assert_eq!(stop.change(), JobChange::Stopped(19));
+    assert!(!registry.restore_job_event(old_stop));
+    assert!(registry.select_job_event(parent, target, stopped)
+                    .is_none());
+    registry.mark_process_continued(child)
+            .unwrap();
+    assert!(!registry.restore_job_event(old_continue));
+    assert!(registry.select_job_event(parent, target, stopped)
+                    .is_none());
+    let next = registry.select_job_event(parent, target, continued)
+                       .unwrap();
+    assert_eq!(next.change(), JobChange::Continued);
+    registry.mark_task_exited(2, 0, 0)
+            .unwrap();
+    assert!(!registry.restore_job_event(next));
+    assert!(registry.select_job_event(parent, target, continued)
+                    .is_none());
+}

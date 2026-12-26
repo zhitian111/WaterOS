@@ -168,42 +168,38 @@ pub fn next_exited_child(parent : ProcessId,
     active_impl::with_process_registry(|registry| registry.next_exited_child(parent, pgid, after))
 }
 
-/// 查找父进程下一个 stopped 子进程。
-pub fn find_stopped_child_process(parent_pid : ProcessId) -> Option<ProcessSnapshot> {
-    active_impl::find_stopped_child_process(parent_pid)
+pub use active_impl::{ChildWaitTarget, JobChange, JobWaitOptions};
+
+/// 进程表已选择的作业控制事件。使用 report 一次完成所有用户写回。
+#[must_use = "use report to restore a claimed event after failed user copies"]
+pub struct ChildJobEvent(active_impl::JobEvent);
+
+impl ChildJobEvent {
+    /// 在进程表锁外写入状态和资源用量。仅在全部写入成功时完成消费。
+    /// 如果事件仍有效，写入失败后恢复它并唤醒可能在复制期间睡下的等待者。
+    pub fn report<T, E>(self,
+                        write : impl FnOnce(ProcessId, JobChange) -> Result<T, E>)
+                        -> Result<T, E> {
+        let pid = self.0.pid();
+        let result = write(pid, self.0.change());
+        if result.is_err() &&
+           active_impl::with_process_registry(|registry| registry.restore_job_event(self.0))
+        {
+            wake_parent_child_waiters(pid);
+        }
+        result
+    }
 }
 
-/// 指定 stopped 子进程是否可被 wait。
-pub fn stopped_child_ready_for_wait(parent_pid : ProcessId,
-                                    child_pid : ProcessId)
-                                    -> Option<ProcessSnapshot> {
-    active_impl::stopped_child_ready_for_wait(parent_pid, child_pid)
-}
-
-/// 在 pgid 内查找 stopped 子进程。
-pub fn find_stopped_child_process_in_pgid(parent_pid : ProcessId,
-                                          pgid : ProcessId)
-                                          -> Option<ProcessSnapshot> {
-    active_impl::find_stopped_child_process_in_pgid(parent_pid, pgid)
-}
-
-/// 查找父进程下一个 continued 子进程。
-pub fn find_continued_child_process(parent_pid : ProcessId) -> Option<ProcessSnapshot> {
-    active_impl::find_continued_child_process(parent_pid)
-}
-
-/// 指定 continued 子进程是否可被 wait。
-pub fn continued_child_ready_for_wait(parent_pid : ProcessId,
-                                      child_pid : ProcessId)
-                                      -> Option<ProcessSnapshot> {
-    active_impl::continued_child_ready_for_wait(parent_pid, child_pid)
-}
-
-/// 在 pgid 内查找 continued 子进程。
-pub fn find_continued_child_process_in_pgid(parent_pid : ProcessId,
-                                            pgid : ProcessId)
-                                            -> Option<ProcessSnapshot> {
-    active_impl::find_continued_child_process_in_pgid(parent_pid, pgid)
+/// 按父子关系、目标范围和事件种类选择停止或继续事件。普通等待者在锁内
+/// 取得唯一消费权。nowait 仅查看快照，适合 WNOWAIT 和登记等待前的条件复查。
+pub fn select_child_job_event(parent : ProcessId,
+                              target : ChildWaitTarget,
+                              options : JobWaitOptions)
+                              -> Option<ChildJobEvent> {
+    active_impl::with_process_registry(|registry| {
+        registry.select_job_event(parent, target, options)
+    }).map(ChildJobEvent)
 }
 
 /// 将进程标为 SIGSTOP 停止态。
@@ -214,16 +210,6 @@ pub fn mark_process_stopped(pid : ProcessId, signo : u8) -> ProcessResult<()> {
 /// 将进程从 stopped 恢复为 running。
 pub fn mark_process_continued(pid : ProcessId) -> ProcessResult<()> {
     active_impl::mark_process_continued(pid)
-}
-
-/// 消费 stop 事件的 wait 可见性。
-pub fn consume_stop_wait(pid : ProcessId, nowait : bool) {
-    active_impl::consume_stop_wait(pid, nowait)
-}
-
-/// 消费 continued 事件的 wait 可见性。
-pub fn consume_continued_wait(pid : ProcessId, nowait : bool) {
-    active_impl::consume_continued_wait(pid, nowait)
 }
 
 /// 恢复进程内被 SIGSTOP 挂起的任务（SIGCONT）。

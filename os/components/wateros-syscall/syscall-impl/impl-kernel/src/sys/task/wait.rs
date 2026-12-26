@@ -3,19 +3,11 @@
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use task::ProcessId;
+use task::{ChildWaitTarget as WaitTarget, JobChange, JobWaitOptions, ProcessId};
 
 use crate::sys::task::rlimit::RLIMIT_CORE;
 use crate::sys::time::timer::{write_child_rusage, write_zero_rusage};
 use crate::user_copy::{copy_to_user_struct, UserSigInfo};
-
-/// 等待目标类型：任意子进程、指定进程组、或特定进程。
-#[derive(Clone, Copy)]
-enum WaitTarget {
-    AnyChild,
-    ProcessGroup(ProcessId),
-    Specific(ProcessId),
-}
 
 const WNOHANG : usize = 1;
 const WUNTRACED : usize = 2;
@@ -123,76 +115,7 @@ fn user_siginfo_child(pid : task::ProcessId, code : i32, status : i32) -> UserSi
 /// wait4 与 waitid 共享选择顺序，选中后再按各自 ABI 完成用户复制。
 enum ChildEvent {
     Exited(ProcessId, isize, usize),
-    Stopped(ProcessId, u8),
-    Continued(ProcessId),
-}
-
-fn finish_waitid_stopped_result(pid : task::ProcessId,
-                                signo : u8,
-                                siginfo_ptr : usize,
-                                rusage_ptr : usize,
-                                nowait : bool)
-                                -> UserRet {
-    if siginfo_ptr != 0 {
-        let info = user_siginfo_stopped(pid, signo);
-        if let Err(e) = copy_to_user_struct(siginfo_ptr, &info) {
-            return UserRet::from_error(e);
-        }
-    }
-    if let Err(e) = write_zero_rusage(rusage_ptr) {
-        return UserRet::from_error(e);
-    }
-    task::consume_stop_wait(pid, nowait);
-    UserRet::from_success(0)
-}
-
-fn finish_waitid_continued_result(pid : task::ProcessId,
-                                  siginfo_ptr : usize,
-                                  rusage_ptr : usize,
-                                  nowait : bool)
-                                  -> UserRet {
-    if siginfo_ptr != 0 {
-        let info = user_siginfo_continued(pid);
-        if let Err(e) = copy_to_user_struct(siginfo_ptr, &info) {
-            return UserRet::from_error(e);
-        }
-    }
-    if let Err(e) = write_zero_rusage(rusage_ptr) {
-        return UserRet::from_error(e);
-    }
-    task::consume_continued_wait(pid, nowait);
-    UserRet::from_success(0)
-}
-
-fn finish_waitpid_stopped_result(pid : task::ProcessId,
-                                 signo : u8,
-                                 status_ptr : usize,
-                                 rusage_ptr : usize)
-                                 -> UserRet {
-    // Linux wait status: low byte 0x7f marks WIFSTOPPED，下一字节保存 WSTOPSIG。
-    if let Err(error) = write_wait_status(status_ptr, (signo as i32) << 8 | 0x7F) {
-        return UserRet::from_error(error);
-    }
-    if let Err(error) = write_zero_rusage(rusage_ptr) {
-        return UserRet::from_error(error);
-    }
-    // 仅在所有用户输出成功后消费事件；EFAULT 时调用方可以修正指针后重试。
-    task::consume_stop_wait(pid, false);
-    UserRet::from_success(pid.raw())
-}
-
-fn finish_waitpid_continued_result(pid : task::ProcessId,
-                                   status_ptr : usize,
-                                   rusage_ptr : usize)
-                                   -> UserRet {
-    if let Err(error) = write_wait_status(status_ptr, 0xFFFF) {
-        return UserRet::from_error(error);
-    }
-    if let Err(error) = write_zero_rusage(rusage_ptr) {
-        return UserRet::from_error(error);
-    }
-    task::consume_continued_wait(pid, false);
-    UserRet::from_success(pid.raw())
+    Job(task::ChildJobEvent),
 }
 
 fn wait_target_from_pid(pid : isize, caller_pgid : task::ProcessId) -> Result<WaitTarget, ErrNo> {
@@ -236,50 +159,18 @@ fn find_exited_child_for_wait(parent_pid : task::ProcessId,
     }
 }
 
-fn find_stopped_child_for_wait(parent_pid : task::ProcessId,
-                               target : WaitTarget)
-                               -> Option<task::ProcessSnapshot> {
-    match target {
-        WaitTarget::AnyChild => task::find_stopped_child_process(parent_pid),
-        WaitTarget::ProcessGroup(pgid) => {
-            task::find_stopped_child_process_in_pgid(parent_pid, pgid)
-        }
-        WaitTarget::Specific(child_pid) => {
-            task::stopped_child_ready_for_wait(parent_pid, child_pid)
-        }
+fn select_job_event(parent : ProcessId,
+                    target : WaitTarget,
+                    options : usize)
+                    -> Option<task::ChildJobEvent> {
+    if options & (WUNTRACED | WCONTINUED) == 0 {
+        return None;
     }
-}
-
-fn find_continued_child_for_wait(parent_pid : task::ProcessId,
-                                 target : WaitTarget)
-                                 -> Option<task::ProcessSnapshot> {
-    match target {
-        WaitTarget::AnyChild => task::find_continued_child_process(parent_pid),
-        WaitTarget::ProcessGroup(pgid) => {
-            task::find_continued_child_process_in_pgid(parent_pid, pgid)
-        }
-        WaitTarget::Specific(child_pid) => {
-            task::continued_child_ready_for_wait(parent_pid, child_pid)
-        }
-    }
-}
-
-fn has_pending_wait_event(parent_pid : task::ProcessId,
-                          target : WaitTarget,
-                          want_exited : bool,
-                          want_stopped : bool,
-                          want_continued : bool)
-                          -> bool {
-    if want_exited && find_exited_child_for_wait(parent_pid, target, None).is_some() {
-        return true;
-    }
-    if want_stopped && find_stopped_child_for_wait(parent_pid, target).is_some() {
-        return true;
-    }
-    if want_continued && find_continued_child_for_wait(parent_pid, target).is_some() {
-        return true;
-    }
-    false
+    task::select_child_job_event(parent,
+                                 target,
+                                 JobWaitOptions { stopped : options & WUNTRACED != 0,
+                                                  continued : options & WCONTINUED != 0,
+                                                  nowait : options & WNOWAIT != 0 })
 }
 
 fn has_waitable_child(parent_pid : task::ProcessId, target : WaitTarget) -> bool {
@@ -300,8 +191,6 @@ fn select_child_event(parent : ProcessId,
                       options : usize)
                       -> Result<Option<ChildEvent>, ErrNo> {
     let want_exited = options & WEXITED != 0;
-    let want_stopped = options & WUNTRACED != 0;
-    let want_continued = options & WCONTINUED != 0;
     let mut interrupted = false;
     'select: loop {
         let mut pending = None;
@@ -333,17 +222,8 @@ fn select_child_event(parent : ProcessId,
                 }
             }
         }
-        if want_stopped {
-            if let Some(child) = find_stopped_child_for_wait(parent, target) {
-                if let task::ProcessState::Stopped { signo } = child.state {
-                    return Ok(Some(ChildEvent::Stopped(child.pid, signo)));
-                }
-            }
-        }
-        if want_continued {
-            if let Some(child) = find_continued_child_for_wait(parent, target) {
-                return Ok(Some(ChildEvent::Continued(child.pid)));
-            }
+        if let Some(event) = select_job_event(parent, target, options) {
+            return Ok(Some(ChildEvent::Job(event)));
         }
         if !has_waitable_child(parent, target) {
             return Err(ErrNo::ECHILD);
@@ -359,7 +239,7 @@ fn select_child_event(parent : ProcessId,
             // yield 仍可能选中高优先级 FIFO 父任务。等具体 TCB 时调度器在登记前
             // 再次确认目标没有退出或被其它等待者回收。
             Some(task_id) => task::wait_for_task_exit(task_id),
-            None => wait_for_child_event(parent, target, want_exited, want_stopped, want_continued),
+            None => wait_for_child_event(parent, target, options),
         };
         interrupted = result == task::TaskWaitResult::Interrupted;
     }
@@ -404,18 +284,32 @@ pub(crate) fn sys_waitpid(args : SyscallArgs) -> UserRet {
             None => return UserRet::from_error(ErrNo::ECHILD),
         }
     }
-    match select_child_event(current_process.pid, target, options | WEXITED) {
+    match select_child_event(current_process.pid,
+                             target,
+                             options | WEXITED)
+    {
         Ok(Some(ChildEvent::Exited(pid, code, ticks))) => {
-            match write_exit_code(exit_code_ptr, code).and_then(|()| write_child_rusage(rusage_ptr, ticks)) {
+            match write_exit_code(exit_code_ptr, code).and_then(|()| {
+                                                          write_child_rusage(rusage_ptr, ticks)
+                                                      }) {
                 Ok(()) => UserRet::from_success(pid.raw()),
                 Err(error) => UserRet::from_error(error),
             }
         }
-        Ok(Some(ChildEvent::Stopped(pid, signo))) => {
-            finish_waitpid_stopped_result(pid, signo, exit_code_ptr, rusage_ptr)
-        }
-        Ok(Some(ChildEvent::Continued(pid))) => {
-            finish_waitpid_continued_result(pid, exit_code_ptr, rusage_ptr)
+        Ok(Some(ChildEvent::Job(event))) => {
+            match event.report(|pid, change| {
+                           let status = match change {
+                               // wait4 的停止状态在高字节保存信号号，低字节为 0x7f。
+                               JobChange::Stopped(signo) => (signo as i32) << 8 | 0x7F,
+                               JobChange::Continued => 0xFFFF,
+                           };
+                           write_wait_status(exit_code_ptr, status)?;
+                           write_zero_rusage(rusage_ptr)?;
+                           Ok(pid)
+                       }) {
+                Ok(pid) => UserRet::from_success(pid.raw()),
+                Err(error) => UserRet::from_error(error),
+            }
         }
         Ok(None) => UserRet::from_success(0),
         Err(error) => UserRet::from_error(error),
@@ -477,17 +371,23 @@ pub(crate) fn sys_waitid(args : SyscallArgs) -> UserRet {
             None => return UserRet::from_error(ErrNo::ECHILD),
         }
     }
-    let nowait = options & WNOWAIT != 0;
     let result = match select_child_event(current_process.pid, target, options) {
         Ok(Some(ChildEvent::Exited(pid, code, ticks))) => {
-            copy_to_user_struct(siginfo_ptr, &user_siginfo_exited(pid, code))
-                .and_then(|()| write_child_rusage(rusage_ptr, ticks))
+            copy_to_user_struct(siginfo_ptr,
+                                &user_siginfo_exited(pid, code)).and_then(|()| {
+                                                                    write_child_rusage(rusage_ptr,
+                                                                                       ticks)
+                                                                })
         }
-        Ok(Some(ChildEvent::Stopped(pid, signo))) => {
-            return finish_waitid_stopped_result(pid, signo, siginfo_ptr, rusage_ptr, nowait);
-        }
-        Ok(Some(ChildEvent::Continued(pid))) => {
-            return finish_waitid_continued_result(pid, siginfo_ptr, rusage_ptr, nowait);
+        Ok(Some(ChildEvent::Job(event))) => {
+            event.report(|pid, change| {
+                     let info = match change {
+                         JobChange::Stopped(signo) => user_siginfo_stopped(pid, signo),
+                         JobChange::Continued => user_siginfo_continued(pid),
+                     };
+                     copy_to_user_struct(siginfo_ptr, &info)?;
+                     write_zero_rusage(rusage_ptr)
+                 })
         }
         // 包括已公布 PCB、但没有可回收 TCB 的情形。用户缓冲区可能还留有上次 PID。
         Ok(None) => copy_to_user_struct(siginfo_ptr, &UserSigInfo::for_signal(0)),
@@ -502,9 +402,7 @@ pub(crate) fn sys_waitid(args : SyscallArgs) -> UserRet {
 /// 利用 ChildExit wait queue 事件驱动等待，替代原有的轮询 sleep。
 fn wait_for_child_event(parent_pid : task::ProcessId,
                         target : WaitTarget,
-                        want_exited : bool,
-                        want_stopped : bool,
-                        want_continued : bool)
+                        options : usize)
                         -> task::TaskWaitResult {
     let Some(leader) = task::leader_task_for_process(parent_pid) else {
         return task::TaskWaitResult::Woken;
@@ -512,11 +410,9 @@ fn wait_for_child_event(parent_pid : task::ProcessId,
     let wait_target = task::TaskWaitTarget::ChildExit(leader);
     task::wait_on_while(wait_target, || {
         has_waitable_child(parent_pid, target) &&
-        !has_pending_wait_event(parent_pid,
-                                target,
-                                want_exited,
-                                want_stopped,
-                                want_continued)
+        (options & WEXITED == 0 || find_exited_child_for_wait(parent_pid, target, None).is_none()) &&
+        // 调度器锁内只能观察事件，不能替即将睡眠的线程预先取走。
+        select_job_event(parent_pid, target, options | WNOWAIT).is_none()
     })
 }
 

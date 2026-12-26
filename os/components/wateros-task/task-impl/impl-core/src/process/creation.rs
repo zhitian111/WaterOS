@@ -103,8 +103,8 @@ impl ProcessRegistry {
                                             sid : initial_sid,
                                             dumpable : true,
                                             child_subreaper : false,
-                                            stop_wait_pending : false,
-                                            continued_wait_pending : false,
+                                            job_wait_pending : false,
+                                            job_wait_generation : 0,
                                             strict_syscalls };
         self.insert_process(process);
         self.insert_task_indexes(pid, task_id, tid);

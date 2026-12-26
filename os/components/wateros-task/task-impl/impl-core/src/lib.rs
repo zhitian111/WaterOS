@@ -26,7 +26,8 @@ mod tcb;
 
 pub use api_v0::TaskBootstrap;
 pub use process::{
-    ParentDeathNotification, ProcessControlBlock, ProcessIoCounters, ProcessRegistry,
+    ChildWaitTarget, JobChange, JobEvent, JobWaitOptions, ParentDeathNotification,
+    ProcessControlBlock, ProcessIoCounters, ProcessRegistry,
 };
 pub use tcb::TaskControlBlock;
 
@@ -191,46 +192,6 @@ pub fn task_id_for_thread(tid : ThreadId) -> Option<TaskId> {
     with_process_registry(|registry| registry.task_id_for_thread(tid))
 }
 
-/// 查找父进程下一个可 wait 的 stopped 子进程。
-pub fn find_stopped_child_process(parent_pid : ProcessId) -> Option<ProcessSnapshot> {
-    with_process_registry(|registry| registry.find_stopped_child_process(parent_pid))
-}
-
-/// 判断指定 stopped 子进程是否可被 wait。
-pub fn stopped_child_ready_for_wait(parent_pid : ProcessId,
-                                    child_pid : ProcessId)
-                                    -> Option<ProcessSnapshot> {
-    with_process_registry(|registry| registry.stopped_child_ready_for_wait(parent_pid, child_pid))
-}
-
-/// 在进程组内查找 stopped 子进程。
-pub fn find_stopped_child_process_in_pgid(parent_pid : ProcessId,
-                                          pgid : ProcessId)
-                                          -> Option<ProcessSnapshot> {
-    with_process_registry(|registry| registry.find_stopped_child_process_in_pgid(parent_pid, pgid))
-}
-
-/// 查找父进程下一个 continued 子进程。
-pub fn find_continued_child_process(parent_pid : ProcessId) -> Option<ProcessSnapshot> {
-    with_process_registry(|registry| registry.find_continued_child_process(parent_pid))
-}
-
-/// 判断指定 continued 子进程是否可被 wait。
-pub fn continued_child_ready_for_wait(parent_pid : ProcessId,
-                                      child_pid : ProcessId)
-                                      -> Option<ProcessSnapshot> {
-    with_process_registry(|registry| registry.continued_child_ready_for_wait(parent_pid, child_pid))
-}
-
-/// 在进程组内查找 continued 子进程。
-pub fn find_continued_child_process_in_pgid(parent_pid : ProcessId,
-                                            pgid : ProcessId)
-                                            -> Option<ProcessSnapshot> {
-    with_process_registry(|registry| {
-        registry.find_continued_child_process_in_pgid(parent_pid, pgid)
-    })
-}
-
 /// 将进程标为 SIGSTOP 停止态。
 pub fn mark_process_stopped(pid : ProcessId, signo : u8) -> ProcessResult<()> {
     with_process_registry(|registry| registry.mark_process_stopped(pid, signo))
@@ -239,16 +200,6 @@ pub fn mark_process_stopped(pid : ProcessId, signo : u8) -> ProcessResult<()> {
 /// 将进程从 stopped 恢复为 running。
 pub fn mark_process_continued(pid : ProcessId) -> ProcessResult<()> {
     with_process_registry(|registry| registry.mark_process_continued(pid))
-}
-
-/// 消费 stop 事件的 wait 可见性。
-pub fn consume_stop_wait(pid : ProcessId, nowait : bool) {
-    with_process_registry(|registry| registry.consume_stop_wait(pid, nowait))
-}
-
-/// 消费 continued 事件的 wait 可见性。
-pub fn consume_continued_wait(pid : ProcessId, nowait : bool) {
-    with_process_registry(|registry| registry.consume_continued_wait(pid, nowait))
 }
 
 /// 父进程是否仍有子进程。

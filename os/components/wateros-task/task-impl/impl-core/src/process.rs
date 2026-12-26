@@ -7,6 +7,7 @@ mod creation;
 mod exit;
 mod relations;
 mod wait;
+pub use wait::{ChildWaitTarget, JobChange, JobEvent, JobWaitOptions};
 
 #[cfg(test)]
 mod tests;
@@ -148,10 +149,10 @@ pub struct ProcessControlBlock {
     dumpable : bool,
     /// 成为托孤候选者时必须同步更新 subreaper_count。
     child_subreaper : bool,
-    /// 父进程尚未消费的停止事件。
-    stop_wait_pending : bool,
-    /// 父进程尚未消费的继续事件。
-    continued_wait_pending : bool,
+    /// 最近一次停止或继续事件是否仍可领取。具体类型以 state 为准。
+    job_wait_pending : bool,
+    /// 每次真实状态变化递增，防止一次旧写回失败恢复后续已消费的同类事件。
+    job_wait_generation : u64,
     /// 父进程死亡时发送给本进程的信号（`prctl PR_SET_PDEATHSIG`）；0 表示未设置。
     parent_death_signal : i32,
     /// Linux 将 PDEATHSIG 绑定到创建线程；线程成为孤儿后，收养它的 subreaper/init

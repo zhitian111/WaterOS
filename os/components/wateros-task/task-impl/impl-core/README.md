@@ -12,7 +12,7 @@
 | 创建、失败回滚、exec | [creation.rs](src/process/creation.rs) | 未入队才能回滚。exec 清理时拒绝新成员加入。 |
 | 发布退出、提前回收成员 | [exit.rs](src/process/exit.rs) | 只在第一次报告退出时累计线程用量。远端线程尚未退出时保留整个进程。 |
 | 进程组、会话、托孤 | [relations.rs](src/process/relations.rs) | 父死亡通知跟随创建线程，托孤后改为跟随收养进程。 |
-| 查询和消费子进程事件 | [wait.rs](src/process/wait.rs) | 查看快照不保留消费权。消费退出事件时重新检查父子关系。 |
+| 查询和消费子进程事件 | [wait.rs](src/process/wait.rs) | 退出时复查父子关系。停止与继续事件在锁内取走，用户写回失败按代次恢复。 |
 | 验证上述路径 | [tests.rs](src/process/tests.rs) | 从 `os/` 执行 `python3 scripts/testing/host_tests.py --case process`。 |
 
 ## TCB 数据与生命周期
@@ -39,6 +39,11 @@ task_for_thread: TID -> TaskId
 
 创建 leader 与同组成员共用 `insert_task_indexes`。撤销 clone、exec 清理和提前回收已退出成员
 都走 `remove_member`，直接使用 PCB 中的 TID 删除反查记录。整个 PCB 摘除时也逐一清理两张反查表。
+
+停止和继续沿用只保留最近一次变化的语义。PCB 的 `state` 决定事件类型，`job_wait_pending`
+表示是否可领取，`job_wait_generation` 在真实状态变化时递增。普通等待者在选择时清除待领标志，
+取得不可复制的 `JobEvent`。失败时 `restore_job_event` 核对代次和状态，返回成功才需要在锁外
+唤醒父进程。只读观察不携带代次，不能让已被别的线程消费的事件重新出现。
 
 非 leader 线程退出后先登记到 `exited_member_task_ids`。提前回收时按调度器锁、进程表锁的顺序
 获取两把锁，用调度器提供的只读谓词检查 TCB。尚未切完内核栈的成员仍留在队列里，下次继续检查。

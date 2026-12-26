@@ -147,6 +147,19 @@ timekeeper 超时只把可唤醒任务重新放入 ready queue；`TaskWaitResult
 才返回 `ECHILD`。等待被信号打断且目标仍未退出时返回 `EINTR`，若目标已经退出则优先处理结果。
 只有成功摘除 PCB 的线程能完成记账和外部清理，之后才写用户态结果。
 
+### 停止和继续事件的消费
+
+停止和继续使用同一条[进程表选择路径](task-impl/impl-core/src/process/wait.rs)。
+普通 `wait4` 和 `waitid` 在进程表锁内取走事件，同一次状态变化只有一个消费者。
+`WNOWAIT` 和登记等待前的条件复查只读当前可领取的事件。多个子进程同时有通知时先查停止，
+再查继续，同类按 PID 递增匹配。
+
+调用者通过 [ChildJobEvent::report](src/process.rs) 在锁外一次写完状态及可选的资源用量。
+任一写入失败都返回 `EFAULT`。只有本次取走的通知仍是最近一次状态变化，才会恢复通知并
+唤醒父进程的等待者。成功路径不再改写 PCB，因而旧调用不会清除复制期间新到达的同类事件。
+[生命周期回归](../../scripts/testing/kernel_design/lifecycle.c) 使用两轮 `SIGSTOP` 和 `SIGCONT`
+检查并发消费、只读观察和两个输出地址分别失败后的重试。
+
 ## 机制与正确性
 
 - **两套状态机。** scheduler 的 `Ready -> Running -> Blocking/Sleeping -> Ready` 或
