@@ -124,7 +124,7 @@ WOS_CORES_PER_JOB=4 WOS_AUTO_SMP=1 \
 
 | 脚本 | 作用 | 是否写文件 |
 |:--|:--|:--|
-| `configure.bash` | 生成 `config.conf` 与 `feature-tree.txt` | 是 |
+| `configure.bash` | 刷新 `feature-tree.txt`，缺失时创建 `config.conf` | 是 |
 | `export-feature-tree.bash` | 扫描 Cargo 清单并导出完整 feature 树 | 是 |
 | `print-config.bash` | 按 crate 打印当前配置 | 否 |
 | `config-to-features.bash` | 将配置树转换为顶层 Cargo feature 字符串 | 否 |
@@ -133,12 +133,21 @@ WOS_CORES_PER_JOB=4 WOS_AUTO_SMP=1 \
 | `rust-analyzer-apply-config.bash` | 将选择写入 `.cursor/settings.json` | 是 |
 | `apply-config-as-default-features.bash` | 备份并改写各 Cargo.toml 默认 features，或恢复备份 | **是** |
 
-常规构建不依赖 `apply-config-as-default-features.bash`。需要检查配置树时运行：
+配置工具要求 Python 3.11 及以上。`make configure` 只在配置文件缺失时生成新模板，
+已有配置包含旧 feature 时可先备份并移走，再重新生成。子组件自身的默认项交给 Cargo 解析。
 
-```bash
+```sh
 make configure
 ./scripts/config/print-config.bash
+python3 -B scripts/config/test_features.py
 ```
+
+`source/feature_tools.py` 统一读取清单与选择，`source/feature_defaults.py` 负责写入和还原。
+`test_features.py` 在临时目录检查选择、应用、还原和编辑器设置，日常构建不需要应用模板。
+`make apply_features` 读取 `config.conf`，`make apply_features_la` 读取自备的
+`config-loongarch64.conf`。两者只写有显式选择且内容变动的顶层或组件清单。
+重复应用保留首次备份。`make clean` 保留备份。`make revert_features` 用备份整体替换对应清单，
+会覆盖此后对清单的手工修改。详见[配置迁移指南](../../docs/tasks/kernel-design/07-config.md)。
 
 ## `debug/` 与 `gdb/`：调试
 

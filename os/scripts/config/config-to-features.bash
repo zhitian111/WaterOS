@@ -43,57 +43,10 @@ if [[ ! -f "${CONF_PATH}" ]]; then
   exit 0
 fi
 
-# 输出：逗号分隔的 dep/feat token（无换行）
-PYTHONPATH="${SCRIPT_DIR}/.." WATEROS_SCRIPTS_QUIET=1 python3 - <<'PY' "${ROOT_DIR}" "${CONF_PATH}" "${ROOT_PKG}"
-from __future__ import annotations
-
+PYTHONPATH="${SCRIPT_DIR}/.." python3 -B - "${ROOT_DIR}" "${CONF_PATH}" "${ROOT_PKG}" <<'INNER'
 import sys
 from pathlib import Path
+from source.feature_tools import configured_features
 
-from source.feature_tools import (
-    build_index,
-    bubble_features_to_root,
-    discover_manifests,
-    parse_config_tree_enabled,
-)
-
-root_dir = Path(sys.argv[1]).resolve()
-conf_path = Path(sys.argv[2]).resolve()
-
-# root_pkg 默认为 root_dir/Cargo.toml 对应的 package name
-root_pkg = sys.argv[3].strip() if len(sys.argv) >= 4 else ""
-if not root_pkg:
-    # 直接读取 root_dir/Cargo.toml 的 [package].name（不依赖 tomllib）
-    import re
-    root_manifest = root_dir / "Cargo.toml"
-    lines = root_manifest.read_text(encoding="utf-8").splitlines()
-    in_package = False
-    root_pkg = ""
-    for line in lines:
-        s = line.strip()
-        if s == "[package]":
-            in_package = True
-            continue
-        if in_package and s.startswith("[") and s.endswith("]"):
-            break
-        if in_package:
-            m = re.match(r"^name\\s*=\\s*(['\\\"])(.*?)\\1\\s*$", s)
-            if m:
-                root_pkg = m.group(2).strip()
-                break
-    root_pkg = root_pkg or "wateros"
-
-manifests = discover_manifests(root_dir)
-crates, _ = build_index(manifests)
-enabled = parse_config_tree_enabled(conf_path)
-flags, warnings = bubble_features_to_root(root_pkg, enabled, crates)
-
-for w in warnings:
-    # Makefile 安静模式保持 stdout 纯净，并抑制非必要警告
-    import os as _os
-    if _os.environ.get("WATEROS_SCRIPTS_QUIET") == "1":
-        continue
-    sys.stderr.write(f"WARN: {w}\n")
-
-print(",".join(sorted(flags)), end="")
-PY
+print(",".join(configured_features(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])), end="")
+INNER

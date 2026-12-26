@@ -7,6 +7,7 @@
 
 ## 按目的选择
 
+- [选择平台与堆，迁移旧配置](../tasks/kernel-design/07-config.md)，使用 `make configure` 和 `python3 -B scripts/config/test_features.py`。
 - [运行内核接口回归](../workflows/kernel-design.md)，使用 `scripts/testing/kernel_design_smoke.py`。
 - [验证 initramfs、换根和比赛队列](../workflows/initramfs.md)，使用 `scripts/testing/initramfs_smoke.py`。
 - Makefile 设计、参数传播、目标分层与扩展约定：[`makefile.md`](./makefile.md)。

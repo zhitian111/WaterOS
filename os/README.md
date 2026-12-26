@@ -56,6 +56,11 @@ make run ARCH=rv PROFILE=final SDCARD=/path/to/rootfs.img
 [`构建配置`](../README.md#构建配置)。Makefile 的参数传播、目标分层和扩展约定见
 [`docs/tools/makefile.md`](../docs/tools/makefile.md)。
 
+顶层默认选择 RISC-V QEMU 和 TLSF。直接使用 Cargo 并关闭默认项时，请为 QEMU
+同时指定平台和堆，例如 `--no-default-features --features qemu-loongarch64-virt,heap-tlsf`。
+平台、目标架构与堆的组合由 `build.rs` 检查。`self_test` 沿用所选分配器。
+[配置迁移与验证](../docs/tasks/kernel-design/07-config.md)说明四个平台的选择及旧配置升级方式。
+
 平台 feature 还会互斥地选择一档编译期日志上限（两个 QEMU 平台均为 `Error`）。`log` 会在编译期裁掉更详细的日志调用及参数求值，operator 模式不会在启动后
 重新调整级别。
 

@@ -358,8 +358,11 @@ make shell ARCH=rv PROFILE=pre \
 
 ## 构建配置
 
-WaterOS 不为不同平台维护多套源代码。Makefile 将命令行参数组合为顶层 Cargo
-features，再由各 `wateros-*` 组件继续选择接口实现。平台和可选能力在编译期确定；
+Makefile 根据参数选择平台和堆。公共依赖由 `os/Cargo.toml` 统一配置，
+板级 feature 选择驱动、平台、MM 后端和日志级别。Cargo 默认使用 RISC-V QEMU
+和 `heap-tlsf`。关闭默认项后，QEMU 要显式指定一个平台和一种堆。
+`self_test` 复用选定的堆。[配置迁移指南](./docs/tasks/kernel-design/07-config.md)列出了已移除的开关。
+
 `pre`/`final` 只选择默认镜像与产物名。自动模式先检查磁盘的 `/sbin/init`，没有系统
 init 时由[用户态队列](./user/initramfs/lib/wateros/competition.sh)识别比赛镜像。
 
@@ -441,8 +444,8 @@ make run ARCH=rv PROFILE=pre EXTRA_FEATURES=display-demo
 | `make boot` | 直接运行已有产物，可更换 `INITRD` 和 `SDCARD`。修改 `MODE` 或 `SCRIPT` 后需重新构建 |
 | `make shell` | 以 `MODE=shell` 调用 `run`，进入交互式 guest shell |
 | `make all` | 构建两种架构的 `final` 内核，并生成 `kernel-rv` 与 `kernel-la` 副本 |
-| `make clean` | 清理顶层和组件 workspace 的 Cargo 产物，以及 feature 配置备份 |
-| `make configure` | 重新扫描 feature 树并生成 `config.conf`、`feature-tree.txt` |
+| `make clean` | 清理顶层和组件 workspace 的 Cargo 产物，保留配置和清单备份 |
+| `make configure` | 刷新 `feature-tree.txt`，只在缺失时创建 `config.conf` |
 | `make fmt` | 使用 Taplo 和 rustfmt 格式化 Cargo manifest 与 Rust 源码 |
 | `make version` | 打印由版本号、提交数量、分支和日期组成的开发版本信息 |
 | `make stat [DIR=.]` | 默认统计整个仓库的开发历史贡献度（有效新增字符占比），排除导出历史、文档和 vendor；带进度条与结果条形图，DETAILS=1 查看明细，详见 [统计口径](os/scripts/README.md#历史改动统计) |
@@ -513,7 +516,7 @@ make la_symbol_at ADDR=0x9000000000200000
 | `scripts/setup/toolchain_install.bash` | 安装两个 Rust 裸机 target，并将 `os/` 设为 nightly override |
 | `scripts/run/qemu_run.py --arch rv\|la --profile pre\|final` | 根据 `WOS_*` 环境变量组装 QEMU 命令；通常由 `make run` 调用 |
 | `scripts/debug/wateros_debug.py doctor\|run\|server\|snapshot\|watch\|gdb` | 调试器、停滞监测和报告采集的底层入口；参数可通过 `--help` 查看 |
-| `scripts/config/configure.bash` | 扫描所有 Cargo manifest，重新生成 `feature-tree.txt` 与 `config.conf` |
+| `scripts/config/configure.bash` | 扫描 Cargo 清单并刷新 feature 树，保留已有配置 |
 | `scripts/config/print-config.bash [config.conf]` | 按组件打印配置树中启用的 features |
 | `scripts/config/config-to-features.bash [config.conf] [root-package]` | 将配置树转换为顶层 Cargo feature 字符串 |
 | `scripts/debug/resolve_pc_symbol.py --arch rv\|la --elf FILE ADDR...` | 将一个或多个 PC 地址解析到符号和源码位置 |
@@ -527,12 +530,10 @@ make la_symbol_at ADDR=0x9000000000200000
 完整的目录分类、脚本清单和安全边界见
 [`os/scripts/README.md`](./os/scripts/README.md)。
 
-`make configure` 会扫描当前各 crate 的 feature，生成 `config.conf` 和
-`feature-tree.txt`，适合检查组件能力及其传播关系。它不会改变正常构建选择。
-`make apply_features` 则会备份并改写各级 `Cargo.toml` 的默认 features，主要用于配置树
-维护，不属于日常构建步骤。LoongArch64 配置对应 `make apply_features_la`，生成的
-`.wosbak` 备份可通过 `make revert_features` 恢复。实际生效配置应以
-`make show-config` 和当前 Makefile 为准。
+配置工具要求 Python 3.11 或更新版本。`make configure` 保留已有 `config.conf`。
+日常构建以 `make show-config` 和 Cargo 清单为准。显式更改组件默认值前，请先阅读
+[配置应用与还原](./os/scripts/README.md#configfeature-配置)。`make revert_features`
+会从备份整体恢复改过的清单，覆盖备份后的手工修改。
 
 ## 开源项目与第三方依赖
 

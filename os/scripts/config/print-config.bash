@@ -27,36 +27,12 @@ fi
 
 info "读取 feature 配置 path=${CONF_PATH}"
 
-python3 - <<'PY' "${CONF_PATH}"
+PYTHONPATH="${SCRIPT_DIR}/.." python3 -B - "${CONF_PATH}" <<'INNER'
 import sys
+from pathlib import Path
+from source.feature_tools import config_items
 
-path = sys.argv[1]
-
-def indent_of(s: str) -> int:
-    return len(s) - len(s.lstrip(" "))
-
-stack = []  # list[(indent, crate)]
-
-with open(path, "r", encoding="utf-8") as f:
-    for raw in f:
-        if not raw.strip():
-            continue
-        if raw.lstrip().startswith("#"):
-            continue
-        ind = indent_of(raw.rstrip("\n"))
-        line = raw.strip()
-
-        if line.endswith(":") and " " not in line[:-1]:
-            crate = line[:-1]
-            while stack and stack[-1][0] >= ind:
-                stack.pop()
-            stack.append((ind, crate))
-            continue
-
-        # 只输出已经过滤注释的启用 feature 行
-        if not stack:
-            continue
-        current_crate = stack[-1][1]
-        prefix = "/".join([c for _, c in stack])
-        print(f"{prefix}: {line}")
-PY
+for path, feature in config_items(Path(sys.argv[1])):
+    if feature is not None:
+        print(f"{'/'.join(path)}: {feature}")
+INNER

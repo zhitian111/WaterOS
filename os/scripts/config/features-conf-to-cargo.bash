@@ -40,118 +40,13 @@ fi
 
 info "读取 feature 配置 path=${CONF_PATH} package=${PKG}"
 
-# 规则：
-# - 支持缩进树：crate 行以 ':' 结尾；其下更深缩进的是内容
-# - 找到目标 crate 行后，收集其“直接子层级”的非注释行作为 feature token
-FEATURES="$(
-  python3 - <<'PY' "${CONF_PATH}" "${PKG}"
+PYTHONPATH="${SCRIPT_DIR}/.." python3 -B - "${CONF_PATH}" "${PKG}" <<'INNER'
 import sys
+from pathlib import Path
+from source.feature_tools import parse_config_tree_enabled
 
-path = sys.argv[1]
-pkg = (sys.argv[2] or "").strip()
-
-def indent_of(s: str) -> int:
-    return len(s) - len(s.lstrip(" "))
-
-target_indent = None
-collect_indent = None
-enabled = []
-in_target = False
-
-with open(path, "r", encoding="utf-8") as f:
-    for raw in f:
-        if not raw.strip():
-            continue
-        if raw.lstrip().startswith("#"):
-            continue
-        ind = indent_of(raw.rstrip("\n"))
-        line = raw.strip()
-
-        # crate 标题格式为 `name:`
-        if line.endswith(":") and " " not in line[:-1]:
-            name = line[:-1]
-            if name == pkg:
-                in_target = True
-                target_indent = ind
-                collect_indent = None
-                enabled = []
-                continue
-            if in_target and target_indent is not None and ind <= target_indent:
-                # 已离开目标块
-                break
-            continue
-
-        if not in_target:
-            continue
-
-        if target_indent is None:
-            continue
-
-        # 第一条非标题行确定子项缩进
-        if collect_indent is None:
-            collect_indent = ind
-
-        # 只收集缩进相同的直接子项
-        if ind != collect_indent:
-            # 更深的缩进属于嵌套 crate
-            continue
-
-        enabled.append(line)
-
-if not in_target:
-    sys.stderr.write(f"ERROR: 找不到 crate '{pkg}:' 段落\n")
-    sys.exit(6)
-
-print(",".join(enabled))
-PY
-)"
-
-if [[ -z "${FEATURES}" ]]; then
-  warning "未找到启用的 features package=${PKG} output=empty"
-else
-  info "Feature 配置生成完成 enabled=$(python3 - <<'PY' "${CONF_PATH}" "${PKG}"
-import sys
-path = sys.argv[1]
-pkg = (sys.argv[2] or "").strip()
-
-def indent_of(s: str) -> int:
-    return len(s) - len(s.lstrip(" "))
-
-target_indent = None
-collect_indent = None
-enabled = []
-in_target = False
-
-with open(path, "r", encoding="utf-8") as f:
-    for raw in f:
-        if not raw.strip():
-            continue
-        if raw.lstrip().startswith("#"):
-            continue
-        ind = indent_of(raw.rstrip("\n"))
-        line = raw.strip()
-        if line.endswith(":") and " " not in line[:-1]:
-            name = line[:-1]
-            if name == pkg:
-                in_target = True
-                target_indent = ind
-                collect_indent = None
-                enabled = []
-                continue
-            if in_target and target_indent is not None and ind <= target_indent:
-                break
-            continue
-        if not in_target or target_indent is None:
-            continue
-        if collect_indent is None:
-            collect_indent = ind
-        if ind != collect_indent:
-            continue
-        enabled.append(line)
-
-print(len(enabled))
-PY
-)"
-fi
-
-printf "%s" "${FEATURES}"
+selected = parse_config_tree_enabled(Path(sys.argv[1]))
+if sys.argv[2] not in selected:
+    raise SystemExit(f"找不到 package {sys.argv[2]}")
+print(",".join(sorted(selected[sys.argv[2]])), end="")
+INNER

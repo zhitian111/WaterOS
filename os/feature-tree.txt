@@ -1,5 +1,5 @@
 # WaterOS feature tree (按 package 分组)
-# root: /home/zhitian/project/WaterOS_refactor/os
+# > 依赖名 = 包名 [启用该依赖时请求的 features]，? 表示可选依赖。
 
 another_ext4  (vendor/another_ext4/Cargo.toml)
   - block_cache
@@ -11,15 +11,18 @@ dwmac-my  (vendor/dwmac-rs/Cargo.toml)
   (no [features])
 
 ext4_fuse  (vendor/another_ext4/ext4_fuse/Cargo.toml)
+  > another_ext4 = another_ext4 [default, fuser_root_inode]
   (no [features])
 
 ext4_regression  (vendor/another_ext4/ext4_regression/Cargo.toml)
+  > another_ext4 = another_ext4 [default, block_cache]
   (no [features])
 
 ext4_rs  (vendor/ext4_rs/Cargo.toml)
   (no [features])
 
 ext4_test  (vendor/another_ext4/ext4_test/Cargo.toml)
+  > another_ext4 = another_ext4 [default]
   (no [features])
 
 ext4plus  (vendor/ext4plus/Cargo.toml)
@@ -35,41 +38,30 @@ ipc-event  (components/wateros-ipc/ipc-event/Cargo.toml)
   (no [features])
 
 ipc-futex  (components/wateros-ipc/ipc-futex/Cargo.toml)
+  > api-v0 = wateros-ipc-futex-api-v0 [default]
+  > impl-task = wateros-ipc-futex-impl-task [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
     - impl-task/self_test
-      > wateros-ipc-futex-impl-task
-        - self_test
 
 ipc-pipe  (components/wateros-ipc/ipc-pipe/Cargo.toml)
+  > api-v0 = wateros-ipc-pipe-api-v0 [default]
+  > impl-ringbuf = wateros-ipc-pipe-impl-ringbuf [default]
   - default [default]
     - impl-ringbuf
   - api-v0
     - impl-ringbuf/api-v0
-      > wateros-ipc-pipe-impl-ringbuf
-        - default [default]
-        - api-v0
-        - impl-ringbuf [default]
-        - self_test
   - impl-ringbuf [default]
     - api-v0
     - impl-ringbuf/impl-ringbuf
-      > wateros-ipc-pipe-impl-ringbuf
-        - default [default]
-        - api-v0
-        - impl-ringbuf [default]
-        - self_test
   - self_test
     - impl-ringbuf/self_test
-      > wateros-ipc-pipe-impl-ringbuf
-        - default [default]
-        - api-v0
-        - impl-ringbuf [default]
-        - self_test
 
 ipc-shm  (components/wateros-ipc/ipc-shm/Cargo.toml)
+  > api-v0? = wateros-ipc-shm-api-v0 [default]
+  > impl-frame? = wateros-ipc-shm-impl-frame
   - default [default]
     - impl-frame
   - api-v0
@@ -79,29 +71,21 @@ ipc-shm  (components/wateros-ipc/ipc-shm/Cargo.toml)
     - api-v0
     - dep:impl-frame
     - impl-frame/impl-frame
-      > wateros-ipc-shm-impl-frame
-        - default [default]
-        - api-v0
-        - impl-frame [default]
-        - self_test
   - self_test
     - impl-frame/self_test
-      > wateros-ipc-shm-impl-frame
-        - default [default]
-        - api-v0
-        - impl-frame [default]
-        - self_test
 
 ipc-signal  (components/wateros-ipc/ipc-signal/Cargo.toml)
+  > api-v0 = wateros-ipc-signal-api-v0 [default]
+  > impl-core = wateros-ipc-signal-impl-core [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
     - impl-core/self_test
-      > wateros-ipc-signal-impl-core
-        - self_test
 
 ipc-waitqueue  (components/wateros-ipc/ipc-waitqueue/Cargo.toml)
+  > api-v0? = wateros-ipc-waitqueue-api-v0 [default]
+  > impl-task? = wateros-ipc-waitqueue-impl-task
   - default [default]
     - impl-task
   - api-v0
@@ -127,1023 +111,122 @@ virtio-drivers  (vendor/virtio-drivers/Cargo.toml)
     - dep:embedded-io
 
 wateros  (Cargo.toml)
+  > arch_api_v0 = wateros-platform-arch-api-v0 [default]
+  > base = wateros-base [default]
+  > base_config = wateros-base-config [default]
+  > cred = wateros-cred [default]
+  > debug = wateros-debug
+  > driver = wateros-driver [impl-block-cache]
+  > fs = wateros-fs [default]
+  > gui? = wateros-gui [default]
+  > ipc = wateros-ipc [all]
+  > klog = wateros-klog [default]
+  > mm = wateros-mm [vfs-root-read]
+  > network = wateros-network [default]
+  > platform = wateros-platform
+  > runtime = wateros-runtime [impl-platform-console]
+  > syscall = wateros-syscall [impl-kernel]
+  > task = wateros-task [default]
+  > tty = wateros-tty [default]
+  > utils = wateros-utils [default]
+  > vfs = wateros-vfs [default]
   - default [default]
     - heap-tlsf
     - qemu-riscv64-opensbi
-  - bringup-ltp-glibc-only
-  - bringup-ltp-musl-only
   - bringup-stats
     - syscall/bringup-stats
-      > wateros-syscall
-        - default [default]
-        - api-v0
-        - bringup-stats
-        - impl-kernel [default]
-        - self_test
-        - user-copy-diagnostics
   - cache-layer-diagnostics
     - driver/block-cache-diagnostics
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
     - mm/cache-layer-diagnostics
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
     - vfs/cache-layer-diagnostics
-      > wateros-vfs
-        - default [default]
-        - api-v0 [default]
-        - bridge-fs-api [default]
-        - cache-layer-diagnostics
-        - impl-fd-session [default]
-        - self_test
-        - user-graphics
   - dashboard-debug
-    - dep:vfs
     - stall-debug
   - display-demo
     - gui
   - ext4-lookup-diagnostics
     - fs/ext4-lookup-diagnostics
-      > wateros-fs
-        - default [default]
-        - api-v0 [default]
-        - ext4-lookup-diagnostics
-        - impl-another-ext4 [default]
-        - impl-devfs [default]
-        - impl-ext4
-        - impl-ext4-rs
-        - impl-ramfs [default]
-        - self_test
   - gdb-debug
     - debug/enabled
-      > wateros-debug
-        - default [default]
-        - enabled
-        - self_test
     - stall-debug
   - gdb-fault-injection
     - gdb-debug
   - gui
     - dep:gui
     - driver/display
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
     - driver/input
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
   - heap-linked-list
     - runtime/heap-linked-list
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
   - heap-stress
     - runtime/heap-stress
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
   - heap-tlsf [default]
     - runtime/heap-tlsf
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-  - impl-sv39
-    - mm/impl-sv39
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
   - jh7110-visionfive2
-    - dep:cred
-    - dep:driver
-    - dep:fdt
-    - dep:fs
-    - dep:ipc
-    - dep:network
-    - heap-tlsf
-    - driver/impl-block-cache
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - driver/impl-jh7110-visionfive2
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - ipc/all
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
-    - impl-sv39
-    - mm/vfs-root-read
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - mm/self_test-sv39
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
     - platform/impl-jh7110-visionfive2
-      > wateros-platform
-        - default [default]
-        - api-v0 [default]
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-opensbi [default]
-        - self_test
-    - runtime/impl-info
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-    - dep:klog
-    - klog/default
-      > wateros-klog
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
-    - runtime/impl-platform-console
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
+    - driver/impl-jh7110-visionfive2
+    - mm/impl-sv39
     - runtime/impl-riscv64
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-    - syscall/impl-kernel
-      > wateros-syscall
-        - default [default]
-        - api-v0
-        - bringup-stats
-        - impl-kernel [default]
-        - self_test
-        - user-copy-diagnostics
-    - vfs-bridge
-  - loongson2k1000la
-    - dep:cred
-    - dep:driver
-    - dep:fdt
-    - dep:fs
-    - dep:ipc
-    - dep:network
-    - heap-tlsf
-    - driver/impl-block-cache
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - driver/impl-loongson2k1000la
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - ipc/all
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
-    - mm/impl-loongarch64
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - mm/loongson2k1000la
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - mm/vfs-root-read
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - mm/self_test-loongarch64
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - platform/impl-loongson2k1000la
-      > wateros-platform
-        - default [default]
-        - api-v0 [default]
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-opensbi [default]
-        - self_test
     - runtime/impl-info
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-    - dep:klog
-    - klog/default
-      > wateros-klog
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
-    - runtime/impl-platform-console
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
+    - heap-tlsf
+  - loongson2k1000la
+    - platform/impl-loongson2k1000la
+    - driver/impl-loongson2k1000la
+    - mm/impl-loongarch64
+    - mm/loongson2k1000la
     - runtime/impl-loongarch64
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-    - syscall/impl-kernel
-      > wateros-syscall
-        - default [default]
-        - api-v0
-        - bringup-stats
-        - impl-kernel [default]
-        - self_test
-        - user-copy-diagnostics
-    - vfs-bridge
+    - runtime/impl-info
+    - heap-tlsf
   - operator-run
   - operator-shell
   - qemu-loongarch64-virt
-    - dep:cred
-    - dep:driver
-    - dep:fdt
-    - dep:fs
-    - dep:ipc
-    - dep:network
-    - driver/impl-block-cache
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - driver/impl-qemu-loongarch64-virt
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - ipc/all
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
-    - mm/impl-loongarch64
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - mm/vfs-root-read
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - mm/self_test-loongarch64
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
     - platform/impl-qemu-loongarch64-virt
-      > wateros-platform
-        - default [default]
-        - api-v0 [default]
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-opensbi [default]
-        - self_test
-    - runtime/impl-error
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-    - dep:klog
-    - klog/default
-      > wateros-klog
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
-    - runtime/impl-platform-console
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
+    - driver/impl-qemu-loongarch64-virt
+    - mm/impl-loongarch64
     - runtime/impl-loongarch64
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-    - syscall/impl-kernel
-      > wateros-syscall
-        - default [default]
-        - api-v0
-        - bringup-stats
-        - impl-kernel [default]
-        - self_test
-        - user-copy-diagnostics
-    - vfs-bridge
-  - qemu-riscv64-opensbi [default]
-    - dep:cred
-    - dep:driver
-    - dep:fdt
-    - dep:fs
-    - dep:ipc
-    - dep:network
-    - driver/impl-block-cache
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - driver/impl-qemu-riscv64-virt
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - ipc/all
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
-    - vfs-bridge
-    - impl-sv39
-    - mm/vfs-root-read
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - mm/self_test-sv39
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
-    - platform/impl-qemu-riscv64-opensbi
-      > wateros-platform
-        - default [default]
-        - api-v0 [default]
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-opensbi [default]
-        - self_test
     - runtime/impl-error
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-    - dep:klog
-    - klog/default
-      > wateros-klog
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
-    - runtime/impl-platform-console
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
+  - qemu-riscv64-opensbi [default]
+    - platform/impl-qemu-riscv64-opensbi
+    - driver/impl-qemu-riscv64-virt
+    - mm/impl-sv39
     - runtime/impl-riscv64
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
-    - syscall/impl-kernel
-      > wateros-syscall
-        - default [default]
-        - api-v0
-        - bringup-stats
-        - impl-kernel [default]
-        - self_test
-        - user-copy-diagnostics
+    - runtime/impl-error
   - self_test
-    - dep:fs
     - fs/self_test
-      > wateros-fs
-        - default [default]
-        - api-v0 [default]
-        - ext4-lookup-diagnostics
-        - impl-another-ext4 [default]
-        - impl-devfs [default]
-        - impl-ext4
-        - impl-ext4-rs
-        - impl-ramfs [default]
-        - self_test
-    - dep:vfs
     - vfs/self_test
-      > wateros-vfs
-        - default [default]
-        - api-v0 [default]
-        - bridge-fs-api [default]
-        - cache-layer-diagnostics
-        - impl-fd-session [default]
-        - self_test
-        - user-graphics
-    - dep:driver
     - driver/self_test
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
-    - dep:ipc
     - ipc/self_test
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
-    - dep:cred
     - cred/self_test
-      > wateros-cred
-        - default [default]
-        - api-v0 [default]
-        - impl-root [default]
-        - self_test
     - network/self_test
-      > wateros-network
-        - default [default]
-        - api-v0 [default]
-        - impl-smoltcp [default]
-        - self_test
-        - vfs-handles [default]
     - mm/self_test
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
     - runtime/self_test
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
     - klog/self_test
-      > wateros-klog
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
     - task/self_test
-      > wateros-task
-        - self_test
     - tty/self_test
-      > wateros-tty
-        - default [default]
-        - api-v0 [default]
-        - impl-console [default]
-        - self_test
     - platform/self_test
-      > wateros-platform
-        - default [default]
-        - api-v0 [default]
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-opensbi [default]
-        - self_test
     - syscall/self_test
-      > wateros-syscall
-        - default [default]
-        - api-v0
-        - bringup-stats
-        - impl-kernel [default]
-        - self_test
-        - user-copy-diagnostics
     - base/self_test
-      > wateros-base
-        - self_test
     - utils/self_test
-      > wateros-utils
-        - self_test
     - debug/self_test
-      > wateros-debug
-        - default [default]
-        - enabled
-        - self_test
     - gui?/self_test
   - stall-debug
-    - dep:ipc
-    - ipc/futex
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
     - runtime/tlsf-diagnostics
-      > wateros-runtime
-        - default [default]
-        - heap-linked-list
-        - heap-stress
-        - heap-tlsf
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-loongarch64
-        - impl-platform-console
-        - impl-riscv64 [default]
-        - impl-trace
-        - impl-warn
-        - self_test
-        - serial-uart-virt
-        - tlsf-diagnostics
     - syscall/user-copy-diagnostics
-      > wateros-syscall
-        - default [default]
-        - api-v0
-        - bringup-stats
-        - impl-kernel [default]
-        - self_test
-        - user-copy-diagnostics
   - syscall-trace
   - user-graphics
     - driver/display
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
     - driver/input
-      > wateros-driver
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - display
-        - impl-block-cache
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-virt
-        - input
-        - self_test
     - vfs/user-graphics
-      > wateros-vfs
-        - default [default]
-        - api-v0 [default]
-        - bridge-fs-api [default]
-        - cache-layer-diagnostics
-        - impl-fd-session [default]
-        - self_test
-        - user-graphics
-  - vfs-bridge
-    - dep:vfs
 
 wateros-base  (components/wateros-base/Cargo.toml)
+  > config = wateros-base-config [default]
   - self_test
 
 wateros-base-config  (components/wateros-base/base-config/Cargo.toml)
   - qemu-riscv64-initrd
 
 wateros-cred  (components/wateros-cred/Cargo.toml)
+  > api-v0 = wateros-cred-api-v0 [default]
+  > impl-root = wateros-cred-impl-root [default]
+  > task? = wateros-task
   - default [default]
     - api-v0
     - impl-root
@@ -1153,10 +236,6 @@ wateros-cred  (components/wateros-cred/Cargo.toml)
     - dep:task
   - self_test
     - impl-root/self_test
-      > wateros-cred-impl-root
-        - default [default]
-        - api-v0 [default]
-        - self_test
 
 wateros-cred-api-v0  (components/wateros-cred/cred-api/api-v0/Cargo.toml)
   - default [default]
@@ -1164,82 +243,51 @@ wateros-cred-api-v0  (components/wateros-cred/cred-api/api-v0/Cargo.toml)
   - api-v0 [default]
 
 wateros-cred-impl-root  (components/wateros-cred/cred-impl/impl-root/Cargo.toml)
+  > api-v0 = wateros-cred-api-v0 [default]
+  > base = wateros-base [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-debug  (components/wateros-debug/Cargo.toml)
+  > config = wateros-base-config [default]
   - default [default]
   - enabled
   - self_test
 
 wateros-driver  (components/wateros-driver/Cargo.toml)
+  > api-v0 = wateros-driver-api-v0 [default]
+  > block = wateros-driver-block [default]
+  > character = wateros-driver-character [default, impl-null-stub, impl-rtc-stub]
+  > common = wateros-driver-impl-common [default]
+  > display = wateros-driver-display [default]
+  > impl-jh7110-visionfive2? = wateros-driver-impl-jh7110-visionfive2 [default]
+  > impl-loongson2k1000la? = wateros-driver-impl-loongson2k1000la [default]
+  > impl-qemu-loongarch64-virt? = wateros-driver-impl-qemu-loongarch64-virt [default]
+  > impl-qemu-riscv64-virt? = wateros-driver-impl-qemu-riscv64-virt [default]
+  > input = wateros-driver-input [default]
+  > network = wateros-driver-network [default]
+  > wateros-base-config = wateros-base-config [default]
   - default [default]
     - api-v0
   - api-v0 [default]
     - block/api-v0
-      > wateros-driver-block
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - impl-block-cache
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
     - character/api-v0
-      > wateros-driver-character
-        - default [default]
-        - api-v0 [default]
-        - impl-null-stub [default]
-        - impl-rtc-stub [default]
-        - impl-uart-16550
     - display/api-v0
-      > wateros-driver-display
-        - default [default]
-        - api-v0 [default]
-        - impl-virtio-mmio
-        - impl-virtio-pci
     - input/api-v0
-      > wateros-driver-input
-        - default [default]
-        - api-v0 [default]
-        - impl-virtio-mmio
-        - impl-virtio-pci
     - impl-jh7110-visionfive2?/api-v0
     - impl-loongson2k1000la?/api-v0
     - impl-qemu-loongarch64-virt?/api-v0
     - impl-qemu-riscv64-virt?/api-v0
     - network/api-v0
-      > wateros-driver-network
-        - default [default]
-        - api-v0 [default]
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
   - block-cache-diagnostics
     - block/block-cache-diagnostics
-      > wateros-driver-block
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - impl-block-cache
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
   - display
     - impl-qemu-loongarch64-virt?/display
     - impl-qemu-riscv64-virt?/display
   - impl-block-cache
     - block/impl-block-cache
-      > wateros-driver-block
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - impl-block-cache
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
     - impl-qemu-loongarch64-virt?/block-cache
     - impl-qemu-riscv64-virt?/block-cache
   - impl-jh7110-visionfive2
@@ -1249,39 +297,11 @@ wateros-driver  (components/wateros-driver/Cargo.toml)
   - impl-qemu-loongarch64-virt
     - dep:impl-qemu-loongarch64-virt
     - block/impl-virtio-pci
-      > wateros-driver-block
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - impl-block-cache
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
     - network/impl-virtio-pci
-      > wateros-driver-network
-        - default [default]
-        - api-v0 [default]
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
   - impl-qemu-riscv64-virt
     - dep:impl-qemu-riscv64-virt
     - block/impl-virtio-mmio
-      > wateros-driver-block
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - impl-block-cache
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
     - network/impl-virtio-mmio
-      > wateros-driver-network
-        - default [default]
-        - api-v0 [default]
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
   - input
     - impl-qemu-loongarch64-virt?/input
     - impl-qemu-riscv64-virt?/input
@@ -1291,26 +311,17 @@ wateros-driver  (components/wateros-driver/Cargo.toml)
     - impl-jh7110-visionfive2?/self_test
     - impl-loongson2k1000la?/self_test
     - block/self_test
-      > wateros-driver-block
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - impl-block-cache
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
     - network/self_test
-      > wateros-driver-network
-        - default [default]
-        - api-v0 [default]
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
 
 wateros-driver-api-v0  (components/wateros-driver/driver-api/api-v0/Cargo.toml)
   (no [features])
 
 wateros-driver-block  (components/wateros-driver/driver-block/Cargo.toml)
+  > api-v0 = wateros-driver-block-api-v0 [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > impl-block-cache? = wateros-driver-block-impl-block-cache [default]
+  > impl-virtio-mmio? = wateros-driver-block-impl-virtio-mmio [default]
+  > impl-virtio-pci? = wateros-driver-block-impl-virtio-pci [default]
   - default [default]
     - api-v0
     - impl-virtio-mmio
@@ -1320,11 +331,6 @@ wateros-driver-block  (components/wateros-driver/driver-block/Cargo.toml)
     - impl-block-cache?/api-v0
   - block-cache-diagnostics
     - impl-block-cache/diagnostics
-      > wateros-driver-block-impl-block-cache
-        - default [default]
-        - api-v0 [default]
-        - diagnostics
-        - self_test
   - impl-block-cache
     - dep:impl-block-cache
   - impl-virtio-mmio [default]
@@ -1334,19 +340,22 @@ wateros-driver-block  (components/wateros-driver/driver-block/Cargo.toml)
   - self_test
     - impl-block-cache
     - impl-block-cache/self_test
-      > wateros-driver-block-impl-block-cache
-        - default [default]
-        - api-v0 [default]
-        - diagnostics
-        - self_test
 
 wateros-driver-block-api-v0  (components/wateros-driver/driver-block/block-api/api-v0/Cargo.toml)
+  > driver-api = wateros-driver-api-v0 [default]
+  > logging? = wateros-runtime-logging [default]
   - default [default]
     - logging
   - logging [default]
     - dep:logging
 
 wateros-driver-block-impl-ahci  (components/wateros-driver/driver-block/block-impl/impl-ahci/Cargo.toml)
+  > block = wateros-driver-block-api-v0 [default]
+  > frame_alloctor? = wateros-mm-frame-alloctor [default]
+  > isomorphic_drivers = isomorphic_drivers [default, log]
+  > mm-api? = wateros-mm-api-v0 [default]
+  > pci = pci [default]
+  > platform? = wateros-platform [impl-loongson2k1000la]
   - default [default]
     - api-v0
   - api-v0 [default]
@@ -1357,6 +366,8 @@ wateros-driver-block-impl-ahci  (components/wateros-driver/driver-block/block-im
     - dep:simple-ahci
 
 wateros-driver-block-impl-block-cache  (components/wateros-driver/driver-block/block-impl/impl-block-cache/Cargo.toml)
+  > api-v0 = wateros-driver-block-api-v0
+  > wateros-base-config = wateros-base-config [default]
   - default [default]
     - api-v0
   - api-v0 [default]
@@ -1364,19 +375,34 @@ wateros-driver-block-impl-block-cache  (components/wateros-driver/driver-block/b
   - self_test
 
 wateros-driver-block-impl-dw-mmc  (components/wateros-driver/driver-block/block-impl/impl-dw-mmc/Cargo.toml)
+  > api-v0 = wateros-driver-api-v0 [default]
+  > block = wateros-driver-block-api-v0
   - default [default]
 
 wateros-driver-block-impl-virtio-mmio  (components/wateros-driver/driver-block/block-impl/impl-virtio-mmio/Cargo.toml)
+  > api-v0 = wateros-driver-block-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-driver-block-impl-virtio-pci  (components/wateros-driver/driver-block/block-impl/impl-virtio-pci/Cargo.toml)
+  > api-v0 = wateros-driver-block-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-driver-character  (components/wateros-driver/driver-character/Cargo.toml)
+  > character_api_v0 = wateros-driver-character-api-v0 [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > impl-null-stub? = wateros-driver-character-impl-null-stub [default]
+  > impl-rtc-stub? = wateros-driver-character-impl-rtc-stub [default]
+  > impl-uart-16550? = wateros-driver-character-impl-uart-16550 [default]
   - default [default]
     - api-v0
     - impl-null-stub
@@ -1393,24 +419,35 @@ wateros-driver-character  (components/wateros-driver/driver-character/Cargo.toml
     - dep:impl-uart-16550
 
 wateros-driver-character-api-v0  (components/wateros-driver/driver-character/character-api/api-v0/Cargo.toml)
+  > driver-api = wateros-driver-api-v0 [default]
   (no [features])
 
 wateros-driver-character-impl-null-stub  (components/wateros-driver/driver-character/character-impl/impl-null-stub/Cargo.toml)
+  > character_api_v0 = wateros-driver-character-api-v0 [default]
+  > driver-api = wateros-driver-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-driver-character-impl-rtc-stub  (components/wateros-driver/driver-character/character-impl/impl-rtc-stub/Cargo.toml)
+  > character_api_v0 = wateros-driver-character-api-v0 [default]
+  > driver-api = wateros-driver-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-driver-character-impl-uart-16550  (components/wateros-driver/driver-character/character-impl/impl-uart-16550/Cargo.toml)
+  > character_api_v0 = wateros-driver-character-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-driver-display  (components/wateros-driver/driver-display/Cargo.toml)
+  > api-v0 = wateros-driver-display-api-v0 [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > impl-virtio-mmio? = wateros-driver-display-impl-virtio-mmio [default]
+  > impl-virtio-pci? = wateros-driver-display-impl-virtio-pci [default]
   - default [default]
     - api-v0
   - api-v0 [default]
@@ -1420,45 +457,70 @@ wateros-driver-display  (components/wateros-driver/driver-display/Cargo.toml)
     - dep:impl-virtio-pci
 
 wateros-driver-display-api-v0  (components/wateros-driver/driver-display/display-api/api-v0/Cargo.toml)
+  > driver-api = wateros-driver-api-v0 [default]
   - default [default]
 
 wateros-driver-display-impl-virtio-mmio  (components/wateros-driver/driver-display/display-impl/impl-virtio-mmio/Cargo.toml)
+  > api-v0 = wateros-driver-display-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
 
 wateros-driver-display-impl-virtio-pci  (components/wateros-driver/driver-display/display-impl/impl-virtio-pci/Cargo.toml)
+  > api-v0 = wateros-driver-display-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
 
 wateros-driver-impl-common  (components/wateros-driver/driver-impl/impl-common/Cargo.toml)
+  > api-v0 = wateros-driver-api-v0 [default]
+  > base_config = wateros-base-config [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-driver-impl-jh7110-visionfive2  (components/wateros-driver/driver-impl/impl-jh7110-visionfive2/Cargo.toml)
+  > api-v0 = wateros-driver-api-v0 [default]
+  > block = wateros-driver-block-api-v0 [default]
+  > character = wateros-driver-character [default, impl-null-stub, impl-rtc-stub, impl-uart-16550]
+  > common = wateros-driver-impl-common [default]
+  > dw-mmc = wateros-driver-block-impl-dw-mmc [default]
+  > dwmac = dwmac-my
+  > network = wateros-driver-network [api-v0]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-driver-impl-loongson2k1000la  (components/wateros-driver/driver-impl/impl-loongson2k1000la/Cargo.toml)
+  > api-v0 = wateros-driver-api-v0 [default]
+  > character = wateros-driver-character [default, impl-null-stub, impl-rtc-stub, impl-uart-16550]
+  > common = wateros-driver-impl-common [default]
+  > network = wateros-driver-network [api-v0]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-driver-impl-qemu-loongarch64-virt  (components/wateros-driver/driver-impl/impl-qemu-loongarch64-virt/Cargo.toml)
+  > api-v0 = wateros-driver-api-v0 [default]
+  > block = wateros-driver-block [api-v0, impl-virtio-pci]
+  > character = wateros-driver-character [default, impl-null-stub, impl-rtc-stub, impl-uart-16550]
+  > common = wateros-driver-impl-common [default]
+  > display? = wateros-driver-display [api-v0, impl-virtio-pci]
+  > fs = wateros-fs [default]
+  > input? = wateros-driver-input [api-v0, impl-virtio-pci]
+  > network = wateros-driver-network [api-v0, impl-virtio-pci]
+  > platform = wateros-platform [impl-qemu-loongarch64-virt]
+  > wateros-base-config = wateros-base-config [default]
+  > wateros-driver-character-api-v0 = wateros-driver-character-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - block-cache
     - block/impl-block-cache
-      > wateros-driver-block
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - impl-block-cache
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
   - display
     - dep:display
   - input
@@ -1466,19 +528,22 @@ wateros-driver-impl-qemu-loongarch64-virt  (components/wateros-driver/driver-imp
   - self_test
 
 wateros-driver-impl-qemu-riscv64-virt  (components/wateros-driver/driver-impl/impl-qemu-riscv64-virt/Cargo.toml)
+  > api-v0 = wateros-driver-api-v0 [default]
+  > block = wateros-driver-block [default, api-v0, impl-virtio-mmio]
+  > character = wateros-driver-character [default, impl-rtc-stub, impl-uart-16550]
+  > common = wateros-driver-impl-common [default]
+  > display? = wateros-driver-display [api-v0, impl-virtio-mmio]
+  > fs = wateros-fs [default]
+  > input? = wateros-driver-input [api-v0, impl-virtio-mmio]
+  > network = wateros-driver-network [default, api-v0, impl-virtio-mmio]
+  > platform = wateros-platform [impl-qemu-riscv64-opensbi]
+  > wateros-base-config = wateros-base-config [default]
+  > wateros-driver-character-api-v0 = wateros-driver-character-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - block-cache
     - block/impl-block-cache
-      > wateros-driver-block
-        - default [default]
-        - api-v0 [default]
-        - block-cache-diagnostics
-        - impl-block-cache
-        - impl-virtio-mmio [default]
-        - impl-virtio-pci
-        - self_test
   - display
     - dep:display
   - input
@@ -1486,6 +551,10 @@ wateros-driver-impl-qemu-riscv64-virt  (components/wateros-driver/driver-impl/im
   - self_test
 
 wateros-driver-input  (components/wateros-driver/driver-input/Cargo.toml)
+  > api-v0 = wateros-driver-input-api-v0 [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > impl-virtio-mmio? = wateros-driver-input-impl-virtio-mmio [default]
+  > impl-virtio-pci? = wateros-driver-input-impl-virtio-pci [default]
   - default [default]
     - api-v0
   - api-v0 [default]
@@ -1495,15 +564,26 @@ wateros-driver-input  (components/wateros-driver/driver-input/Cargo.toml)
     - dep:impl-virtio-pci
 
 wateros-driver-input-api-v0  (components/wateros-driver/driver-input/input-api/api-v0/Cargo.toml)
+  > driver-api = wateros-driver-api-v0 [default]
   - default [default]
 
 wateros-driver-input-impl-virtio-mmio  (components/wateros-driver/driver-input/input-impl/impl-virtio-mmio/Cargo.toml)
+  > api-v0 = wateros-driver-input-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
+  > driver-api = wateros-driver-api-v0 [default]
   - default [default]
 
 wateros-driver-input-impl-virtio-pci  (components/wateros-driver/driver-input/input-impl/impl-virtio-pci/Cargo.toml)
+  > api-v0 = wateros-driver-input-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
+  > driver-api = wateros-driver-api-v0 [default]
   - default [default]
 
 wateros-driver-network  (components/wateros-driver/driver-network/Cargo.toml)
+  > api-v0 = wateros-driver-network-api-v0 [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > impl-virtio-mmio? = wateros-driver-network-impl-virtio-mmio [default]
+  > impl-virtio-pci? = wateros-driver-network-impl-virtio-pci [default]
   - default [default]
     - api-v0
     - impl-virtio-mmio
@@ -1517,19 +597,42 @@ wateros-driver-network  (components/wateros-driver/driver-network/Cargo.toml)
   - self_test
 
 wateros-driver-network-api-v0  (components/wateros-driver/driver-network/network-api/api-v0/Cargo.toml)
+  > driver-api = wateros-driver-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
   (no [features])
 
 wateros-driver-network-impl-virtio-mmio  (components/wateros-driver/driver-network/network-impl/impl-virtio-mmio/Cargo.toml)
+  > api-v0 = wateros-driver-network-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-driver-network-impl-virtio-pci  (components/wateros-driver/driver-network/network-impl/impl-virtio-pci/Cargo.toml)
+  > api-v0 = wateros-driver-network-api-v0 [default]
+  > common = wateros-driver-impl-common [default]
+  > driver-api = wateros-driver-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-fs  (components/wateros-fs/Cargo.toml)
+  > api-v0 = wateros-fs-api-v0 [default]
+  > devfs = wateros-fs-devfs [default]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > impl-another-ext4? = wateros-fs-impl-another-ext4 [default]
+  > impl-devfs = wateros-fs-impl-devfs [default]
+  > impl-ext4? = wateros-fs-impl-ext4 [default]
+  > impl-ext4-rs? = wateros-fs-impl-ext4-rs [default]
+  > impl-ramfs? = wateros-fs-impl-ramfs [default]
+  > logging = wateros-runtime-logging [default]
+  > procfs = wateros-fs-procfs [default]
+  > rootfs = wateros-fs-rootfs [default]
   - default [default]
     - api-v0
     - impl-devfs
@@ -1537,34 +640,14 @@ wateros-fs  (components/wateros-fs/Cargo.toml)
     - impl-ramfs
   - api-v0 [default]
     - devfs/api-v0
-      > wateros-fs-devfs
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
     - impl-ext4-rs?/api-v0
     - impl-another-ext4?/api-v0
     - impl-ext4?/api-v0
     - impl-ramfs?/api-v0
     - procfs/api-v0
-      > wateros-fs-procfs
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
     - rootfs/api-v0
-      > wateros-fs-rootfs
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
   - ext4-lookup-diagnostics
     - impl-another-ext4/lookup-diagnostics
-      > wateros-fs-impl-another-ext4
-        - default [default]
-        - api-v0 [default]
-        - lookup-diagnostics
-        - self_test
   - impl-another-ext4 [default]
     - dep:impl-another-ext4
   - impl-devfs [default]
@@ -1576,64 +659,52 @@ wateros-fs  (components/wateros-fs/Cargo.toml)
     - dep:impl-ramfs
   - self_test
     - devfs/self_test
-      > wateros-fs-devfs
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
     - rootfs/self_test
-      > wateros-fs-rootfs
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
     - impl-devfs/self_test
-      > wateros-fs-impl-devfs
-        - default [default]
-        - api-v0 [default]
-        - self_test
     - impl-ramfs?/self_test
     - procfs/self_test
-      > wateros-fs-procfs
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
     - impl-another-ext4?/self_test
     - impl-ext4?/self_test
     - impl-ext4-rs?/self_test
 
 wateros-fs-api-v0  (components/wateros-fs/fs-api/api-v0/Cargo.toml)
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
   (no [features])
 
 wateros-fs-devfs  (components/wateros-fs/fs-devfs/Cargo.toml)
+  > api-v0 = wateros-fs-devfs-api-v0 [default]
+  > impl-kernel = wateros-fs-devfs-impl-kernel [default]
   - default [default]
     - api-v0
     - impl-kernel
   - api-v0 [default]
     - impl-kernel/api-v0
-      > wateros-fs-devfs-impl-kernel
-        - default [default]
-        - api-v0 [default]
-        - self_test
   - impl-kernel [default]
   - self_test
     - impl-kernel/self_test
-      > wateros-fs-devfs-impl-kernel
-        - default [default]
-        - api-v0 [default]
-        - self_test
 
 wateros-fs-devfs-api-v0  (components/wateros-fs/fs-devfs/devfs-api/api-v0/Cargo.toml)
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > driver-character-api-v0 = wateros-driver-character-api-v0 [default]
+  > fs-api-v0 = wateros-fs-api-v0 [default]
   (no [features])
 
 wateros-fs-devfs-impl-kernel  (components/wateros-fs/fs-devfs/devfs-impl/impl-kernel/Cargo.toml)
+  > api-v0 = wateros-fs-devfs-api-v0 [default]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > driver-character-api-v0 = wateros-driver-character-api-v0 [default]
+  > fs-api-v0 = wateros-fs-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-fs-impl-another-ext4  (components/wateros-fs/fs-impl/impl-another-ext4/Cargo.toml)
+  > another_ext4 = another_ext4 [default, block_cache]
+  > api-v0 = wateros-fs-api-v0 [default]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
@@ -1641,84 +712,101 @@ wateros-fs-impl-another-ext4  (components/wateros-fs/fs-impl/impl-another-ext4/C
   - self_test
 
 wateros-fs-impl-devfs  (components/wateros-fs/fs-impl/impl-devfs/Cargo.toml)
+  > api-v0 = wateros-fs-api-v0 [default]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-fs-impl-ext4  (components/wateros-fs/fs-impl/impl-ext4/Cargo.toml)
+  > api-v0 = wateros-fs-api-v0 [default]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
+  > wateros-base-config = wateros-base-config [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-fs-impl-ext4-rs  (components/wateros-fs/fs-impl/impl-ext4-rs/Cargo.toml)
+  > api-v0 = wateros-fs-api-v0 [default]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-fs-impl-ramfs  (components/wateros-fs/fs-impl/impl-ramfs/Cargo.toml)
+  > api-v0 = wateros-fs-api-v0 [default]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > frame-alloctor = wateros-mm-frame-alloctor [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-fs-procfs  (components/wateros-fs/fs-procfs/Cargo.toml)
+  > api-v0 = wateros-fs-procfs-api-v0 [default]
+  > impl-kernel = wateros-fs-procfs-impl-kernel [default]
   - default [default]
     - api-v0
     - impl-kernel
   - api-v0 [default]
     - impl-kernel/api-v0
-      > wateros-fs-procfs-impl-kernel
-        - default [default]
-        - api-v0 [default]
-        - self_test
   - impl-kernel [default]
   - self_test
     - impl-kernel/self_test
-      > wateros-fs-procfs-impl-kernel
-        - default [default]
-        - api-v0 [default]
-        - self_test
 
 wateros-fs-procfs-api-v0  (components/wateros-fs/fs-procfs/procfs-api/api-v0/Cargo.toml)
+  > fs-api-v0 = wateros-fs-api-v0 [default]
   - default [default]
 
 wateros-fs-procfs-impl-kernel  (components/wateros-fs/fs-procfs/procfs-impl/impl-kernel/Cargo.toml)
+  > api-v0 = wateros-fs-procfs-api-v0 [default]
+  > cred = wateros-cred [default, impl-root]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > fs-api-v0 = wateros-fs-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
+  > mm-api-v0 = wateros-mm-api-v0 [default]
+  > mm-frame-alloctor = wateros-mm-frame-alloctor [default]
+  > network = wateros-network [impl-smoltcp]
+  > task = wateros-task
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-fs-rootfs  (components/wateros-fs/fs-rootfs/Cargo.toml)
+  > api-v0 = wateros-fs-rootfs-api-v0 [default]
+  > impl-kernel = wateros-fs-rootfs-impl-kernel [default]
   - default [default]
     - api-v0
     - impl-kernel
   - api-v0 [default]
     - impl-kernel/api-v0
-      > wateros-fs-rootfs-impl-kernel
-        - default [default]
-        - api-v0 [default]
-        - self_test
   - impl-kernel [default]
   - self_test
     - impl-kernel/self_test
-      > wateros-fs-rootfs-impl-kernel
-        - default [default]
-        - api-v0 [default]
-        - self_test
 
 wateros-fs-rootfs-api-v0  (components/wateros-fs/fs-rootfs/rootfs-api/api-v0/Cargo.toml)
+  > fs-api-v0 = wateros-fs-api-v0 [default]
   (no [features])
 
 wateros-fs-rootfs-impl-kernel  (components/wateros-fs/fs-rootfs/rootfs-impl/impl-kernel/Cargo.toml)
+  > api-v0 = wateros-fs-rootfs-api-v0 [default]
+  > devfs = wateros-fs-devfs [default]
+  > fs-api-v0 = wateros-fs-api-v0 [default]
+  > logging = wateros-runtime-logging [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-gui  (components/wateros-gui/Cargo.toml)
+  > api-v0? = wateros-gui-api-v0 [default]
+  > impl-software? = wateros-gui-impl-software [default]
   - default [default]
     - api-v0
     - impl-software
@@ -1734,10 +822,19 @@ wateros-gui-api-v0  (components/wateros-gui/gui-api/api-v0/Cargo.toml)
   - default [default]
 
 wateros-gui-impl-software  (components/wateros-gui/gui-impl/impl-software/Cargo.toml)
+  > api-v0 = wateros-gui-api-v0 [default]
+  > display = wateros-driver-display [api-v0]
+  > input = wateros-driver-input [api-v0]
   - default [default]
   - self_test
 
 wateros-ipc  (components/wateros-ipc/Cargo.toml)
+  > api-v0 = wateros-ipc-api-v0 [default]
+  > futex? = ipc-futex
+  > pipe? = ipc-pipe
+  > shm? = ipc-shm
+  > signal? = ipc-signal
+  > waitqueue = ipc-waitqueue [default]
   - default [default]
     - api-v0
   - all
@@ -1750,68 +847,22 @@ wateros-ipc  (components/wateros-ipc/Cargo.toml)
   - futex
     - dep:futex
     - futex/api-v0
-      > ipc-futex
-        - default [default]
-        - api-v0 [default]
-        - self_test
   - pipe
     - dep:pipe
     - pipe/api-v0
-      > ipc-pipe
-        - default [default]
-        - api-v0
-        - impl-ringbuf [default]
-        - self_test
     - pipe/impl-ringbuf
-      > ipc-pipe
-        - default [default]
-        - api-v0
-        - impl-ringbuf [default]
-        - self_test
   - self_test
     - futex/self_test
-      > ipc-futex
-        - default [default]
-        - api-v0 [default]
-        - self_test
     - pipe/self_test
-      > ipc-pipe
-        - default [default]
-        - api-v0
-        - impl-ringbuf [default]
-        - self_test
     - shm/self_test
-      > ipc-shm
-        - default [default]
-        - api-v0
-        - impl-frame [default]
-        - self_test
     - signal/self_test
-      > ipc-signal
-        - default [default]
-        - api-v0 [default]
-        - self_test
   - shm
     - dep:shm
     - shm/api-v0
-      > ipc-shm
-        - default [default]
-        - api-v0
-        - impl-frame [default]
-        - self_test
     - shm/impl-frame
-      > ipc-shm
-        - default [default]
-        - api-v0
-        - impl-frame [default]
-        - self_test
   - signal
     - dep:signal
     - signal/api-v0
-      > ipc-signal
-        - default [default]
-        - api-v0 [default]
-        - self_test
 
 wateros-ipc-api-v0  (components/wateros-ipc/ipc-api/api-v0/Cargo.toml)
   (no [features])
@@ -1822,30 +873,39 @@ wateros-ipc-futex-api-v0  (components/wateros-ipc/ipc-futex/futex-api/api-v0/Car
   - api-v0 [default]
 
 wateros-ipc-futex-impl-task  (components/wateros-ipc/ipc-futex/futex-impl/impl-task/Cargo.toml)
+  > api-v0 = wateros-ipc-futex-api-v0 [default]
+  > arch = wateros-platform-arch [api-v0]
+  > debug = wateros-debug
+  > ipc-waitqueue = ipc-waitqueue [default]
+  > task-api = wateros-task-api-v0 [default]
   - self_test
 
 wateros-ipc-pipe-api-v0  (components/wateros-ipc/ipc-pipe/pipe-api/api-v0/Cargo.toml)
+  > wateros-base-config = wateros-base-config [default]
   (no [features])
 
 wateros-ipc-pipe-impl-ringbuf  (components/wateros-ipc/ipc-pipe/pipe-impl/impl-ringbuf/Cargo.toml)
+  > api-v0 = wateros-ipc-pipe-api-v0 [default]
+  > base = wateros-base [default]
+  > waitqueue = ipc-waitqueue
   - default [default]
     - impl-ringbuf
   - api-v0
   - impl-ringbuf [default]
     - api-v0
     - waitqueue/impl-task
-      > ipc-waitqueue
-        - default [default]
-        - api-v0
-        - impl-task [default]
   - self_test
 
 wateros-ipc-shm-api-v0  (components/wateros-ipc/ipc-shm/shm-api/api-v0/Cargo.toml)
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-ipc-shm-impl-frame  (components/wateros-ipc/ipc-shm/shm-impl/impl-frame/Cargo.toml)
+  > api-v0 = wateros-ipc-shm-api-v0 [default]
+  > frame-alloctor = wateros-mm-frame-alloctor [default]
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
     - impl-frame
   - api-v0
@@ -1857,25 +917,28 @@ wateros-ipc-signal-api-v0  (components/wateros-ipc/ipc-signal/signal-api/api-v0/
   (no [features])
 
 wateros-ipc-signal-impl-core  (components/wateros-ipc/ipc-signal/signal-impl/impl-core/Cargo.toml)
+  > api-v0 = wateros-ipc-signal-api-v0 [default]
   - self_test
 
 wateros-ipc-waitqueue-api-v0  (components/wateros-ipc/ipc-waitqueue/waitqueue-api/api-v0/Cargo.toml)
+  > task-api = wateros-task-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-ipc-waitqueue-impl-task  (components/wateros-ipc/ipc-waitqueue/waitqueue-impl/impl-task/Cargo.toml)
+  > api-v0 = wateros-ipc-waitqueue-api-v0 [default]
+  > wateros-task = wateros-task
   - default [default]
     - impl-task
   - api-v0
     - api-v0/api-v0
-      > wateros-ipc-waitqueue-api-v0
-        - default [default]
-        - api-v0 [default]
   - impl-task [default]
     - api-v0
 
 wateros-klog  (components/wateros-klog/Cargo.toml)
+  > api-v0 = wateros-klog-api-v0 [default]
+  > impl-kernel = wateros-klog-impl-kernel [default]
   - default [default]
     - api-v0
     - impl-kernel
@@ -1883,186 +946,89 @@ wateros-klog  (components/wateros-klog/Cargo.toml)
   - impl-kernel [default]
   - self_test
     - impl-kernel/self_test
-      > wateros-klog-impl-kernel
-        - self_test
 
 wateros-klog-api-v0  (components/wateros-klog/klog-api/api-v0/Cargo.toml)
+  > wateros-base-config = wateros-base-config [default]
   (no [features])
 
 wateros-klog-impl-kernel  (components/wateros-klog/klog-impl/impl-kernel/Cargo.toml)
+  > api-v0 = wateros-klog-api-v0 [default]
+  > arch = wateros-platform-arch [api-v0]
+  > debug = wateros-debug
+  > platform = wateros-platform
+  > task = wateros-task
+  > wateros-base-config = wateros-base-config [default]
   - self_test
 
 wateros-mm  (components/wateros-mm/Cargo.toml)
+  > api-v0 = wateros-mm-api-v0 [default]
+  > frame-alloctor = wateros-mm-frame-alloctor [default]
+  > impl-common = wateros-mm-impl-common [default]
+  > impl-loongarch64 = wateros-mm-impl-loongarch64
+  > impl-sv39 = wateros-mm-impl-sv39
   - default [default]
     - api-v0
     - impl-sv39
   - api-v0 [default]
     - impl-sv39/api-v0
-      > wateros-mm-impl-sv39
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map [default]
-        - impl-riscv64
-        - self_test
-        - vfs-root-read
     - impl-loongarch64/api-v0
-      > wateros-mm-impl-loongarch64
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map
-        - loongson2k1000la
-        - self_test
-        - vfs-root-read
   - cache-layer-diagnostics
     - impl-common/cache-layer-diagnostics
-      > wateros-mm-impl-common
-        - default [default]
-        - cache-layer-diagnostics
-        - loongson2k1000la
-        - self_test
   - impl-loongarch64
     - api-v0
     - impl-loongarch64/api-v0
-      > wateros-mm-impl-loongarch64
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map
-        - loongson2k1000la
-        - self_test
-        - vfs-root-read
   - impl-sv39 [default]
     - api-v0
     - impl-sv39/api-v0
-      > wateros-mm-impl-sv39
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map [default]
-        - impl-riscv64
-        - self_test
-        - vfs-root-read
     - impl-sv39/impl-riscv64
-      > wateros-mm-impl-sv39
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map [default]
-        - impl-riscv64
-        - self_test
-        - vfs-root-read
   - loongson2k1000la
     - api-v0/loongson2k1000la
-      > wateros-mm-api-v0
-        - default [default]
-        - loongson2k1000la
     - impl-loongarch64/loongson2k1000la
-      > wateros-mm-impl-loongarch64
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map
-        - loongson2k1000la
-        - self_test
-        - vfs-root-read
     - impl-common/loongson2k1000la
-      > wateros-mm-impl-common
-        - default [default]
-        - cache-layer-diagnostics
-        - loongson2k1000la
-        - self_test
     - frame-alloctor/loongson2k1000la
-      > wateros-mm-frame-alloctor
-        - default [default]
-        - api-v0 [default]
-        - impl-stack [default]
-        - loongson2k1000la
-        - self_test
-  - qemu-riscv64-opensbi
   - self_test
     - frame-alloctor/self_test
-      > wateros-mm-frame-alloctor
-        - default [default]
-        - api-v0 [default]
-        - impl-stack [default]
-        - loongson2k1000la
-        - self_test
     - impl-common/self_test
-      > wateros-mm-impl-common
-        - default [default]
-        - cache-layer-diagnostics
-        - loongson2k1000la
-        - self_test
+    - self_test-sv39
+    - self_test-loongarch64
   - self_test-loongarch64
     - impl-loongarch64/self_test
-      > wateros-mm-impl-loongarch64
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map
-        - loongson2k1000la
-        - self_test
-        - vfs-root-read
   - self_test-sv39
     - impl-sv39/self_test
-      > wateros-mm-impl-sv39
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map [default]
-        - impl-riscv64
-        - self_test
-        - vfs-root-read
   - vfs-root-read
     - impl-loongarch64/vfs-root-read
-      > wateros-mm-impl-loongarch64
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map
-        - loongson2k1000la
-        - self_test
-        - vfs-root-read
     - impl-sv39/vfs-root-read
-      > wateros-mm-impl-sv39
-        - default [default]
-        - api-v0 [default]
-        - elf-lazy-map [default]
-        - impl-riscv64
-        - self_test
-        - vfs-root-read
 
 wateros-mm-api-v0  (components/wateros-mm/mm-api/api-v0/Cargo.toml)
+  > base = wateros-base [default]
+  > frame_alloctor_api_v0 = wateros-mm-frame-alloctor-api-v0 [default]
   - default [default]
   - loongson2k1000la
 
 wateros-mm-frame-alloctor  (components/wateros-mm/mm-frame-alloctor/Cargo.toml)
+  > api-v0 = wateros-mm-frame-alloctor-api-v0 [default]
+  > impl-stack = wateros-mm-frame-alloctor-impl-stack [default]
+  > mm-api = wateros-mm-api-v0 [default]
   - default [default]
     - api-v0
     - impl-stack
   - api-v0 [default]
     - impl-stack/api-v0
-      > wateros-mm-frame-alloctor-impl-stack
-        - default [default]
-        - api-v0 [default]
-        - loongson2k1000la
-        - self_test
-        - zeroed-frame-pool-stats
   - impl-stack [default]
   - loongson2k1000la
     - impl-stack/loongson2k1000la
-      > wateros-mm-frame-alloctor-impl-stack
-        - default [default]
-        - api-v0 [default]
-        - loongson2k1000la
-        - self_test
-        - zeroed-frame-pool-stats
   - self_test
     - impl-stack/self_test
-      > wateros-mm-frame-alloctor-impl-stack
-        - default [default]
-        - api-v0 [default]
-        - loongson2k1000la
-        - self_test
-        - zeroed-frame-pool-stats
 
 wateros-mm-frame-alloctor-api-v0  (components/wateros-mm/mm-frame-alloctor/frame-alloctor-api/api-v0/Cargo.toml)
   (no [features])
 
 wateros-mm-frame-alloctor-impl-stack  (components/wateros-mm/mm-frame-alloctor/frame-alloctor-impl/impl-stack/Cargo.toml)
+  > api-v0 = wateros-mm-frame-alloctor-api-v0 [default]
+  > arch = wateros-platform-arch [api-v0]
+  > debug = wateros-debug
+  > mm-api = wateros-mm-api-v0 [default]
+  > wateros-base = wateros-base [default]
   - default [default]
     - api-v0
   - api-v0 [default]
@@ -2071,52 +1037,52 @@ wateros-mm-frame-alloctor-impl-stack  (components/wateros-mm/mm-frame-alloctor/f
   - zeroed-frame-pool-stats
 
 wateros-mm-impl-common  (components/wateros-mm/mm-impl/common/Cargo.toml)
+  > api-v0 = wateros-mm-api-v0 [default]
+  > debug = wateros-debug
+  > frame-alloctor = wateros-mm-frame-alloctor [default, impl-stack]
+  > fs = wateros-fs [default]
+  > platform = wateros-platform
+  > runtime = wateros-runtime
+  > task = wateros-task [default]
+  > vfs? = wateros-vfs [bridge-fs-api]
+  > vfs-api = wateros-vfs-api-v0 [default]
+  > wateros-base = wateros-base [default]
+  > wateros-base-config = wateros-base-config [default]
   - default [default]
   - cache-layer-diagnostics
   - loongson2k1000la
     - frame-alloctor/loongson2k1000la
-      > wateros-mm-frame-alloctor
-        - default [default]
-        - api-v0 [default]
-        - impl-stack [default]
-        - loongson2k1000la
-        - self_test
   - self_test
+  - vfs-root-read
+    - dep:vfs
 
 wateros-mm-impl-loongarch64  (components/wateros-mm/mm-impl/impl-loongarch64/Cargo.toml)
+  > api-v0 = wateros-mm-api-v0 [default]
+  > frame-alloctor = wateros-mm-frame-alloctor [default, impl-stack]
+  > impl-common = wateros-mm-impl-common [default]
+  > platform = wateros-platform
+  > runtime = wateros-runtime
+  > wateros-base = wateros-base [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - elf-lazy-map
   - loongson2k1000la
     - api-v0/loongson2k1000la
-      > wateros-mm-api-v0
-        - default [default]
-        - loongson2k1000la
     - impl-common/loongson2k1000la
-      > wateros-mm-impl-common
-        - default [default]
-        - cache-layer-diagnostics
-        - loongson2k1000la
-        - self_test
     - frame-alloctor/loongson2k1000la
-      > wateros-mm-frame-alloctor
-        - default [default]
-        - api-v0 [default]
-        - impl-stack [default]
-        - loongson2k1000la
-        - self_test
   - self_test
     - impl-common/self_test
-      > wateros-mm-impl-common
-        - default [default]
-        - cache-layer-diagnostics
-        - loongson2k1000la
-        - self_test
   - vfs-root-read
-    - dep:vfs
+    - impl-common/vfs-root-read
 
 wateros-mm-impl-sv39  (components/wateros-mm/mm-impl/impl-sv39/Cargo.toml)
+  > api-v0 = wateros-mm-api-v0 [default]
+  > frame-alloctor = wateros-mm-frame-alloctor [default, impl-stack]
+  > impl-common = wateros-mm-impl-common [default]
+  > platform = wateros-platform
+  > runtime = wateros-runtime
+  > wateros-base = wateros-base [default]
   - default [default]
     - api-v0
     - elf-lazy-map
@@ -2125,15 +1091,13 @@ wateros-mm-impl-sv39  (components/wateros-mm/mm-impl/impl-sv39/Cargo.toml)
   - impl-riscv64
   - self_test
     - impl-common/self_test
-      > wateros-mm-impl-common
-        - default [default]
-        - cache-layer-diagnostics
-        - loongson2k1000la
-        - self_test
   - vfs-root-read
-    - dep:vfs
+    - impl-common/vfs-root-read
 
 wateros-network  (components/wateros-network/Cargo.toml)
+  > api-v0 = wateros-network-api-v0
+  > impl-smoltcp? = wateros-network-impl-smoltcp
+  > vfs-api? = wateros-vfs-api-v0 [default]
   - default [default]
     - api-v0
     - impl-smoltcp
@@ -2152,20 +1116,27 @@ wateros-network-api-v0  (components/wateros-network/network-api/api-v0/Cargo.tom
   (no [features])
 
 wateros-network-impl-smoltcp  (components/wateros-network/network-impl/impl-smoltcp/Cargo.toml)
+  > api-v0 = wateros-network-api-v0
+  > arch = wateros-platform-arch [api-v0]
+  > debug = wateros-debug
+  > driver-network = wateros-driver-network [api-v0]
   - self_test
 
 wateros-platform  (components/wateros-platform/Cargo.toml)
+  > api-v0 = wateros-platform-api-v0
+  > arch = wateros-platform-arch
+  > base = wateros-base [default]
+  > config = wateros-base-config [default]
+  > debug = wateros-debug
+  > impl-jh7110-visionfive2? = wateros-platform-impl-jh7110-visionfive2 [default]
+  > impl-loongson2k1000la? = wateros-platform-impl-loongson2k1000la [default]
+  > impl-qemu-loongarch64-virt? = wateros-platform-impl-qemu-loongarch64-virt [default]
+  > impl-qemu-riscv64-opensbi? = wateros-platform-impl-qemu-riscv64-opensbi
   - default [default]
     - api-v0
     - impl-qemu-riscv64-opensbi
   - api-v0 [default]
     - arch/api-v0
-      > wateros-platform-arch
-        - default [default]
-        - api-v0 [default]
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - loongson2k1000la
     - impl-qemu-loongarch64-virt?/api-v0
     - impl-qemu-riscv64-opensbi?/api-v0
     - impl-jh7110-visionfive2?/api-v0
@@ -2173,49 +1144,19 @@ wateros-platform  (components/wateros-platform/Cargo.toml)
   - impl-jh7110-visionfive2
     - api-v0
     - arch/impl-riscv64
-      > wateros-platform-arch
-        - default [default]
-        - api-v0 [default]
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - loongson2k1000la
     - dep:impl-jh7110-visionfive2
   - impl-loongson2k1000la
     - api-v0
     - arch/impl-loongarch64
-      > wateros-platform-arch
-        - default [default]
-        - api-v0 [default]
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - loongson2k1000la
     - arch/loongson2k1000la
-      > wateros-platform-arch
-        - default [default]
-        - api-v0 [default]
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - loongson2k1000la
     - dep:impl-loongson2k1000la
   - impl-qemu-loongarch64-virt
     - api-v0
     - arch/impl-loongarch64
-      > wateros-platform-arch
-        - default [default]
-        - api-v0 [default]
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - loongson2k1000la
     - dep:impl-qemu-loongarch64-virt
   - impl-qemu-riscv64-opensbi [default]
     - api-v0
     - arch/impl-riscv64
-      > wateros-platform-arch
-        - default [default]
-        - api-v0 [default]
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - loongson2k1000la
     - dep:impl-qemu-riscv64-opensbi
   - self_test
     - impl-qemu-loongarch64-virt?/self_test
@@ -2224,9 +1165,14 @@ wateros-platform  (components/wateros-platform/Cargo.toml)
     - impl-loongson2k1000la?/self_test
 
 wateros-platform-api-v0  (components/wateros-platform/platform-api/api-v0/Cargo.toml)
+  > base = wateros-base [default]
   (no [features])
 
 wateros-platform-arch  (components/wateros-platform/platform-arch/Cargo.toml)
+  > api-v0 = wateros-platform-arch-api-v0 [default]
+  > base = wateros-base [default]
+  > impl-loongarch64? = wateros-platform-arch-impl-loongarch64 [default]
+  > impl-riscv64? = wateros-platform-arch-impl-riscv64 [default]
   - default [default]
     - api-v0
     - impl-riscv64
@@ -2239,217 +1185,115 @@ wateros-platform-arch  (components/wateros-platform/platform-arch/Cargo.toml)
     - dep:impl-riscv64
   - loongson2k1000la
     - impl-loongarch64/loongson2k1000la
-      > wateros-platform-arch-impl-loongarch64
-        - default [default]
-        - api-v0 [default]
-        - loongson2k1000la
 
 wateros-platform-arch-api-v0  (components/wateros-platform/platform-arch/arch-api/api-v0/Cargo.toml)
+  > base = wateros-base [default]
+  > syscall-api = wateros-syscall-api-v0 [default]
   (no [features])
 
 wateros-platform-arch-impl-loongarch64  (components/wateros-platform/platform-arch/arch-impl/impl-loongarch64/Cargo.toml)
+  > api-v0 = wateros-platform-arch-api-v0 [default]
+  > base = wateros-base [default]
+  > config = wateros-base-config [default]
+  > syscall-api = wateros-syscall-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - loongson2k1000la
 
 wateros-platform-arch-impl-riscv64  (components/wateros-platform/platform-arch/arch-impl/impl-riscv64/Cargo.toml)
+  > api-v0 = wateros-platform-arch-api-v0 [default]
+  > base = wateros-base [default]
+  > config = wateros-base-config [default]
+  > syscall-api = wateros-syscall-api-v0 [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-platform-impl-jh7110-visionfive2  (components/wateros-platform/platform-impl/impl-jh7110-visionfive2/Cargo.toml)
+  > api-v0 = wateros-platform-api-v0 [default]
+  > base = wateros-base [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-platform-impl-loongson2k1000la  (components/wateros-platform/platform-impl/impl-loongson2k1000la/Cargo.toml)
+  > api-v0 = wateros-platform-api-v0 [default]
+  > base = wateros-base [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-platform-impl-opensbi-common  (components/wateros-platform/platform-impl/impl-opensbi-common/Cargo.toml)
+  > api-v0 = wateros-platform-api-v0 [default]
+  > base = wateros-base [default]
+  > config = wateros-base-config [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-platform-impl-qemu-loongarch64-virt  (components/wateros-platform/platform-impl/impl-qemu-loongarch64-virt/Cargo.toml)
+  > api-v0 = wateros-platform-api-v0 [default]
+  > base = wateros-base [default]
+  > config = wateros-base-config [default]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-platform-impl-qemu-riscv64-opensbi  (components/wateros-platform/platform-impl/impl-qemu-riscv64-opensbi/Cargo.toml)
+  > api-v0 = wateros-platform-api-v0 [default]
+  > base = wateros-base [default]
+  > config = wateros-base-config [default, qemu-riscv64-initrd]
   - default [default]
     - api-v0
   - api-v0 [default]
   - self_test
 
 wateros-runtime  (components/wateros-runtime/Cargo.toml)
+  > console = wateros-runtime-console
+  > heap-allocator = wateros-runtime-heap-allocator
+  > logging = wateros-runtime-logging
+  > panic = wateros-runtime-panic
+  > runtime-serial? = wateros-runtime-serial [default]
   - default [default]
     - impl-riscv64
   - heap-linked-list
     - heap-allocator/impl-linked-list-allocator
-      > wateros-runtime-heap-allocator
-        - default [default]
-        - impl-linked-list-allocator
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - impl-tlsf [default]
-        - self_test
-        - stress-on-init
-        - tlsf-diagnostics
   - heap-stress
     - heap-allocator/stress-on-init
-      > wateros-runtime-heap-allocator
-        - default [default]
-        - impl-linked-list-allocator
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - impl-tlsf [default]
-        - self_test
-        - stress-on-init
-        - tlsf-diagnostics
   - heap-tlsf
     - heap-allocator/impl-tlsf
-      > wateros-runtime-heap-allocator
-        - default [default]
-        - impl-linked-list-allocator
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - impl-tlsf [default]
-        - self_test
-        - stress-on-init
-        - tlsf-diagnostics
   - impl-debug
     - logging/impl-debug
-      > wateros-runtime-logging
-        - default [default]
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-platform-console
-        - impl-trace
-        - impl-warn
   - impl-error
     - logging/impl-error
-      > wateros-runtime-logging
-        - default [default]
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-platform-console
-        - impl-trace
-        - impl-warn
   - impl-info
     - logging/impl-info
-      > wateros-runtime-logging
-        - default [default]
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-platform-console
-        - impl-trace
-        - impl-warn
   - impl-loongarch64
     - heap-allocator/impl-loongarch64
-      > wateros-runtime-heap-allocator
-        - default [default]
-        - impl-linked-list-allocator
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - impl-tlsf [default]
-        - self_test
-        - stress-on-init
-        - tlsf-diagnostics
   - impl-platform-console
     - console/impl-platform-console
-      > wateros-runtime-console
-        - default [default]
-        - api-v0 [default]
-        - impl-platform-console [default]
     - logging/impl-platform-console
-      > wateros-runtime-logging
-        - default [default]
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-platform-console
-        - impl-trace
-        - impl-warn
     - panic/impl-platform-console
-      > wateros-runtime-panic
-        - default [default]
-        - impl-platform-console
   - impl-riscv64 [default]
     - heap-allocator/impl-riscv64
-      > wateros-runtime-heap-allocator
-        - default [default]
-        - impl-linked-list-allocator
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - impl-tlsf [default]
-        - self_test
-        - stress-on-init
-        - tlsf-diagnostics
   - impl-trace
     - logging/impl-trace
-      > wateros-runtime-logging
-        - default [default]
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-platform-console
-        - impl-trace
-        - impl-warn
   - impl-warn
     - logging/impl-warn
-      > wateros-runtime-logging
-        - default [default]
-        - impl-debug
-        - impl-error
-        - impl-info
-        - impl-platform-console
-        - impl-trace
-        - impl-warn
   - self_test
     - heap-allocator/self_test
-      > wateros-runtime-heap-allocator
-        - default [default]
-        - impl-linked-list-allocator
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - impl-tlsf [default]
-        - self_test
-        - stress-on-init
-        - tlsf-diagnostics
-    - heap-allocator/impl-tlsf
-      > wateros-runtime-heap-allocator
-        - default [default]
-        - impl-linked-list-allocator
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - impl-tlsf [default]
-        - self_test
-        - stress-on-init
-        - tlsf-diagnostics
   - serial-uart-virt
     - dep:runtime-serial
   - tlsf-diagnostics
     - heap-allocator/tlsf-diagnostics
-      > wateros-runtime-heap-allocator
-        - default [default]
-        - impl-linked-list-allocator
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - impl-tlsf [default]
-        - self_test
-        - stress-on-init
-        - tlsf-diagnostics
 
 wateros-runtime-console  (components/wateros-runtime/runtime-console/Cargo.toml)
+  > api-v0 = wateros-runtime-console-api-v0 [default]
+  > impl-platform-console? = wateros-runtime-console-impl-platform-console [default]
   - default [default]
     - api-v0
     - impl-platform-console
@@ -2458,18 +1302,20 @@ wateros-runtime-console  (components/wateros-runtime/runtime-console/Cargo.toml)
   - impl-platform-console [default]
     - dep:impl-platform-console
     - impl-platform-console/api-v0
-      > wateros-runtime-console-impl-platform-console
-        - default [default]
-        - api-v0
 
 wateros-runtime-console-api-v0  (components/wateros-runtime/runtime-console/console-api/api-v0/Cargo.toml)
   (no [features])
 
 wateros-runtime-console-impl-platform-console  (components/wateros-runtime/runtime-console/console-impl/impl-platform-console/Cargo.toml)
+  > api-v0 = wateros-runtime-console-api-v0 [default]
+  > platform = wateros-platform [api-v0]
   - default [default]
   - api-v0
 
 wateros-runtime-heap-allocator  (components/wateros-runtime/runtime-heap-allocator/Cargo.toml)
+  > arch = wateros-platform-arch [api-v0]
+  > base = wateros-base [default]
+  > config = wateros-base-config [default]
   - default [default]
     - impl-tlsf
     - impl-riscv64
@@ -2477,26 +1323,16 @@ wateros-runtime-heap-allocator  (components/wateros-runtime/runtime-heap-allocat
     - dep:linked_list_allocator
   - impl-loongarch64
     - arch/impl-loongarch64
-      > wateros-platform-arch
-        - default [default]
-        - api-v0 [default]
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - loongson2k1000la
   - impl-riscv64 [default]
     - arch/impl-riscv64
-      > wateros-platform-arch
-        - default [default]
-        - api-v0 [default]
-        - impl-loongarch64
-        - impl-riscv64 [default]
-        - loongson2k1000la
   - impl-tlsf [default]
   - self_test
   - stress-on-init
   - tlsf-diagnostics
 
 wateros-runtime-logging  (components/wateros-runtime/runtime-logging/Cargo.toml)
+  > console = wateros-runtime-console
+  > platform? = wateros-platform [api-v0]
   - default [default]
   - impl-debug
     - log/max_level_debug
@@ -2506,10 +1342,6 @@ wateros-runtime-logging  (components/wateros-runtime/runtime-logging/Cargo.toml)
     - log/max_level_info
   - impl-platform-console
     - console/impl-platform-console
-      > wateros-runtime-console
-        - default [default]
-        - api-v0 [default]
-        - impl-platform-console [default]
     - dep:platform
   - impl-trace
     - log/max_level_trace
@@ -2517,27 +1349,21 @@ wateros-runtime-logging  (components/wateros-runtime/runtime-logging/Cargo.toml)
     - log/max_level_warn
 
 wateros-runtime-panic  (components/wateros-runtime/runtime-panic/Cargo.toml)
+  > console = wateros-runtime-console
+  > platform = wateros-platform
   - default [default]
   - impl-platform-console
     - console/impl-platform-console
-      > wateros-runtime-console
-        - default [default]
-        - api-v0 [default]
-        - impl-platform-console [default]
     - platform/api-v0
-      > wateros-platform
-        - default [default]
-        - api-v0 [default]
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-opensbi [default]
-        - self_test
 
 wateros-runtime-serial  (components/wateros-runtime/runtime-serial/Cargo.toml)
+  > character_api_v0 = wateros-driver-character-api-v0 [default]
+  > driver = wateros-driver [default, impl-qemu-riscv64-virt]
   (no [features])
 
 wateros-syscall  (components/wateros-syscall/Cargo.toml)
+  > api-v0? = wateros-syscall-api-v0 [default]
+  > impl-kernel? = wateros-syscall-impl-kernel
   - default [default]
     - impl-kernel
   - api-v0
@@ -2549,61 +1375,41 @@ wateros-syscall  (components/wateros-syscall/Cargo.toml)
     - api-v0
     - dep:impl-kernel
     - impl-kernel/impl-kernel
-      > wateros-syscall-impl-kernel
-        - default [default]
-        - api-v0 [default]
-        - bringup-stats
-        - cred-session
-        - fd-session
-        - impl-kernel [default]
-        - self_test
-        - socket-net
-        - user-copy-diagnostics
   - self_test
     - impl-kernel
     - impl-kernel/self_test
-      > wateros-syscall-impl-kernel
-        - default [default]
-        - api-v0 [default]
-        - bringup-stats
-        - cred-session
-        - fd-session
-        - impl-kernel [default]
-        - self_test
-        - socket-net
-        - user-copy-diagnostics
   - user-copy-diagnostics
     - impl-kernel?/user-copy-diagnostics
 
 wateros-syscall-api-v0  (components/wateros-syscall/syscall-api/api-v0/Cargo.toml)
+  > config = wateros-base-config [default]
   - default [default]
     - api-v0
   - api-v0 [default]
 
 wateros-syscall-impl-kernel  (components/wateros-syscall/syscall-impl/impl-kernel/Cargo.toml)
+  > api-v0 = wateros-syscall-api-v0 [default]
+  > cred? = wateros-cred
+  > ipc? = wateros-ipc
+  > klog = wateros-klog [default]
+  > mm? = wateros-mm
+  > network? = wateros-network [default]
+  > platform = wateros-platform
+  > task = wateros-task
+  > tty? = wateros-tty [default]
+  > vfs? = wateros-vfs
+  > wateros-base-config = wateros-base-config [default]
+  > wateros-platform-arch-api-v0 = wateros-platform-arch-api-v0 [default]
   - default [default]
     - impl-kernel
     - api-v0
   - api-v0 [default]
     - api-v0/api-v0
-      > wateros-syscall-api-v0
-        - default [default]
-        - api-v0 [default]
     - fd-session
   - bringup-stats
   - cred-session
     - cred/api-v0
-      > wateros-cred
-        - default [default]
-        - api-v0 [default]
-        - impl-root [default]
-        - self_test
     - cred/impl-root
-      > wateros-cred
-        - default [default]
-        - api-v0 [default]
-        - impl-root [default]
-        - self_test
     - dep:cred
   - fd-session
     - cred-session
@@ -2612,94 +1418,17 @@ wateros-syscall-impl-kernel  (components/wateros-syscall/syscall-impl/impl-kerne
     - dep:tty
     - dep:vfs
     - ipc/futex
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
     - ipc/pipe
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
     - ipc/shm
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
     - ipc/signal
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
     - mm/api-v0
-      > wateros-mm
-        - default [default]
-        - api-v0 [default]
-        - cache-layer-diagnostics
-        - impl-loongarch64
-        - impl-sv39 [default]
-        - loongson2k1000la
-        - qemu-riscv64-opensbi
-        - self_test
-        - self_test-loongarch64
-        - self_test-sv39
-        - vfs-root-read
     - vfs/bridge-fs-api
-      > wateros-vfs
-        - default [default]
-        - api-v0 [default]
-        - bridge-fs-api [default]
-        - cache-layer-diagnostics
-        - impl-fd-session [default]
-        - self_test
-        - user-graphics
     - vfs/impl-fd-session
-      > wateros-vfs
-        - default [default]
-        - api-v0 [default]
-        - bridge-fs-api [default]
-        - cache-layer-diagnostics
-        - impl-fd-session [default]
-        - self_test
-        - user-graphics
   - impl-kernel [default]
     - api-v0
     - fd-session
     - klog/default
-      > wateros-klog
-        - default [default]
-        - api-v0 [default]
-        - impl-kernel [default]
-        - self_test
     - platform/api-v0
-      > wateros-platform
-        - default [default]
-        - api-v0 [default]
-        - impl-jh7110-visionfive2
-        - impl-loongson2k1000la
-        - impl-qemu-loongarch64-virt
-        - impl-qemu-riscv64-opensbi [default]
-        - self_test
     - socket-net
   - self_test
   - socket-net
@@ -2710,43 +1439,69 @@ wateros-table-format  (components/wateros-utils/table-format/Cargo.toml)
   - self_test
 
 wateros-task  (components/wateros-task/Cargo.toml)
+  > api-v0 = wateros-task-api-v0 [default]
+  > arch = wateros-platform-arch
+  > base = wateros-base
+  > impl-core = wateros-task-impl-core
+  > mm-api = wateros-mm-api-v0 [default]
+  > scheduler = wateros-task-scheduler
   - self_test
     - impl-core/self_test
-      > wateros-task-impl-core
-        - self_test
 
 wateros-task-api-v0  (components/wateros-task/task-api/api-v0/Cargo.toml)
+  > base = wateros-base [default]
+  > config = wateros-base-config [default]
   (no [features])
 
 wateros-task-impl-core  (components/wateros-task/task-impl/impl-core/Cargo.toml)
+  > api-v0 = wateros-task-api-v0 [default]
+  > arch = wateros-platform-arch
+  > base = wateros-base [default]
+  > base-config = wateros-base-config [default]
+  > debug = wateros-debug
+  > mm-api = wateros-mm-api-v0 [default]
+  > syscall-api = wateros-syscall-api-v0 [default]
   - self_test
 
 wateros-task-scheduler  (components/wateros-task/task-scheduler/Cargo.toml)
+  > api-v0 = wateros-task-scheduler-api-v0 [default]
+  > arch = wateros-platform-arch
+  > impl-multi-class = wateros-task-scheduler-impl-multi-class [default]
+  > task-api = wateros-task-api-v0 [default]
   (no [features])
 
 wateros-task-scheduler-api-v0  (components/wateros-task/task-scheduler/scheduler-api/api-v0/Cargo.toml)
+  > arch = wateros-platform-arch
+  > config = wateros-base-config [default]
+  > task-api = wateros-task-api-v0 [default]
+  > task-impl = wateros-task-impl-core [default]
   (no [features])
 
 wateros-task-scheduler-impl-multi-class  (components/wateros-task/task-scheduler/scheduler-impl/impl-multi-class/Cargo.toml)
+  > api-v0 = wateros-task-scheduler-api-v0 [default]
+  > arch = wateros-platform-arch [api-v0]
+  > base = wateros-base [default]
+  > config = wateros-base-config [default]
+  > debug = wateros-debug
+  > mm-api = wateros-mm-api-v0 [default]
+  > platform = wateros-platform [api-v0]
+  > task-api = wateros-task-api-v0 [default]
   (no [features])
 
 wateros-tty  (components/wateros-tty/Cargo.toml)
+  > api-v0? = wateros-tty-api-v0 [default]
+  > impl-console? = wateros-tty-impl-console [default]
   - default [default]
     - api-v0
     - impl-console
   - api-v0 [default]
     - dep:api-v0
     - api-v0/api-v0
-      > wateros-tty-api-v0
-        - default [default]
-        - api-v0 [default]
   - impl-console [default]
     - api-v0
     - dep:impl-console
   - self_test
     - impl-console/self_test
-      > wateros-tty-impl-console
-        - self_test
 
 wateros-tty-api-v0  (components/wateros-tty/tty-api/api-v0/Cargo.toml)
   - default [default]
@@ -2754,15 +1509,25 @@ wateros-tty-api-v0  (components/wateros-tty/tty-api/api-v0/Cargo.toml)
   - api-v0 [default]
 
 wateros-tty-impl-console  (components/wateros-tty/tty-impl/impl-console/Cargo.toml)
+  > api-v0 = wateros-tty-api-v0 [default]
+  > waitqueue = ipc-waitqueue [impl-task]
   - self_test
 
 wateros-utils  (components/wateros-utils/Cargo.toml)
+  > table_format = wateros-table-format [default]
   - self_test
     - table_format/self_test
-      > wateros-table-format
-        - self_test
 
 wateros-vfs  (components/wateros-vfs/Cargo.toml)
+  > api-v0 = wateros-vfs-api-v0 [default]
+  > arch? = wateros-platform-arch [api-v0]
+  > base? = wateros-base [default]
+  > debug? = wateros-debug
+  > fs? = wateros-fs [default]
+  > impl_fd_session? = wateros-vfs-impl-fd-session
+  > impl_fs_bridge? = wateros-vfs-impl-fs-bridge [default]
+  > task? = wateros-task
+  > tty? = wateros-tty [default]
   - default [default]
     - api-v0
     - bridge-fs-api
@@ -2773,22 +1538,8 @@ wateros-vfs  (components/wateros-vfs/Cargo.toml)
     - dep:fs
     - dep:impl_fs_bridge
     - impl_fs_bridge/bridge-fs-api
-      > wateros-vfs-impl-fs-bridge
-        - default [default]
-        - api-v0 [default]
-        - bridge-fs-api [default]
-        - cache-layer-diagnostics
-        - self_test
-        - user-graphics
   - cache-layer-diagnostics
     - impl_fs_bridge/cache-layer-diagnostics
-      > wateros-vfs-impl-fs-bridge
-        - default [default]
-        - api-v0 [default]
-        - bridge-fs-api [default]
-        - cache-layer-diagnostics
-        - self_test
-        - user-graphics
   - impl-fd-session [default]
     - dep:base
     - dep:impl_fd_session
@@ -2797,56 +1548,52 @@ wateros-vfs  (components/wateros-vfs/Cargo.toml)
     - dep:debug
     - dep:tty
     - impl_fd_session/impl-fd-session
-      > wateros-vfs-impl-fd-session
-        - default [default]
-        - api-v0
-        - impl-fd-session [default]
-        - self_test
-        - user-graphics
   - self_test
     - impl_fs_bridge?/self_test
     - impl_fd_session?/self_test
   - user-graphics
     - impl-fd-session
     - impl_fd_session/user-graphics
-      > wateros-vfs-impl-fd-session
-        - default [default]
-        - api-v0
-        - impl-fd-session [default]
-        - self_test
-        - user-graphics
     - impl_fs_bridge?/user-graphics
 
 wateros-vfs-api-v0  (components/wateros-vfs/vfs-api/api-v0/Cargo.toml)
   (no [features])
 
 wateros-vfs-impl-fd-session  (components/wateros-vfs/vfs-impl/impl-fd-session/Cargo.toml)
+  > api-v0 = wateros-vfs-api-v0 [default]
+  > arch = wateros-platform-arch [api-v0]
+  > base = wateros-base [default]
+  > base-config = wateros-base-config
+  > console = wateros-runtime-console
+  > driver-api = wateros-driver-api-v0 [default]
+  > driver-character-api-v0 = wateros-driver-character-api-v0 [default]
+  > driver-display-api-v0? = wateros-driver-display-api-v0 [default]
+  > driver-input-api-v0? = wateros-driver-input-api-v0 [default]
+  > ipc = wateros-ipc
+  > task = wateros-task
+  > tty = wateros-tty [default]
+  > waitqueue = ipc-waitqueue
   - default [default]
     - impl-fd-session
   - api-v0
   - impl-fd-session [default]
     - api-v0
     - ipc/pipe
-      > wateros-ipc
-        - default [default]
-        - all
-        - api-v0 [default]
-        - futex
-        - pipe
-        - self_test
-        - shm
-        - signal
     - waitqueue/impl-task
-      > ipc-waitqueue
-        - default [default]
-        - api-v0
-        - impl-task [default]
   - self_test
   - user-graphics
     - dep:driver-display-api-v0
     - dep:driver-input-api-v0
 
 wateros-vfs-impl-fs-bridge  (components/wateros-vfs/vfs-impl/impl-fs-bridge/Cargo.toml)
+  > api-v0 = wateros-vfs-api-v0 [default]
+  > base = wateros-base [default]
+  > driver-block-api-v0 = wateros-driver-block-api-v0 [default]
+  > fs? = wateros-fs [default]
+  > impl_fd_session? = wateros-vfs-impl-fd-session [default]
+  > impl_page_cache? = wateros-vfs-impl-page-cache [default]
+  > task = wateros-task
+  > wateros-base-config = wateros-base-config [default]
   - default [default]
     - api-v0
     - bridge-fs-api
@@ -2857,27 +1604,14 @@ wateros-vfs-impl-fs-bridge  (components/wateros-vfs/vfs-impl/impl-fs-bridge/Carg
     - dep:impl_page_cache
   - cache-layer-diagnostics
     - impl_page_cache/diagnostics
-      > wateros-vfs-impl-page-cache
-        - default [default]
-        - diagnostics
-        - self_test
   - self_test
     - bridge-fs-api
     - impl_page_cache/self_test
-      > wateros-vfs-impl-page-cache
-        - default [default]
-        - diagnostics
-        - self_test
   - user-graphics
     - impl_fd_session/user-graphics
-      > wateros-vfs-impl-fd-session
-        - default [default]
-        - api-v0
-        - impl-fd-session [default]
-        - self_test
-        - user-graphics
 
 wateros-vfs-impl-page-cache  (components/wateros-vfs/vfs-impl/impl-page-cache/Cargo.toml)
+  > wateros-base-config = wateros-base-config [default]
   - default [default]
   - diagnostics
   - self_test

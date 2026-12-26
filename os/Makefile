@@ -8,7 +8,7 @@ BUILD_NUM = $(shell git rev-list --count HEAD 2>/dev/null || echo "0")
 
 .PHONY: help show-config version stat clean check build run boot shell debug debug-server
 .PHONY: snapshot watch gdb doctor validate-config all all_start_info kernel configure fmt
-.PHONY: apply_features apply_features_la flush_img export rv_user_mode_bin
+.PHONY: apply_features apply_features_la revert_features flush_img export rv_user_mode_bin
 .PHONY: rv_check rv_elf_info rv_obj_dump rv_pc_watch rv_symbol_at
 .PHONY: kernel-rv kernel-rv-best kernel-rv-pre kernel-rv-final kernel-rv-final-log
 .PHONY: kernel-rv-final-debug kernel-rv-strip-image
@@ -199,6 +199,10 @@ help:
 	@echo "  make snapshot / make watch           附加当前活动会话"
 	@echo "  make doctor                          检查 GDB/QEMU/符号工具"
 	@echo "  make show-config                     显示当前最终生效配置"
+	@echo "  make configure                       刷新 feature 树，保留已有 config.conf"
+	@echo "  make apply_features[_la]             备份并修改显式选中的默认 features"
+	@echo "  make revert_features                 从 .wosbak 恢复清单，覆盖备份后的清单编辑"
+	@echo "  make clean                           清理构建产物，保留配置和清单备份"
 	@echo ""
 	@echo "常用变量：SMP MODE SCRIPT GUEST_SHELL SNAPSHOT WRITE_DISK SDCARD INITRD"
 	@echo "图形变量：EXTRA_FEATURES=gui|user-graphics GRAPHICS=1 GRAPHICS_BACKEND=auto|gtk|sdl|cocoa|none"
@@ -306,12 +310,8 @@ version:
 stat:
 	@python3 ./scripts/maintenance/stat_contribute.py "$(if $(DIR),$(DIR),..)" $(if $(filter 1,$(DETAILS)),--details,)
 
-configure: ./config.conf ./feature-tree.txt
-
-./config.conf ./feature-tree.txt:
-	$(call INFO, "正在生成配置文件...")
-	@bash ./scripts/config/configure.bash 2> /dev/null
-	$(call INFO, "配置文件生成完毕！")
+configure ./config.conf ./feature-tree.txt:
+	@bash ./scripts/config/configure.bash
 
 kernel:
 
@@ -676,16 +676,7 @@ clean:
 	@bash ./scripts/maintenance/cargo_clean_all.sh ./components/
 	@rm -f ./kernel-rv >/dev/null 2>/dev/null
 	@rm -f ./kernel-la >/dev/null 2>/dev/null
-	$(call INFO, "构建产物清理完成！")
-	$(call INFO, "开始清理备份文件...")
-	$(call INFO, "以下文件将被删除！")
-	$(call INFO, "$(shell find . -name "*.wosbak")")
-	@rm -f $(shell find . -name "*.wosbak")
-	$(call INFO, "备份文件清理完成！")
-	# $(call INFO, "开始清理 feature 配置文件...")
-	# @rm -f ./config.conf ./feature-tree.txt
-	# $(call INFO, "feature 配置文件清理完成！")
-	$(call INFO, "清理完成！")
+	$(call INFO, "构建产物清理完成，配置文件与清单备份已保留。")
 
 all_start_info:
 	$(call INFO, "开始构建完整项目...")
@@ -738,7 +729,7 @@ apply_features_la: ./config-loongarch64.conf
 
 revert_features:
 	$(call INFO, "开始回滚 features...")
-	@bash ./scripts/config/apply-config-as-default-features.bash ./ os revert
+	@bash ./scripts/config/apply-config-as-default-features.bash ./ revert
 	$(call INFO, "features 回滚完成！")
 export:
 	$(call INFO, "开始导出 git 追踪文件到 GitLab 仓库...")

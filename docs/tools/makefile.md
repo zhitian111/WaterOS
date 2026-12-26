@@ -121,12 +121,14 @@ Makefile 根据架构与镜像配置选择四个默认镜像变量，也允许�
 
 ## Feature 配置工具
 
-标准构建直接由 Makefile 组合 features。`make configure` 生成的 `config.conf` 和
-`feature-tree.txt` 用于观察与维护组件配置，不会自动改变一次标准构建。
+标准构建由 Makefile 组合一个板级 profile 和一种堆。QEMU 通过 `HEAP_ALLOCATOR_FEATURE`
+选择堆，实体板 profile 自带 TLSF。`EXTRA_FEATURES=self_test` 复用已选的堆。
+[平台与旧配置迁移](../tasks/kernel-design/07-config.md)列出直接使用 Cargo 的参数。
 
-`make apply_features` 和 `make apply_features_la` 会把配置写入多个 Cargo manifest 的
-默认 features，并创建 `.wosbak` 备份；它们不是普通构建步骤。详细说明见
-[`os/scripts/README.md#configfeature-配置`](../../os/scripts/README.md#configfeature-配置)。
+`make configure` 刷新 `feature-tree.txt`，只在缺失时生成 `config.conf`。需要 Python 3.11 及以上。
+`make apply_features` 和 `make apply_features_la` 会修改选中的清单并保留首次备份。
+`make clean` 保留这些备份。`make revert_features` 会用备份覆盖对应清单。
+详细说明见 [配置工具与还原范围](../../os/scripts/README.md#configfeature-配置)。
 
 ## 扩展 Makefile
 

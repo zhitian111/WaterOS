@@ -4,26 +4,28 @@
     edition = "2024"
 
 [dependencies]
+    # 四板共同的内核服务在此选定。板级 feature 只增加设备、ISA 和板级策略，
+    # 可选的内核 GUI 由 gui feature 单独拉入。
     arch_api_v0 = { package = "wateros-platform-arch-api-v0", path = "./components/wateros-platform/platform-arch/arch-api/api-v0/", default-features = true }
     base = { package = "wateros-base", path = "./components/wateros-base/", default-features = true }
     base_config = { package = "wateros-base-config", path = "./components/wateros-base/base-config/", default-features = true }
-    fs = { package = "wateros-fs", path = "./components/wateros-fs/", default-features = true, optional = true }
-    vfs = { package = "wateros-vfs", path = "./components/wateros-vfs/", default-features = true, optional = true }
+    fs = { package = "wateros-fs", path = "./components/wateros-fs/", default-features = true }
+    vfs = { package = "wateros-vfs", path = "./components/wateros-vfs/", default-features = true }
     platform = { package = "wateros-platform", path = "./components/wateros-platform/", default-features = false }
     utils = { package = "wateros-utils", path = "./components/wateros-utils/", default-features = true }
-    driver = { package = "wateros-driver", path = "./components/wateros-driver/", default-features = false, optional = true }
-    network = { package = "wateros-network", path = "./components/wateros-network/", default-features = true, optional = true }
-    ipc = { package = "wateros-ipc", path = "./components/wateros-ipc/", default-features = false, optional = true }
-    runtime = { package = "wateros-runtime", path = "./components/wateros-runtime/", default-features = false }
-    mm = { package = "wateros-mm", path = "./components/wateros-mm/", default-features = false }
-    cred = { package = "wateros-cred", path = "./components/wateros-cred/", default-features = true, optional = true }
-    syscall = { package = "wateros-syscall", path = "./components/wateros-syscall/", default-features = false }
-    klog = { package = "wateros-klog", path = "./components/wateros-klog/", default-features = false, optional = true }
+    driver = { package = "wateros-driver", path = "./components/wateros-driver/", default-features = false, features = [ "impl-block-cache" ] }
+    network = { package = "wateros-network", path = "./components/wateros-network/", default-features = true }
+    ipc = { package = "wateros-ipc", path = "./components/wateros-ipc/", default-features = false, features = [ "all" ] }
+    runtime = { package = "wateros-runtime", path = "./components/wateros-runtime/", default-features = false, features = [ "impl-platform-console" ] }
+    mm = { package = "wateros-mm", path = "./components/wateros-mm/", default-features = false, features = [ "vfs-root-read" ] }
+    cred = { package = "wateros-cred", path = "./components/wateros-cred/", default-features = true }
+    syscall = { package = "wateros-syscall", path = "./components/wateros-syscall/", default-features = false, features = [ "impl-kernel" ] }
+    klog = { package = "wateros-klog", path = "./components/wateros-klog/", default-features = true }
     task = { package = "wateros-task", path = "./components/wateros-task/", default-features = true }
     tty = { package = "wateros-tty", path = "./components/wateros-tty/", default-features = true }
     debug = { package = "wateros-debug", path = "./components/wateros-debug/", default-features = false }
     gui = { package = "wateros-gui", path = "./components/wateros-gui/", default-features = true, optional = true }
-    fdt = { version = "0.1.5", optional = true }
+    fdt = { version = "0.1.5" }
 
 # 使用本地 vendor 的 ext4plus（修复了块分配器在 block group
 # 空闲块够但无连续段时 find_first / find_first_n 返回 None 后
@@ -55,14 +57,9 @@
     operator-run = [  ]
     operator-shell = [  ]
     # syscall 长时间无进展时输出任务/futex 等待链；默认关闭。
-    stall-debug = [
-        "dep:ipc",
-        "ipc/futex",
-        "runtime/tlsf-diagnostics",
-        "syscall/user-copy-diagnostics",
-    ]
+    stall-debug = [ "runtime/tlsf-diagnostics", "syscall/user-copy-diagnostics" ]
     # 整个顶部 dashboard（CPU、内存、文件描述符与 syscall 摘要）；默认关闭。
-    dashboard-debug = [ "dep:vfs", "stall-debug" ]
+    dashboard-debug = [ "stall-debug" ]
     # 完整内核 GUI；默认比赛构建不探测显示或启动刷新任务。
     gui = [ "dep:gui", "driver/display", "driver/input" ]
     # 兼容原启动命令，现转发到完整 wateros-gui 组件。
@@ -78,38 +75,6 @@
     heap-linked-list = [ "runtime/heap-linked-list" ]
     heap-stress = [ "runtime/heap-stress" ]
     heap-tlsf = [ "runtime/heap-tlsf" ]
-    impl-sv39 = [ "mm/impl-sv39" ]
-    qemu-loongarch64-virt = [
-        "dep:cred",
-        "dep:driver",
-        "dep:fdt",
-        "dep:fs",
-        "dep:ipc",
-        "dep:network",
-        "driver/impl-block-cache",
-        "driver/impl-qemu-loongarch64-virt",
-        "ipc/all",
-        "mm/impl-loongarch64",
-        "mm/vfs-root-read",
-        "mm/self_test-loongarch64",
-        "platform/impl-qemu-loongarch64-virt",
-        # "runtime/impl-trace",
-        # main 分支固定为 error 等级
-        # "runtime/impl-debug",
-        # "runtime/impl-warn",
-        "runtime/impl-error",
-        # "dashboard-debug",
-        "dep:klog",
-        "klog/default",
-        "runtime/impl-platform-console",
-        "runtime/impl-loongarch64",
-        "syscall/impl-kernel",
-        "vfs-bridge",
-    ]
-    vfs-bridge = [ "dep:vfs" ]
-    # LTP 并行跑测：busybox bringup 仅跑单个 ltp_testcode.sh
-    bringup-ltp-glibc-only = [  ]
-    bringup-ltp-musl-only = [  ]
     # 低扰动 bring-up 计数器；默认关闭，性能测量时显式启用。
     bringup-stats = [ "syscall/bringup-stats" ]
     # another-ext4 pathname/negative-dentry 累计画像；普通 Final 不启用。
@@ -121,96 +86,47 @@
         "vfs/cache-layer-diagnostics",
     ]
     # 热路径 syscall/trap 参数跟踪（默认关闭；见 trap_handler hot_syscall_trace!）
+    syscall-trace = [  ]
+
+    # QEMU 构建由 default 或 Makefile 的 HEAP_ALLOCATOR_FEATURE 选择堆。
     qemu-riscv64-opensbi = [
-        "dep:cred",
-        "dep:driver",
-        "dep:fdt",
-        "dep:fs",
-        "dep:ipc",
-        "dep:network",
-        "driver/impl-block-cache",
-        "driver/impl-qemu-riscv64-virt",
-        "ipc/all",
-        "vfs-bridge",
-        # 根 crate 的 `impl-sv39`：其它 crate（如 `task`）里 `#[cfg(feature = "impl-sv39")]` 依赖此 flag。
-        "impl-sv39",
-        "mm/vfs-root-read",
-        "mm/self_test-sv39",
         "platform/impl-qemu-riscv64-opensbi",
-        # "runtime/impl-trace",
-        # "runtime/impl-info",
-        # "runtime/impl-debug",
-        # "runtime/impl-warn",
-        # main 分支固定为 error 等级
+        "driver/impl-qemu-riscv64-virt",
+        "mm/impl-sv39",
+        "runtime/impl-riscv64",
         "runtime/impl-error",
-        "dep:klog",
-        "klog/default",
-        "runtime/impl-platform-console",
-        "runtime/impl-riscv64",
-        "syscall/impl-kernel",
-        #"dashboard-debug",
     ]
-    # VisionFive 2 / JH7110（RISC-V64 板级 profile；任务 05 平台、任务 06 驱动）。
+    qemu-loongarch64-virt = [
+        "platform/impl-qemu-loongarch64-virt",
+        "driver/impl-qemu-loongarch64-virt",
+        "mm/impl-loongarch64",
+        "runtime/impl-loongarch64",
+        "runtime/impl-error",
+    ]
+    # 实体板入口只传板名，继续由 profile 选择 TLSF。
     jh7110-visionfive2 = [
-        "dep:cred",
-        "dep:driver",
-        "dep:fdt",
-        "dep:fs",
-        "dep:ipc",
-        "dep:network",
-        "heap-tlsf",
-        "driver/impl-block-cache",
-        "driver/impl-jh7110-visionfive2",
-        "ipc/all",
-        "impl-sv39",
-        "mm/vfs-root-read",
-        "mm/self_test-sv39",
         "platform/impl-jh7110-visionfive2",
-        "runtime/impl-info",
-        "dep:klog",
-        "klog/default",
-        "runtime/impl-platform-console",
+        "driver/impl-jh7110-visionfive2",
+        "mm/impl-sv39",
         "runtime/impl-riscv64",
-        "syscall/impl-kernel",
-        "vfs-bridge",
-    ]
-    # Loongson 2K1000LA（LoongArch64 板级 profile）。
-    loongson2k1000la = [
-        "dep:cred",
-        "dep:driver",
-        "dep:fdt",
-        "dep:fs",
-        "dep:ipc",
-        "dep:network",
+        "runtime/impl-info",
         "heap-tlsf",
-        "driver/impl-block-cache",
+    ]
+    loongson2k1000la = [
+        "platform/impl-loongson2k1000la",
         "driver/impl-loongson2k1000la",
-        "ipc/all",
         "mm/impl-loongarch64",
         "mm/loongson2k1000la",
-        "mm/vfs-root-read",
-        "mm/self_test-loongarch64",
-        "platform/impl-loongson2k1000la",
-        "runtime/impl-info",
-        "dep:klog",
-        "klog/default",
-        "runtime/impl-platform-console",
         "runtime/impl-loongarch64",
-        "syscall/impl-kernel",
-        "vfs-bridge",
+        "runtime/impl-info",
+        "heap-tlsf",
     ]
-    syscall-trace = [  ]
     # 统一内核态组件自检；不启动用户态测试。
     self_test = [
-        "dep:fs",
         "fs/self_test",
-        "dep:vfs",
         "vfs/self_test",
-        "dep:driver",
         "driver/self_test",
-        "dep:ipc",
         "ipc/self_test",
-        "dep:cred",
         "cred/self_test",
         "network/self_test",
         "mm/self_test",
