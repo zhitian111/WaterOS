@@ -30,7 +30,7 @@ static UTS_IDENTITY: Mutex<UtsIdentity> = Mutex::new(UtsIdentity {
 
 /// Linux `struct utsname`（与 libc 对齐）。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserUtsName {
     sysname: [u8; UTS_LEN],
     nodename: [u8; UTS_LEN],
@@ -42,7 +42,7 @@ struct UserUtsName {
 
 /// Linux LP64 `struct sysinfo` 布局。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserSysInfo {
     /// 系统启动以来的秒数。
     uptime: isize,
@@ -56,9 +56,11 @@ struct UserSysInfo {
     freeswap: usize,
     procs: u16,
     pad: u16,
+    _pad_high: u32,
     totalhigh: usize,
     freehigh: usize,
     mem_unit: u32,
+    _pad_tail: u32,
 }
 
 const _: () = assert!(core::mem::size_of::<UserSysInfo>() == 112);
@@ -179,6 +181,8 @@ pub(crate) fn sys_sysinfo(args: SyscallArgs) -> UserRet {
         freeswap: 0,
         procs: process_count,
         pad: 0,
+        _pad_high: 0,
+        _pad_tail: 0,
         totalhigh: 0,
         freehigh: 0,
         mem_unit: 1,

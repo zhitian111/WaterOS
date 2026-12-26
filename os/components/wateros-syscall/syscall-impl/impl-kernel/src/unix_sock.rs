@@ -849,13 +849,17 @@ impl VfsIoHandle for UnixSocketHandle {
     }
 
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
+        Ok(self.poll_snapshot(events)?.revents)
+    }
+
+    fn poll_snapshot(&mut self, events : i16) -> VfsResult<vfs::api::VfsPollSnapshot> {
         let mut inner = self.sock
                             .inner
                             .lock();
         if let Some(endpoint) = inner.endpoint
                                      .as_mut()
         {
-            return endpoint.poll_revents(events);
+            return endpoint.poll_snapshot(events);
         }
         const POLLIN : i16 = 0x001;
         const POLLOUT : i16 = 0x004;
@@ -890,16 +894,11 @@ impl VfsIoHandle for UnixSocketHandle {
             if has_data || has_pending_accept {
                 revents |= POLLIN;
             }
-            // 后续 POLLOUT 判断不需要再次访问 inner。
-            if events & POLLOUT != 0 {
-                revents |= POLLOUT;
-            }
-            return Ok(revents);
         }
         if events & POLLOUT != 0 {
             revents |= POLLOUT;
         }
-        Ok(revents)
+        Ok(vfs::api::VfsPollSnapshot { revents, ..Default::default() })
     }
 
     fn poll_wait_for_ticks(&mut self,

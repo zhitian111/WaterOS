@@ -74,8 +74,10 @@ pub(crate) fn robust_exit_cleanup(task_id : TaskId) {
         return;
     }
 
-    let head = match copy_from_user_struct_in_aspace::<RobustListHead>(user_aspace, head_ptr) {
-        Ok(h) => h,
+    // 三个 LP64 字分别对应 list、带符号的 futex_offset 和 list_op_pending。
+    const _: () = assert!(core::mem::size_of::<RobustListHead>() == 3 * core::mem::size_of::<usize>());
+    let head = match copy_from_user_struct_in_aspace::<[usize; 3]>(user_aspace, head_ptr) {
+        Ok([list, offset, list_op_pending]) => RobustListHead { list, futex_offset : offset as isize, list_op_pending },
         Err(_) => return,
     };
 

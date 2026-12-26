@@ -20,6 +20,13 @@ waitqueue 机制来自 `wateros-ipc`；signalfd/eventfd、SysV message/semaphore
 | `sysv_sem.rs` | `SEMAPHORES`、set values/wait counts/SEM_UNDO | 整组 semop 先模拟后原子提交 |
 | `kill_target.rs` | pid/tid/process-group 目标解析 | 权限由 credential + signal 规则决定 |
 
+## 等待入口
+
+eventfd、signalfd 与 futex 通过 `ipc::waitqueue::WaitQueue::wait_interruptible_while` 登记。
+等待条件由对象提供，进入调度临界区后再检查一次，再按信号投递规则决定是否睡眠。
+SysV 消息、信号量暂无可订阅队列，采用同策略的单 tick 有界重试。
+eventfd 在计数从零变为正数和从上限降低时分别推进读、写通知序号。
+
 ## futex wait/wake 链
 
 ```mermaid

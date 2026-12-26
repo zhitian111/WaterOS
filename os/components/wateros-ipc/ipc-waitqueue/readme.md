@@ -1,6 +1,6 @@
 # ipc-waitqueue
 
-[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../readme.md)
+[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../README.md)
 
 `ipc-waitqueue` 是 IPC 对 WaterOS task scheduler 等待队列的唯一适配层。它不保存第二套
 waiter 列表，也不实现自己的 timeout、CPU 选择或 IPI。
@@ -33,10 +33,11 @@ waiter 列表，也不实现自己的 timeout、CPU 选择或 IPI。
 IPC 对象锁内检查自身状态
   -> 判断当前应等待
   -> 释放对象锁
-  -> WaitQueue::wait_current_while(condition)
+  -> WaitQueue::wait_interruptible_while(timeout, condition)
   -> scheduler 锁内调用 condition 再次检查
   -> 条件已改变：直接返回，不阻塞
-  -> 条件仍成立：登记 waiter，设置 Blocking，并调度其它任务
+  -> 条件仍成立且存在可打断信号，返回 Interrupted
+  -> 其余情况登记 waiter，设置 Blocking，并调度其它任务
   -> wake / timeout / signal 后恢复并返回 TaskWaitResult
 ```
 
@@ -83,10 +84,21 @@ WaitQueue 句柄表示一个调度器等待对象，不表示拥有其中 Task�
 - futex 等还需要 wake sequence 处理用户条件复查后的额外竞态；该协议属于 futex 层，不应
   塞入通用 WaitQueue。
 
+## 可中断等待
+
+`wait_interruptible_while` 的 timeout 使用相对 tick，`None` 表示无限等待，
+`Some(0)` 直接返回 `TimedOut`。调用者先在锁外尝试真实 I/O 或检查用户字。
+对象条件为假时直接返回 `Woken`，由调用者重试。对没有对象队列的 socket 等，
+`sleep_interruptible_for_ticks` 使用同一检查和调度器的 Manual 等待目标，单次睡眠有界。
+
+`wateros-ipc/signal` 转发至 `ipc-waitqueue/signal`。检查条件时持有 scheduler 锁，
+先短暂进入对象锁，再释放该锁并查询信号表。发送侧先发布 pending、退出信号锁，再进入
+scheduler 唤醒，避免反向持锁。只启用 waitqueue 时不查询 pending，仍可接收调度器的中断结果。
+
 ## WaitQueue生命周期实现功能
 
 - `try_release_empty` 只证明 scheduler 当前没有 waiter，不能证明上层没有并发句柄。
-- 静态、长期存在的 pipe 等待队列通常随 Pipe 一起销毁。
+- 端点、读预留和正在执行的操作都保活 pipe，最后一个引用释放时归还两条等待队列。
 - futex 这类按 key 动态创建的队列必须额外维护 active-users，覆盖查表到锁外操作完成的窗口。
 - 只有“无 waiter + 无并发使用者”同时成立时，动态 WaitQueueId 才能安全释放和复用。
 

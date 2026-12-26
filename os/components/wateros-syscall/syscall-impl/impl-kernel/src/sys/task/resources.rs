@@ -11,15 +11,13 @@ pub(super) struct PendingChild {
     id : TaskId,
     thread : bool,
     published : bool,
-    pidfd : Option<usize>,
 }
 
 impl PendingChild {
     pub(super) fn new(id : TaskId, thread : bool) -> Self {
         Self { id,
                thread,
-               published : false,
-               pidfd : None }
+               published : false }
     }
 
     /// 在子任务仍不可运行时一次性应用继承策略。任何失败由 Drop 回滚。
@@ -65,16 +63,6 @@ impl PendingChild {
         Ok(())
     }
 
-    /// 只在子表复制后为父进程安装 pidfd，失败时通过本事务撤销。
-    pub(super) fn install_pidfd(&mut self,
-                                pid : task::ProcessId,
-                                ptr : usize)
-                                -> Result<(), ErrNo> {
-        let fd = super::pidfd::allocate_pidfd(pid, false)?;
-        self.pidfd = Some(fd);
-        crate::user_copy::copy_to_user_struct(ptr, &(fd as i32))
-    }
-
     pub(super) fn publish(mut self) {
         self.published = true;
         if self.thread {
@@ -90,9 +78,6 @@ impl Drop for PendingChild {
     fn drop(&mut self) {
         if self.published {
             return;
-        }
-        if let Some(fd) = self.pidfd.take() {
-            let _ = vfs::fd::close_fd(fd);
         }
         release_bindings(self.id);
         cred::drop_task_cred(self.id);

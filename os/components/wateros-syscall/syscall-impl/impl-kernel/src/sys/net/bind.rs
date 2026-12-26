@@ -1,5 +1,6 @@
 //! `bind(2)`：将 socket 绑定到本地地址。
 
+use super::address::SockAddrIn;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -10,19 +11,6 @@ use crate::user_copy::copy_from_user_struct;
 
 const AF_UNSPEC : u16 = 0;
 const AF_INET : u16 = 2;
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct SockAddrIn {
-    /// 地址族。
-    sin_family : u16,
-    /// 网络字节序端口。
-    sin_port : u16, // network byte order
-    /// IPv4 地址。
-    sin_addr : [u8; 4],
-    /// ABI 填充。
-    sin_zero : [u8; 8],
-}
 
 pub(crate) fn sys_bind(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
@@ -40,7 +28,7 @@ pub(crate) fn sys_bind(args : SyscallArgs) -> UserRet {
         };
     }
 
-    if addrlen < 16 {
+    if addrlen < core::mem::size_of::<SockAddrIn>() {
         return UserRet::from_error(ErrNo::EINVAL);
     }
 

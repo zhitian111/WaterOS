@@ -94,6 +94,9 @@ ipc-waitqueue  (components/wateros-ipc/ipc-waitqueue/Cargo.toml)
   - impl-task [default]
     - api-v0
     - dep:impl-task
+  - signal
+    - impl-task
+    - impl-task/signal
 
 isomorphic_drivers  (vendor/isomorphic_drivers/Cargo.toml)
   (no [features])
@@ -863,6 +866,7 @@ wateros-ipc  (components/wateros-ipc/Cargo.toml)
   - signal
     - dep:signal
     - signal/api-v0
+    - waitqueue/signal
 
 wateros-ipc-api-v0  (components/wateros-ipc/ipc-api/api-v0/Cargo.toml)
   (no [features])
@@ -928,6 +932,7 @@ wateros-ipc-waitqueue-api-v0  (components/wateros-ipc/ipc-waitqueue/waitqueue-ap
 
 wateros-ipc-waitqueue-impl-task  (components/wateros-ipc/ipc-waitqueue/waitqueue-impl/impl-task/Cargo.toml)
   > api-v0 = wateros-ipc-waitqueue-api-v0 [default]
+  > signal? = ipc-signal [default]
   > wateros-task = wateros-task
   - default [default]
     - impl-task
@@ -935,6 +940,8 @@ wateros-ipc-waitqueue-impl-task  (components/wateros-ipc/ipc-waitqueue/waitqueue
     - api-v0/api-v0
   - impl-task [default]
     - api-v0
+  - signal
+    - dep:signal
 
 wateros-klog  (components/wateros-klog/Cargo.toml)
   > api-v0 = wateros-klog-api-v0 [default]

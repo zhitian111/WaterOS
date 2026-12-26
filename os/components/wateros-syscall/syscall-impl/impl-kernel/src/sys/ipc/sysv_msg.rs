@@ -7,6 +7,7 @@
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
+use super::abi::Ipc64Perm;
 use api_v0::{ErrNo, SyscallArgs, UserRet};
 use spin::Mutex;
 
@@ -34,7 +35,7 @@ const MSGMNB : usize = 16 * 1024;
 
 /// Linux `struct msginfo`（msgctl IPC_INFO 输出）。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct Msginfo {
     msgpool : i32,
     msgmap : i32,
@@ -44,28 +45,14 @@ struct Msginfo {
     msgssz : i32,
     msgtql : i32,
     msgseg : u16,
+    _pad_tail : u16,
 }
 
 const _ : () = assert!(core::mem::size_of::<Msginfo>() == 32);
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Ipc64Perm {
-    key : i32,
-    uid : u32,
-    gid : u32,
-    cuid : u32,
-    cgid : u32,
-    mode : u32,
-    pad1 : u32,
-    seq : u16,
-    pad2 : u16,
-    unused1 : u64,
-    unused2 : u64,
-}
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct Msqid64Ds {
     perm : Ipc64Perm,
     stime : i64,
@@ -80,7 +67,6 @@ struct Msqid64Ds {
     unused5 : u64,
 }
 
-const _ : () = assert!(core::mem::size_of::<Ipc64Perm>() == 48);
 const _ : () = assert!(core::mem::size_of::<Msqid64Ds>() == 120);
 
 struct Message {
@@ -176,7 +162,7 @@ fn permissions(object : &MessageQueue) -> super::permission::IpcPermission {
 }
 
 fn pause_for_ipc() -> Result<(), ErrNo> {
-    match task::sleep_for_ticks(1) {
+    match ipc::waitqueue::sleep_interruptible_for_ticks(task_id()?, 1) {
         task::TaskWaitResult::Interrupted => Err(ErrNo::EINTR),
         _ => Ok(()),
     }
@@ -557,7 +543,7 @@ pub(crate) fn sys_msgctl(args : SyscallArgs) -> UserRet {
                                  msgmni : 32000,
                                  msgssz : 8,
                                  msgtql : if command == MSG_INFO { message_bytes } else { 16384 },
-                                 msgseg : u16::MAX };
+                                 msgseg : u16::MAX, _pad_tail : 0 };
             drop(registry);
             crate::user_copy::copy_to_user_struct(pointer, &info)
                 .map(|_| max_id.max(0) as usize)

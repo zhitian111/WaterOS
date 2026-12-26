@@ -41,6 +41,17 @@ prepare_read(max_len)
 
 新增流式句柄时必须实现相同的“消费提交”语义，否则 pipe/tty/socket 在 EFAULT 后会丢数据。
 
+## 就绪快照与等待
+
+`VfsIoHandle::poll_snapshot` 返回 `VfsPollSnapshot`。默认实现调用 `poll_revents`，
+两个通知序号保持零，现有句柄无需实现额外方法。需要识别两次扫描间的读写变化时，
+后端在同一方向的锁内读取就绪位和对应序号。若重写 `poll_revents` 使它转调
+`poll_snapshot`，必须同时提供独立的快照实现，避免循环调用。
+
+对同一监听项、同一事件掩码，`has_new_events` 检查新增就绪位或仍就绪方向的序号变化。
+序号允许回绕，只判断是否改变。查询无副作用，阻塞通过独立句柄的
+`poll_wait_for_ticks` 进行。无法等待该方向的句柄应返回 `Unsupported`。
+
 ## 路径与设备映射
 
 所有公共绝对路径先 `normalize_absolute_path`；解析相对 symlink 时以链接所在目录为基准，展开上限 40，最终组件是否跟随由 `FinalSymlink` 决定。进程 root 限制由实现层保证，`..` 不能逃出虚拟 root。

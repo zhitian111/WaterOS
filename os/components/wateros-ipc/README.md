@@ -1,6 +1,6 @@
 # wateros-ipc
 
-[项目首页](../../../README.md) · [内核工程](../../README.md) · [小写历史说明](readme.md)
+[项目首页](../../../README.md) · [内核工程](../../README.md) · [等待和事件交付](../../../docs/tasks/kernel-design/07-ipc.md)
 
 `wateros-ipc` 是 IPC 对象状态与任务等待之间的聚合边界。顶层
 [`src/lib.rs`](src/lib.rs) 只按 feature 重导出版本化 API、`waitqueue` 和各对象子系统；它不
@@ -34,7 +34,7 @@ IPC 对象的可变状态由各实现 crate 持有：pipe 是字节流和端点�
 | --- | --- | --- |
 | 聚合与选择 | `src/lib.rs`、`Cargo.toml` | 默认导出 `api` 与 task waitqueue；`all` 才组合 futex、pipe、shm、signal。 |
 | 等待适配 | `ipc-waitqueue/*` | `WaitQueue` 对 task wait queue 的零额外状态包装。 |
-| 管道 | `ipc-pipe/pipe-api/api-v0`、`pipe-impl/impl-ringbuf` | 固定容量环形流、读 lease、匿名/命名端点。 |
+| 管道 | `ipc-pipe/pipe-api/api-v0`、`pipe-impl/impl-ringbuf` | 有界环形流、读 lease、匿名/命名端点及读写通知序号。 |
 | Futex | `ipc-futex/futex-api/api-v0`、`futex-impl/impl-task` | private/shared key、等待者反查、requeue、robust 登记。 |
 | SysV SHM | `ipc-shm/shm-api/api-v0`、`shm-impl/impl-frame` | 段号/key、frame 分配、两阶段 attach 与延迟删除。 |
 | Signal | `ipc-signal/signal-api/api-v0`、`signal-impl/impl-core` | disposition、pending/mask、备用栈、interval/POSIX/CPU timer。 |
@@ -47,7 +47,7 @@ IPC 对象的可变状态由各实现 crate 持有：pipe 是字节流和端点�
 
 | 状态 | 所有者与存储 | 并发/生命周期不变量 |
 | --- | --- | --- |
-| `PipeState` | `Pipe::state: spin::Mutex`，含固定 `Vec<u8>`、`head`、`len`、segment 队列、读 reservation、两端 refcount；见 `ipc-pipe/.../kernel_pipe.rs` | `0 <= len <= capacity`；仅 state 锁访问。最后一端 close 将 open 位清除；每次状态改变后释放锁再唤醒。 |
+| `PipeState` | `Pipe::state: spin::Mutex`，含有界 `VecDeque<u8>`、segment 队列、读 reservation、两端 refcount 与通知序号；见 `ipc-pipe/.../kernel_pipe.rs` | `0 <= len <= capacity`；仅 state 锁访问。最后一端 close 将 open 位清除；每次状态改变后释放锁再唤醒。 |
 | `PipeEndpoint` | fd/VFS 持有的 `Arc<Pipe>`，每个 wrapper 有 `Cell<bool>`，OFD 状态为 `Arc<AtomicBool>`；见 `endpoint.rs` | `close` 与 `Drop` 通过 `closed` 至多递减一次端点引用；clone 取得底层读/写引用。 |
 | `FutexRegistry` | `global.rs` 的模块级锁保护；`registry.rs` 的 `queues`、`waiting_tasks`、`robust` | 一个 task 至多登记一个 futex wait；queue 的 `active_users` 覆盖锁外 waitqueue 操作，空队列只能在其为零且底层队列为空时回收。 |
 | `FutexQueue` | registry 条目中的 `WaitQueue`、`wake_sequence` 与使用计数 | 等待者在用户条件二次检查后，以 sequence 检查封住最终 lost wake 窗口；wake 在 registry 锁外推进 sequence 并唤醒。 |
@@ -74,7 +74,7 @@ sequenceDiagram
     S->>F: key, 用户条件, tick deadline
     F->>R: acquire queue, register TaskId, snapshot sequence
     R-->>F: queue handle (release registry lock)
-    F->>W: wait_current_while_for_ticks(condition + sequence)
+    F->>W: wait_interruptible_while(timeout, not_woken)
     W->>T: scheduler 临界区登记 Blocking 或返回
     Note over R,T: wake/timeout/signal 不在 registry 锁内完成
     T-->>W: Woken / TimedOut / Interrupted
@@ -123,8 +123,9 @@ fork/clone 的信号状态通过 `on_fork` 或 `on_clone_thread` 建立，SHM at
   terminate 由 syscall/task 在锁外执行。
 - pipe 的读 lease 在 `finish` 前不消费字节；stream copy fault 的未提交前缀保留，packet 模式依
   `PipeSegment` 决定提交时消费整包。eventfd 采用相同 reservation/finish/cancel 结构。
-- waitqueue 的 `wait_current_while`/带 tick deadline 变体将条件复查和 task 阻塞置于 task
-  scheduler 临界区；IPC 对象只提供短小、不可阻塞的条件闭包。超时结果和目标 CPU 由 task 层决定。
+- [可中断等待](ipc-waitqueue/readme.md)把条件复查、信号检查和阻塞登记放在同一调度临界区。
+  启用 `signal` 时，等待者与发送者复用同一个唤醒规则。先到的唤醒或已就绪的对象优先。
+  对象提供不可阻塞的短条件闭包，超时判定与 CPU 选择由 task 层决定。
 - signal 的 `SIGKILL`/`SIGSTOP` 不可屏蔽且不可安装 action；signal frame、用户 PC/SP 和
   `rt_sigreturn` 恢复不属于 signal registry，见 syscall `sys/ipc/signal.rs` 与架构 trap 路径。
 - SHM 的 `begin_attach`、`finish_attach`、`cancel_attach_reservation` 是跨 registry/MM 的两阶段

@@ -34,7 +34,7 @@ VFS、IPC、cred、TTY、network、platform 和 klog。两种已支持架构共�
 | 门面和 trap 入口 | `src/lib.rs`、`impl-kernel/src/lib.rs` | 导出 ABI，调用 `dispatch_syscall_from_trap`，转发信号、退出和诊断钩子。 |
 | ABI 数据契约 | `syscall-api/api-v0/src/{args,errno,number,return_value}.rs` | 定义 generic64 号、六个参数槽、正 errno 与单次返回编码。 |
 | 号表和重启判断 | `impl-kernel/src/syscall_nr_dispatch.rs` | 两张定长函数指针表、未实现槽位的 `ENOSYS`、可重启号白名单。 |
-| 用户边界与临时缓冲 | `impl-kernel/src/{user_copy,fallible_buf}.rs` | 经 MM 访问用户页，记录部分写入；以可失败分配建立有上限的内核缓冲。 |
+| 用户边界与临时缓冲 | `impl-kernel/src/{user_copy,fallible_buf}.rs`、`src/user_copy/` | 经 MM 访问用户页，记录部分写入；以可失败分配建立有上限的内核缓冲。 |
 | 子系统适配 | `impl-kernel/src/sys/{fs,mem,task,ipc,net,poll,time,cred,misc}/` | 校验 ABI、调用语义所有者、转换错误；不是这些子系统的实现所在地。 |
 | syscall 层附属对象 | `impl-kernel/src/{epoll_fd,poll_engine,unix_sock,socket_fd,socket_block}.rs` | 保存 epoll 附属状态、poll 编排和 AF_UNIX/socket 的 syscall 适配状态。 |
 
@@ -44,7 +44,7 @@ VFS、IPC、cred、TTY、network、platform 和 klog。两种已支持架构共�
 | --- | --- | --- |
 | `SyscallArgs` / `SyscallPacket` | `api-v0/src/args.rs` 的值类型；槽位数来自 `config::syscall::MAX_SYSCALL_ARGS`，当前为 6 | `from_regs` 与 `as_regs` 保持槽位顺序；调用号是否已实现不由 `SyscallNumber` 保证。 |
 | `ErrNo`、`KernelResult<T>`、`UserRet` | `api-v0/src/{errno,return_value}.rs` 的边界类型 | errno 在内核中始终为正；仅以 `UserRet` 在最后一步编码为非负成功值或 `-errno`，避免重复取负。 |
-| 号表 | `syscall_nr_dispatch.rs` 的编译期 `ARG_SYSCALL_TABLE` 与 `SPECIAL_SYSCALL_TABLE` | 表长是 `EPOLL_PWAIT2 + 1`；普通 handler 返回 `UserRet`，签名特殊者经第二表适配；越界和空槽恒为 `ENOSYS`。 |
+| 号表 | `syscall_nr_dispatch.rs` 的编译期 `ARG_SYSCALL_TABLE` | 表长为 `EPOLL_PWAIT2 + 1`。每个槽只允许一个 `fn(SyscallArgs) -> UserRet`，重复注册会导致编译失败。越界和空槽返回 `ENOSYS`。 |
 | 用户写入进度 | `user_copy.rs` 的 `UserWriteProgress` 临时值 | 同时携带已复制字节和可选错误，供读取类 syscall 先提交已成功部分，避免把跨页 fault 伪装成全量成功。 |
 | epoll 实例 | `epoll_fd.rs` 的 `EpollHandle` 持有共享实例 | 兴趣项以 fd 和原打开对象为键，以弱引用观察目标。成功交付事件后才更新边沿和一次性状态。 |
 | AF_UNIX 地址 | `unix_sock.rs` 的 `BOUND` 和 `UnixSocketHandle` | VFS 负责描述符生命周期。最后一个端点引用释放时撤销绑定。 |
@@ -68,7 +68,7 @@ sequenceDiagram
         D->>H: SyscallArgs
         H->>S: 校验后调用语义所有者
         S-->>H: 结果或子系统错误
-        H-->>D: UserRet / isize
+        H-->>D: UserRet
     else 越界或空槽
         D-->>F: -ENOSYS
     end
@@ -78,7 +78,7 @@ sequenceDiagram
 
 `dispatch_syscall_from_trap` 先记一次 syscall，再调用
 `dispatch_syscall_by_nr`；成功的 read/write、向量 I/O 和文件内搬运才在不持有 VFS/设备锁的
-前提下调用 VFS 的 task I/O 记账。分发器先检查边界，再查普通表和特殊表。信号使 syscall
+前提下调用 VFS 的 task I/O 记账。分发器按调用号查询统一表，特殊签名只在注册处适配。信号使 syscall
 以 `EINTR` 返回后，trap 层可用 `is_restartable_syscall` 的显式白名单决定是否重启；信号帧
 投递和恢复由同一门面对外暴露的 `deliver_pending_signal`、`restore_signal_frame` 协调。
 
@@ -162,7 +162,9 @@ sequenceDiagram
 
 `user_copy.rs` 以当前 task 的地址空间创建 `ActiveUserMemoryOps`；空读写成功返回零，非空空指针
 返回 `EFAULT`。MM 的 `InvalidAddress` 也转为 `EFAULT`，其他 MM 错误由 `mm_err_to_errno` 转换。
-NUL 路径按 64-byte 块复制；若块跨无效页则回退到逐字节读取，使 NUL 前缀仍遵守 fault 边界，
+`user_copy/value.rs` 用 `zerocopy` 的布局约束处理结构和数组，只接受完整拷贝。
+`user_copy/abi.rs` 共享 timespec、timeval、iovec 和 siginfo_t。
+`user_copy/path.rs` 每次最多读取 64 字节且不跨页，NUL 位于本页末尾时不会访问下一页。
 超过上限为 `ENAMETOOLONG`，非 UTF-8 为 `EINVAL`。`copy_to_user_progress` 保留已写字节；例如
 `sys_read` 在取得 VFS read lease 后复制，再以 `VfsCopyProgress` 调用 `finish`，有部分成功时
 返回字节数，完全失败才返回 `EFAULT` 或底层错误。

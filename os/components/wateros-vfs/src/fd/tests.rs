@@ -145,13 +145,42 @@ fn table_binding() {
     assert_eq!(reg.debug_counts(), (0, 0, 0));
 }
 
+fn single_reservation() {
+    let mut reg = PerTaskFdRegistry::new();
+    let (parent, shared, copied) = (40, 41, 42);
+    let terminal = SharedIoHandle::new(Box::new(ConsoleOutHandle), false);
+    let reservation = reg.reserve_fds::<1>(parent)
+                         .expect("reserve pidfd");
+    let [fd] = reservation.fds();
+    reg.share_fd_table_from_parent(shared, parent);
+    assert!(matches!(reg.take_fd_for_close(shared, fd),
+                     Err(VfsError::BadFd)));
+    assert!(matches!(reg.dup3_fd_for_task(shared, 0, fd, false),
+                     Err(VfsError::Busy)));
+    assert_eq!(reg.install_fd(shared, &terminal, 0, false),
+               Ok(fd + 1));
+    reg.copy_fd_table_from_parent(copied, parent);
+    assert_eq!(reg.install_fd(copied, &terminal, 0, false),
+               Ok(fd));
+    reg.finish_reservation(reservation, None)
+       .expect("abort pidfd");
+    let retry = reg.reserve_fds::<1>(shared)
+                   .expect("reuse pidfd slot");
+    assert_eq!(retry.fds(), [fd]);
+    reg.finish_reservation(retry, Some(([&terminal], true)))
+       .expect("publish pidfd");
+    assert_eq!(reg.get_fd_flags(parent, fd), Ok(1));
+    assert_eq!(reg.get_fd_flags(copied, fd), Ok(0));
+    assert_eq!(reg.get_fd_flags(shared, fd + 1), Ok(0));
+}
+
 fn pair_reservation() {
     let mut reg = PerTaskFdRegistry::new();
     let (a, b, c) = (30, 31, 32);
     let terminal = SharedIoHandle::new(Box::new(ConsoleOutHandle), false);
-    let pending = reg.reserve_pair(a)
+    let pending = reg.reserve_fds::<2>(a)
                      .expect("reserve");
-    let (first, second) = pending.fds();
+    let [first, second] = pending.fds();
     reg.share_fd_table_from_parent(b, a);
     assert_eq!(reg.get_fd_flags(b, first),
                Err(VfsError::BadFd));
@@ -162,12 +191,13 @@ fn pair_reservation() {
     reg.copy_fd_table_from_parent(c, a);
     assert_eq!(reg.install_fd(c, &terminal, 0, false),
                Ok(first));
-    reg.finish_pair(pending, None)
+    reg.finish_reservation(pending, None)
        .expect("abort writeback");
-    let pair = reg.reserve_pair(b)
+    let pair = reg.reserve_fds::<2>(b)
                   .expect("reserve after abort");
-    assert_eq!(pair.fds(), (first, second));
-    reg.finish_pair(pair, Some((&terminal, &terminal, true)))
+    assert_eq!(pair.fds(), [first, second]);
+    reg.finish_reservation(pair,
+                           Some(([&terminal, &terminal], true)))
        .expect("publish");
     assert_eq!(reg.get_fd_flags(a, first), Ok(1));
     assert_eq!(reg.get_fd_flags(a, second), Ok(1));
@@ -183,10 +213,11 @@ fn pair_reservation() {
 pub(super) fn run() {
     alias_lifetime();
     table_binding();
+    single_reservation();
     pair_reservation();
     assert!(impl_fd_session::poll_pipe_smoke(),
             "ppoll pipe");
     assert!(impl_fd_session::stream_pair_smoke(),
             "socketpair stream");
-    log::info!("[vfs-fd] OFD, descriptor tables and pair reservations passed");
+    log::info!("[vfs-fd] OFD, descriptor tables and descriptor reservations passed");
 }

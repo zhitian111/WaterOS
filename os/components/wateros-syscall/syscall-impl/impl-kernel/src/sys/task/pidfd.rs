@@ -97,9 +97,20 @@ pub(crate) fn pidfd_process_id(fd : usize) -> Result<ProcessId, ErrNo> {
     }).map_err(vfs_error_to_errno)
 }
 
-pub(crate) fn allocate_pidfd(pid : ProcessId, nonblocking : bool) -> Result<usize, ErrNo> {
-    vfs::fd::alloc_fd_with_flags(Box::new(PidFdHandle::new(pid, nonblocking)), true, false)
-        .map_err(vfs_error_to_errno)
+/// clone 的用户回写和 cgroup 更新都成功后才发布。失败只撤销原表中的预留，
+/// 不得在共享描述符表中按可复用的整数编号执行 close。
+pub(super) fn install_child_pidfd(pid : ProcessId,
+                                  writeback : impl FnOnce(usize) -> Result<(), ErrNo>)
+                                  -> Result<(), ErrNo> {
+    vfs::fd::alloc_fds_with([Box::new(PidFdHandle::new(pid, false))],
+                            true,
+                            |[fd]| writeback(fd)).map_err(vfs_error_to_errno)?
+}
+
+fn allocate_pidfd(pid : ProcessId, nonblocking : bool) -> Result<usize, ErrNo> {
+    vfs::fd::alloc_fd_with_flags(Box::new(PidFdHandle::new(pid, nonblocking)),
+                                 true,
+                                 false).map_err(vfs_error_to_errno)
 }
 
 /// `pidfd_open(pid, flags)`。

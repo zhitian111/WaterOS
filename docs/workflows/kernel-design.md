@@ -22,3 +22,7 @@ python3 scripts/testing/kernel_design_smoke.py --arch la --case fd --smp 2
 `mm` 检查静态 ELF、跨页复制、COW、共享映射、页保护、驻留和丢弃。
 `compat` 额外使用工具链动态库，RISC-V 使用 musl 的 `libc.so`，LoongArch 使用 GNU 的 `libc.so.6` 和
 `ld-linux-loongarch-lp64d.so.1`。它检查解释器链接、直接调用调度接口、脚本参数和真实测试输入。
+
+`abi` 验证编号分发、时间结构、页末路径、向量 I/O、地址截断、waitid 和 WaterOS 私有调用限制。
+`ipc` 验证可打断等待、超时、通知与边沿交付。定位异常可查阅
+[等待与唤醒](../tasks/kernel-design/07-ipc.md) 和 [系统调用 ABI](../tasks/kernel-design/07-abi.md)。

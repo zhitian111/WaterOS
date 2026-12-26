@@ -124,6 +124,9 @@ task ID 是 WaterOS 内部调度标识，TID 是用户可见线程编号，PID �
 - `real_deadlines` 按单调时间保存 `(PID, generation)`，用于快速查找到期的 ITIMER_REAL。
 - 保证每个已注册线程都指向一个已注册进程，并协调 fork/clone/exec/exit 的跨表更新。
 - 支持进程投递、线程投递、pending 查询、mask 更新、action 和备用栈操作。
+- 等待登记前的 `has_interrupting_signal` 复用投递侧的 `pending_should_wake`。
+  它只观察，保留 pending。默认忽略的 SIGCHLD 等仍可由同步等待者消费，
+  普通等待不会仅因其 pending 而返回 EINTR。检查可交付信号使用 `has_deliverable`。
 - `take_deliverable` 在安全点结合 pending、mask 和 disposition 生成 Default/Ignore/Handler 等
   SignalEffect。
 - `take_pending_record` 为 `signalfd` 等同步消费者预留一个 pending 信号，并连同它原本属于

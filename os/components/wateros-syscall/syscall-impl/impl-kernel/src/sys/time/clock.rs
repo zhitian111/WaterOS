@@ -10,7 +10,7 @@ use spin::Mutex;
 use wateros_base_config::task::SCHED_TIMER_PERIOD_MS;
 
 use crate::poll_engine::ns_duration_to_ticks;
-use crate::user_copy::{copy_from_user_struct, copy_to_user_struct};
+use crate::user_copy::{copy_from_user_struct, copy_to_user_struct, UserTimespec, UserTimeVal};
 
 const CLOCK_REALTIME : usize = 0;
 const CLOCK_MONOTONIC : usize = 1;
@@ -53,28 +53,16 @@ const STA_NANO : i32 = 0x2000;
 const TIME_OK : usize = 0;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct UserTimespec {
-    sec : isize,
-    nsec : isize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UserTimeVal {
-    sec : isize,
-    usec : isize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserTimex {
     modes : u32,
+    _pad_modes : u32,
     offset : i64,
     freq : i64,
     maxerror : i64,
     esterror : i64,
     status : i32,
+    _pad_status : u32,
     constant : i64,
     precision : i64,
     tolerance : i64,
@@ -83,6 +71,7 @@ struct UserTimex {
     ppsfreq : i64,
     jitter : i64,
     shift : i32,
+    _pad_shift : u32,
     stabil : i64,
     jitcnt : i64,
     calcnt : i64,
@@ -91,6 +80,12 @@ struct UserTimex {
     tai : i32,
     _reserved : [i32; 11],
 }
+
+const _: () = {
+    assert!(core::mem::size_of::<UserTimex>() == 208);
+    assert!(core::mem::offset_of!(UserTimex, time) == 72);
+    assert!(core::mem::offset_of!(UserTimex, tai) == 160);
+};
 
 #[derive(Clone, Copy)]
 struct TimexState {
@@ -121,18 +116,6 @@ fn monotonic_now_ns() -> Result<u128, ErrNo> {
             Ok((tick as u128) * SCHED_TICK_NS)
         }
     }
-}
-
-fn timespec_to_ns(ts : UserTimespec) -> Result<u128, ErrNo> {
-    if ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1_000_000_000 {
-        return Err(ErrNo::EINVAL);
-    }
-    Ok((ts.sec as u128) * 1_000_000_000 + ts.nsec as u128)
-}
-
-fn ns_to_timespec(ns : u128) -> UserTimespec {
-    UserTimespec { sec : (ns / 1_000_000_000) as isize,
-                   nsec : (ns % 1_000_000_000) as isize }
 }
 
 fn is_supported_getres_clock(clock_id : usize) -> bool {
@@ -174,7 +157,7 @@ fn clock_id_to_ns(clock_id : usize) -> Result<u128, ErrNo> {
 }
 
 fn clock_id_to_timespec(clock_id : usize) -> Result<UserTimespec, ErrNo> {
-    Ok(ns_to_timespec(clock_id_to_ns(clock_id)?))
+    Ok(UserTimespec::from_ns(clock_id_to_ns(clock_id)?))
 }
 
 fn sleep_for_ns(total_ns : u128, rem_ptr : usize) -> UserRet {
@@ -195,7 +178,7 @@ fn sleep_for_ns(total_ns : u128, rem_ptr : usize) -> UserRet {
         if task::sleep_for_ticks(ticks) == task::TaskWaitResult::Interrupted {
             if rem_ptr != 0 {
                 let remaining = deadline.saturating_sub(monotonic_now_ns().unwrap_or(now));
-                if let Err(error) = copy_to_user_struct(rem_ptr, &ns_to_timespec(remaining)) {
+                if let Err(error) = copy_to_user_struct(rem_ptr, &UserTimespec::from_ns(remaining)) {
                     return UserRet::from_error(error);
                 }
             }
@@ -236,6 +219,9 @@ fn valid_adjtimex_modes(modes : u32) -> bool {
 fn timex_snapshot(state : TimexState) -> UserTimex {
     let ns = clock_id_to_ns(CLOCK_REALTIME).unwrap_or(0);
     UserTimex { modes : 0,
+                _pad_modes : 0,
+                _pad_status : 0,
+                _pad_shift : 0,
                 offset : state.offset,
                 freq : state.freq,
                 maxerror : state.maxerror,
@@ -244,8 +230,7 @@ fn timex_snapshot(state : TimexState) -> UserTimex {
                 constant : state.constant,
                 precision : SCHED_TICK_US,
                 tolerance : 32_768_000,
-                time : UserTimeVal { sec : (ns / 1_000_000_000) as isize,
-                                     usec : ((ns % 1_000_000_000) / 1_000) as isize },
+                time : UserTimeVal::from_ns(ns),
                 tick : state.tick,
                 ppsfreq : 0,
                 jitter : 0,
@@ -344,8 +329,7 @@ pub(crate) fn sys_gettimeofday(args : SyscallArgs) -> UserRet {
             Ok(ns) => ns,
             Err(e) => return UserRet::from_error(e),
         };
-        let timeval = UserTimeVal { sec : (ns / 1_000_000_000) as isize,
-                                    usec : ((ns % 1_000_000_000) / 1_000) as isize };
+        let timeval = UserTimeVal::from_ns(ns);
         if let Err(error) = copy_to_user_struct(timeval_ptr, &timeval) {
             return UserRet::from_error(error);
         }
@@ -354,7 +338,7 @@ pub(crate) fn sys_gettimeofday(args : SyscallArgs) -> UserRet {
         // `struct timezone` 已废弃，但 Linux 的原始 syscall 仍会校验并
         // 写入非空指针。忽略该参数会把坏地址错误地报告成成功。
         #[repr(C)]
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
         struct UserTimezone {
             minutes_west : i32,
             dst_time : i32,
@@ -400,7 +384,7 @@ pub(crate) fn sys_clock_settime(args : SyscallArgs) -> UserRet {
         Ok(ts) => ts,
         Err(e) => return UserRet::from_error(e),
     };
-    let target_ns = match timespec_to_ns(target) {
+    let target_ns = match target.duration_ns() {
         Ok(ns) => ns,
         Err(e) => return UserRet::from_error(e),
     };
@@ -428,10 +412,10 @@ pub(crate) fn sys_settimeofday(args : SyscallArgs) -> UserRet {
         Ok(tv) => tv,
         Err(e) => return UserRet::from_error(e),
     };
-    if tv.sec < 0 || tv.usec < 0 || tv.usec >= 1_000_000 {
-        return UserRet::from_error(ErrNo::EINVAL);
-    }
-    let target_ns = (tv.sec as u128) * 1_000_000_000 + (tv.usec as u128) * 1_000;
+    let target_ns = match tv.duration_ns() {
+        Ok(ns) => ns,
+        Err(error) => return UserRet::from_error(error),
+    };
     if set_realtime_ns(target_ns).is_err() {
         return UserRet::from_error(ErrNo::EIO);
     }
@@ -448,7 +432,7 @@ pub(crate) fn sys_clock_getres(args : SyscallArgs) -> UserRet {
         return UserRet::from_success(0);
     }
     let res_ns = SCHED_TICK_NS;
-    let res = ns_to_timespec(res_ns);
+    let res = UserTimespec::from_ns(res_ns);
     match copy_to_user_struct(res_ptr, &res) {
         Ok(()) => UserRet::from_success(0),
         Err(e) => UserRet::from_error(e),
@@ -479,7 +463,7 @@ pub(crate) fn sys_clock_nanosleep(args : SyscallArgs) -> UserRet {
         Err(e) => return UserRet::from_error(e),
     };
     if flags & TIMER_ABSTIME != 0 {
-        let target_ns = match timespec_to_ns(req) {
+        let target_ns = match req.duration_ns() {
             Ok(ns) => ns,
             Err(e) => return UserRet::from_error(e),
         };
@@ -497,7 +481,7 @@ pub(crate) fn sys_clock_nanosleep(args : SyscallArgs) -> UserRet {
         }
         return UserRet::from_success(0);
     }
-    let ret = sleep_for_ns(match timespec_to_ns(req) {
+    let ret = sleep_for_ns(match req.duration_ns() {
                                Ok(ns) => ns,
                                Err(e) => return UserRet::from_error(e),
                            },
@@ -523,7 +507,7 @@ pub(crate) fn sys_nanosleep(args : SyscallArgs) -> UserRet {
     if req.sec == 0 && req.nsec == 0 {
         return UserRet::from_success(0);
     }
-    let total_ns = match timespec_to_ns(req) {
+    let total_ns = match req.duration_ns() {
         Ok(ns) => ns,
         Err(e) => return UserRet::from_error(e),
     };

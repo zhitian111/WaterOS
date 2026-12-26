@@ -1,5 +1,6 @@
 //! `connect(2)`：发起 TCP 连接。
 
+use super::address::SockAddrIn;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -13,19 +14,6 @@ use crate::user_copy::copy_from_user_struct;
 /// 兜底避免设备丢包或协议状态异常导致阻塞 connect 永久挂起。
 /// 调度 tick 当前为 10ms，约对应 30 秒。
 const TCP_CONNECT_WAIT_TICKS : usize = 3_000;
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct SockAddrIn {
-    /// 地址族。
-    sin_family : u16,
-    /// 网络字节序端口。
-    sin_port : u16, // network byte order
-    /// IPv4 地址。
-    sin_addr : [u8; 4],
-    /// ABI 填充。
-    sin_zero : [u8; 8],
-}
 
 pub(crate) fn sys_connect(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
@@ -43,7 +31,7 @@ pub(crate) fn sys_connect(args : SyscallArgs) -> UserRet {
         };
     }
 
-    if addrlen < 16 {
+    if addrlen < core::mem::size_of::<SockAddrIn>() {
         return UserRet::from_error(ErrNo::EINVAL);
     }
 

@@ -27,7 +27,9 @@ crate 根直接 re-export 这些项。普通调用方优先使用 `api_v0::{ErrN
 
 `number.rs` 的常量以 Linux asm-generic 64 为准。部分传统调用在该 ABI 没有独立编号，使用 `usize::MAX` 哨兵，例如 POLL/SELECT/EPOLL_WAIT；用户态应调用 ppoll/pselect6/epoll_pwait。哨兵绝不能用于分发表数组下标。
 
-新增常量只表示“ABI 知道这个号”，不表示内核实现。实际可用性以 impl-kernel `ARG_SYSCALL_TABLE`/`SPECIAL_SYSCALL_TABLE` 为准；空槽和超范围统一 ENOSYS。
+新增常量只表示“ABI 知道这个号”，不表示内核实现。实际可用性以 impl-kernel 的 `ARG_SYSCALL_TABLE` 为准。空槽和超范围统一返回 ENOSYS。
+
+新代码使用 Linux 头文件中的名称，例如 `CLONE`、`WAIT4`、`EXECVE` 和 `FACCESSAT2`。旧的 v0 名称通过 `pub use` 兼容，不重复维护数字。每个调用号只可注册一次，冲突在构造常量表时直接报错。资源限制 `SETRLIMIT` 为 164，设置系统时间 `SETTIMEOFDAY` 为 170。
 
 不要为测试随意分配私有低号，这会和 Linux 后续 ABI 冲突。架构专用调用（如 RISC-V hwprobe/flush_icache）应保留官方号，并在其它架构返回 ENOSYS。
 

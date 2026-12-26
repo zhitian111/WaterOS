@@ -1,6 +1,6 @@
 //! `sendmsg(2)` / `recvmsg(2)` — 将 scatter/gather I/O 转换为内部 send/recv 调用。
 
-//! 本模块代码由AI完成
+use super::address::SockAddrIn;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -12,21 +12,12 @@ use wateros_base_config::task::SCHED_TIMER_PERIOD_MS;
 use crate::fallible_buf::{try_kbuf, SYSCALL_IO_MAX};
 use crate::socket_fd;
 use crate::user_copy::{
-    copy_from_user, copy_from_user_array, copy_from_user_struct, copy_to_user,
+    copy_from_user, copy_from_user_array, copy_from_user_struct, UserIoVec, UserTimespec,
     copy_to_user_progress, copy_to_user_struct,
 };
 
 #[repr(C)]
-#[derive(Copy, Clone)]
-struct IoVec {
-    /// 用户缓冲区地址。
-    iov_base : usize,
-    /// 缓冲区长度，单位为字节。
-    iov_len : usize,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct MsgHdr {
     /// socket 地址缓冲区地址。
     msg_name : usize,
@@ -39,29 +30,6 @@ struct MsgHdr {
     msg_controllen : usize,
     msg_flags : i32,
     _pad1 : u32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-// 本结构代码由AI完成
-struct SockAddrIn {
-    /// 地址族。
-    sin_family : u16,
-    /// 网络字节序端口。
-    sin_port : u16,
-    /// IPv4 地址。
-    sin_addr : [u8; 4],
-    /// ABI 填充。
-    sin_zero : [u8; 8],
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct UserTimespec {
-    /// 秒数。
-    sec : isize,
-    /// 纳秒部分。
-    nsec : isize,
 }
 
 const IOV_MAX : usize = 256;
@@ -237,11 +205,7 @@ fn recvmmsg_deadline(timeout_ptr : usize) -> Result<Option<u128>, ErrNo> {
         return Ok(None);
     }
     let timeout = copy_from_user_struct::<UserTimespec>(timeout_ptr)?;
-    if timeout.sec < 0 || timeout.nsec < 0 || timeout.nsec >= 1_000_000_000 {
-        return Err(ErrNo::EINVAL);
-    }
-    let duration = (timeout.sec as u128).saturating_mul(1_000_000_000)
-                                             .saturating_add(timeout.nsec as u128);
+    let duration = timeout.duration_ns()?;
     let now = platform::wall_clock::monotonic_ns().map_err(|_| ErrNo::EIO)?;
     Ok(Some(now.saturating_add(duration)))
 }
@@ -261,9 +225,7 @@ fn write_recvmmsg_remaining(timeout_ptr : usize,
     let Some(deadline) = deadline else { return Ok(()); };
     let now = platform::wall_clock::monotonic_ns().map_err(|_| ErrNo::EIO)?;
     let remaining = deadline.saturating_sub(now);
-    copy_to_user_struct(timeout_ptr,
-                        &UserTimespec { sec : (remaining / 1_000_000_000) as isize,
-                                        nsec : (remaining % 1_000_000_000) as isize })
+    copy_to_user_struct(timeout_ptr, &UserTimespec::from_ns(remaining))
 }
 
 fn sendmsg_one(fd : usize, msg_ptr : usize, flags : usize) -> Result<usize, ErrNo> {
@@ -286,12 +248,12 @@ fn sendmsg_one(fd : usize, msg_ptr : usize, flags : usize) -> Result<usize, ErrN
 
     // 读取 iovec 数组并收集数据
     let mut total_len : usize = 0;
-    let iovs = match copy_from_user_array::<IoVec>(msg.msg_iov, msg.msg_iovlen) {
+    let iovs = match copy_from_user_array::<UserIoVec>(msg.msg_iov, msg.msg_iovlen) {
         Ok(iovs) => iovs,
         Err(error) => return Err(error),
     };
     for iov in &iovs {
-        total_len = match total_len.checked_add(iov.iov_len) {
+        total_len = match total_len.checked_add(iov.len) {
             Some(total) => total,
             None => return Err(ErrNo::EINVAL),
         };
@@ -311,12 +273,12 @@ fn sendmsg_one(fd : usize, msg_ptr : usize, flags : usize) -> Result<usize, ErrN
     };
     let mut offset = 0;
     for iov in &iovs {
-        if iov.iov_len > 0 {
-            let dst = &mut kbuf[offset..offset + iov.iov_len];
-            if copy_from_user(dst, iov.iov_base).is_err() {
+        if iov.len > 0 {
+            let dst = &mut kbuf[offset..offset + iov.len];
+            if copy_from_user(dst, iov.base).is_err() {
                 return Err(ErrNo::EFAULT);
             }
-            offset += iov.iov_len;
+            offset += iov.len;
         }
     }
 
@@ -380,12 +342,12 @@ pub(crate) fn sys_recvmsg(args : SyscallArgs) -> UserRet {
 
     // 读取 iovec 数组并计算总接收空间
     let mut total_len : usize = 0;
-    let iovs = match copy_from_user_array::<IoVec>(msg.msg_iov, msg.msg_iovlen) {
+    let iovs = match copy_from_user_array::<UserIoVec>(msg.msg_iov, msg.msg_iovlen) {
         Ok(iovs) => iovs,
         Err(error) => return UserRet::from_error(error),
     };
     for iov in &iovs {
-        total_len = match total_len.checked_add(iov.iov_len) {
+        total_len = match total_len.checked_add(iov.len) {
             Some(total) if total <= SYSCALL_IO_MAX => total,
             _ => return UserRet::from_error(ErrNo::EINVAL),
         };
@@ -420,10 +382,10 @@ pub(crate) fn sys_recvmsg(args : SyscallArgs) -> UserRet {
         if remaining == 0 {
             break;
         }
-        let chunk = iov.iov_len
+        let chunk = iov.len
                        .min(remaining);
         if chunk > 0 {
-            let progress = copy_to_user_progress(iov.iov_base,
+            let progress = copy_to_user_progress(iov.base,
                                                  &lease.bytes()[offset..offset + chunk]);
             offset += progress.copied;
             remaining -= progress.copied;
@@ -452,19 +414,14 @@ pub(crate) fn sys_recvmsg(args : SyscallArgs) -> UserRet {
 
     // 写回发送方地址到 msg_name
     if kind == SocketKind::Udp && msg.msg_name != 0 {
-        let addr = SockAddrIn { sin_family : 2, // AF_INET
-                                sin_port : from_port.to_be(),
-                                sin_addr : from_ip,
-                                sin_zero : [0; 8] };
-        let write_len = core::mem::size_of::<SockAddrIn>().min(msg.msg_namelen as usize);
-        let addr_bytes = unsafe {
-            core::slice::from_raw_parts(&addr as *const SockAddrIn as *const u8,
-                                        write_len)
+        let addr = SockAddrIn::new(from_ip, from_port);
+        msg.msg_namelen = match addr.write_prefix(msg.msg_name, msg.msg_namelen) {
+            Ok(size) => size,
+            Err(error) => {
+                let _ = lease.finish(0, false);
+                return UserRet::from_error(error);
+            }
         };
-        if copy_to_user(msg.msg_name, addr_bytes).is_err() {
-            let _ = lease.finish(0, false);
-            return UserRet::from_error(ErrNo::EFAULT);
-        }
     }
     msg.msg_flags = if kind == SocketKind::Udp && datagram_len > staged_len {
         MSG_TRUNC as i32

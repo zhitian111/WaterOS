@@ -44,6 +44,9 @@ struct PipeState {
     segments: VecDeque<PipeSegment>,
     read_reservation: Option<ReadReservation>,
     next_reservation_id: u64,
+    // 只在相应方向产生新通知时递增，观察者以不相等判断变化，允许回绕。
+    read_epoch: u64,
+    write_epoch: u64,
     /// 最后一个读端引用尚未关闭。
     read_open: bool,
     /// 最后一个写端引用尚未关闭。
@@ -69,6 +72,8 @@ impl PipeState {
             segments: VecDeque::new(),
             read_reservation: None,
             next_reservation_id: 1,
+            read_epoch: 0,
+            write_epoch: 0,
             read_open: open,
             write_open: open,
             read_refs: 0,
@@ -128,7 +133,12 @@ impl PipeState {
                 self.segments.pop_front();
             }
         }
+        // 写端重新获得空间或最后一段缓冲被释放时产生可写通知。
+        let was_full = self.is_full();
         self.buf.drain(..consumed);
+        if was_full || self.buf.is_empty() {
+            self.write_epoch = self.write_epoch.wrapping_add(1);
+        }
     }
 
     /// 从 ring buffer 的 head 开始读；packet 的未返回尾部一并丢弃。
@@ -166,6 +176,9 @@ impl PipeState {
         self.buf
             .try_reserve_exact(count)
             .map_err(|_| PipeError::NoMemory)?;
+        if self.buf.is_empty() {
+            self.read_epoch = self.read_epoch.wrapping_add(1);
+        }
         self.buf.extend(input[..count].iter().copied());
         self.record_segment(count, packet);
         Ok(count)
@@ -319,7 +332,7 @@ impl Pipe {
                 return Err(PipeError::WouldBlock);
             }
             drop(state);
-            let result = self.read_wait.wait_current_while(|| {
+            let result = self.read_wait.wait_interruptible_while(None, || {
                 let state = self.state.lock();
                 state.read_reservation.is_some() || (state.is_empty() && state.write_open)
             });
@@ -362,7 +375,7 @@ impl Pipe {
                 Ok(0) => break,
                 Ok(n) => written = written.saturating_add(n),
                 Err(PipeError::WouldBlock) => {
-                    let result = self.write_wait.wait_current_while(|| {
+                    let result = self.write_wait.wait_interruptible_while(None, || {
                         let state = self.state.lock();
                         let needed = if packet {
                             (input.len() - written).min(PIPE_BUF).min(state.capacity())
@@ -392,6 +405,9 @@ impl Pipe {
         let reopened = state.read_refs == 0;
         state.read_refs += 1;
         state.read_open = true;
+        if reopened {
+            state.write_epoch = state.write_epoch.wrapping_add(1);
+        }
         drop(state);
         if reopened {
             self.write_wait.wake_all();
@@ -417,7 +433,7 @@ impl Pipe {
     pub(crate) fn wait_for_reader(&self) -> PipeResult<()> {
         let result = self
             .write_wait
-            .wait_current_while(|| self.state.lock().read_refs == 0);
+            .wait_interruptible_while(None, || self.state.lock().read_refs == 0);
         if result == TaskWaitResult::Interrupted {
             Err(PipeError::Interrupted)
         } else {
@@ -428,7 +444,7 @@ impl Pipe {
     pub(crate) fn wait_for_writer(&self) -> PipeResult<()> {
         let result = self
             .read_wait
-            .wait_current_while(|| self.state.lock().write_refs == 0);
+            .wait_interruptible_while(None, || self.state.lock().write_refs == 0);
         if result == TaskWaitResult::Interrupted {
             Err(PipeError::Interrupted)
         } else {
@@ -444,6 +460,7 @@ impl Pipe {
         }
         if state.read_refs == 0 {
             state.read_open = false;
+            state.write_epoch = state.write_epoch.wrapping_add(1);
             state.read_reservation = None;
             drop(state);
             self.read_wait.wake_all();
@@ -459,6 +476,7 @@ impl Pipe {
         }
         if state.write_refs == 0 {
             state.write_open = false;
+            state.read_epoch = state.read_epoch.wrapping_add(1);
             drop(state);
             self.read_wait.wake_all();
         }
@@ -466,9 +484,13 @@ impl Pipe {
 
     /// 读端在 `poll(2)` 中的就绪位。
     pub fn poll_revents_read(&self) -> i16 {
+        self.poll_snapshot_read().0
+    }
+
+    pub(crate) fn poll_snapshot_read(&self) -> (i16, u64) {
         let state = self.state.lock();
         if !state.read_open {
-            return POLLHUP;
+            return (POLLHUP, state.read_epoch);
         }
         let mut revents = 0i16;
         if state.read_reservation.is_none() && (!state.is_empty() || !state.write_open) {
@@ -477,14 +499,18 @@ impl Pipe {
         if !state.write_open {
             revents |= POLLHUP;
         }
-        revents
+        (revents, state.read_epoch)
     }
 
     /// 写端在 `poll(2)` 中的就绪位。
     pub fn poll_revents_write(&self) -> i16 {
+        self.poll_snapshot_write().0
+    }
+
+    pub(crate) fn poll_snapshot_write(&self) -> (i16, u64) {
         let state = self.state.lock();
         if !state.write_open {
-            return POLLHUP | POLLERR;
+            return (POLLHUP | POLLERR, state.write_epoch);
         }
         let mut revents = 0i16;
         if state.read_open && !state.is_full() {
@@ -493,7 +519,7 @@ impl Pipe {
         if !state.read_open {
             revents |= POLLHUP | POLLERR;
         }
-        revents
+        (revents, state.write_epoch)
     }
 
     /// `FLOW:` 阻塞直到读端可读、最后一个写端关闭，或 `still_waiting` 为假。
@@ -503,7 +529,7 @@ impl Pipe {
         timeout_ticks: u64,
         still_waiting: &mut dyn FnMut() -> bool,
     ) -> TaskWaitResult {
-        self.read_wait.wait_current_while_for_ticks(timeout_ticks, || {
+        self.read_wait.wait_interruptible_while(Some(timeout_ticks), || {
             still_waiting() && self.read_poll_blocked()
         })
     }
@@ -514,7 +540,7 @@ impl Pipe {
         timeout_ticks: u64,
         still_waiting: &mut dyn FnMut() -> bool,
     ) -> TaskWaitResult {
-        self.write_wait.wait_current_while_for_ticks(timeout_ticks, || {
+        self.write_wait.wait_interruptible_while(Some(timeout_ticks), || {
             still_waiting() && self.write_poll_blocked()
         })
     }
@@ -568,6 +594,14 @@ impl Drop for PipeReadLeaseImpl {
         self.pipe.state.lock().cancel_read(id);
         self.pipe.read_wait.wake_all();
         self.pipe.write_wait.wake_all();
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        // 端点、读预留和正在等待的操作都持有 Pipe 引用。最后一个引用释放时才可归还队列。
+        let _ = self.read_wait.try_release_empty();
+        let _ = self.write_wait.try_release_empty();
     }
 }
 
@@ -635,7 +669,7 @@ impl KernelPipe for Pipe {
         loop {
             match self.try_read(out) {
                 Err(PipeError::WouldBlock) => {
-                    let result = self.read_wait.wait_current_while(|| {
+                    let result = self.read_wait.wait_interruptible_while(None, || {
                         let state = self.state.lock();
                         state.read_reservation.is_some() ||
                         (state.is_empty() && state.write_open)
@@ -649,49 +683,12 @@ impl KernelPipe for Pipe {
         }
     }
 
-    /// `FLOW:` 在锁内写入字节，解锁后通知读者；读端关闭优先返回 `BrokenPipe`。
     fn try_write(&self, input: &[u8]) -> PipeResult<usize> {
-        if input.is_empty() {
-            return Ok(0);
-        }
-        let mut state = self.state.lock();
-        if !state.read_open {
-            return Err(PipeError::BrokenPipe);
-        }
-        if state.is_full() {
-            return Err(PipeError::WouldBlock);
-        }
-        let written = state.write_from(input, false)?;
-        drop(state);
-        self.read_wait.wake_all();
-        Ok(written)
+        self.try_write_mode(input, false)
     }
 
-    /// `FLOW:` 尽量完成整次写入；部分成功后被中断或遇到断管返回已写部分。
     fn write(&self, input: &[u8]) -> PipeResult<usize> {
-        let mut written = 0usize;
-        while written < input.len() {
-            match self.try_write(&input[written..]) {
-                Ok(0) => break,
-                Ok(n) => written = written.saturating_add(n),
-                Err(PipeError::WouldBlock) => {
-                    let result = self.write_wait.wait_current_while(|| {
-                        let state = self.state.lock();
-                        state.is_full() && state.read_open
-                    });
-                    if result == TaskWaitResult::Interrupted {
-                        return if written == 0 {
-                            Err(PipeError::Interrupted)
-                        } else {
-                            Ok(written)
-                        };
-                    }
-                }
-                Err(PipeError::BrokenPipe) if written > 0 => return Ok(written),
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(written)
+        self.write_mode(input, false)
     }
 
     fn poll_revents_read(&self) -> i16 {

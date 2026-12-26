@@ -2,8 +2,8 @@
 
 [返回 impl-kernel](../../../README.md)
 
-`poll_engine.rs` 是 poll/ppoll/select/pselect6 的共同扫描和阻塞引擎；本目录的 `epoll.rs` 处理 ABI，
-长期 epoll interest 状态在 impl-kernel 根目录 `epoll_fd.rs`。所有对象最终通过 `VfsIoHandle::poll_revents`
+`poll_engine.rs` 负责 poll/ppoll/select/pselect6 扫描，所有接口与 epoll 共用 `PollDeadline::wait_next`。本目录的 `epoll.rs` 处理 ABI，
+长期 epoll interest 状态在 impl-kernel 根目录 `epoll_fd.rs`。所有对象最终通过 `VfsIoHandle::poll_snapshot`、`poll_revents`
 或 socket snapshot 给出 readiness。
 
 ## 核心结构
@@ -31,20 +31,25 @@ flowchart TD
     I --> B
 ```
 
-当前跨多种对象采用重扫保证正确性，没有统一的多对象 subscription token。新增 fd 类型至少实现稳定的
-`poll_revents`，并确保状态变化最终唤醒等待者或在下一 tick 可见。
+每轮完成全量扫描后，只通过临时句柄等待一个可订阅方向，最多一个 tick。没有对象可等时，
+按同一上限可中断睡眠。就绪扫描和用户复制都在调度器锁外。零超时也会完成一次扫描并
+清除无事件的输出位。select 按 read/write/except 三个集合中的就绪位总数返回结果。
 
 ## epoll 语义
 
 `epoll_ctl` 在 instance 锁内增删改 interest，但不能持锁调用可能睡眠的对象操作。wait 扫描目标 fd 后
-按 LT/ET/ONESHOT 更新 delivered 状态：ET 只在 readiness 边沿重新报告；ONESHOT 报告一次后禁用，直到
-MOD 重新武装。目标 fd 编号可以立即复用。扫描时从快照取得原对象的租约，交付时检查注册版本，防止覆盖并发 MOD。
+按 LT/ET/ONESHOT 更新交付状态。ET 比较新增就绪位与就绪方向的通知序号。管道、FIFO、
+流式 Unix socketpair 与 eventfd 能识别扫描间的清空重写。网络协议栈等只有电平快照的后端，
+仍要求至少观察到一次下降沿。嵌套查询只观察，不领取事件。
+
+一次交付先在实例锁内按注册版本领取，锁外复制，成功才提交新快照并按 ONESHOT 禁用。
+失败时撤销领取。MOD 重新武装，并发 MOD、DEL 或 fd 复用都不能被旧交付覆盖。
 
 ## 用户复制与 signal mask
 
 输入数组先完整导入并限制数量；输出先在内核形成结果，再复制。pselect6 的第六参数是指向
 `{sigmask,sigsetsize}` 的结构而非直接 mask。临时 mask 必须覆盖“检查 pending → 睡眠”的竞态窗口，
-RAII guard 保证 `EFAULT/EINTR/timeout` 都恢复原 mask。
+正常返回、超时和错误路径由 guard 恢复旧 mask。因可交付信号中断时，恢复延迟到信号帧和 sigreturn 路径。
 
 ## 回归
 

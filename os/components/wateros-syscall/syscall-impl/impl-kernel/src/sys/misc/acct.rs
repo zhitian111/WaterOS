@@ -24,7 +24,7 @@ const ACCT_AHZ: u16 = 100;
 static ACCOUNTING_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxAcct {
     ac_flag: u8,
     ac_version: u8,
@@ -188,12 +188,7 @@ fn append_record(path: &str, record: &LinuxAcct) -> Result<(), ErrNo> {
         .open(path, VfsOpenFlags(VfsOpenFlags::WRITE))
         .map_err(vfs_error_to_errno)?;
     let size = handle.metadata().map_err(vfs_error_to_errno)?.size;
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            (record as *const LinuxAcct) as *const u8,
-            core::mem::size_of::<LinuxAcct>(),
-        )
-    };
+    let bytes = zerocopy::IntoBytes::as_bytes(record);
     let n = handle.write_at(size, bytes).map_err(vfs_error_to_errno)?;
     if n != bytes.len() {
         return Err(ErrNo::EIO);

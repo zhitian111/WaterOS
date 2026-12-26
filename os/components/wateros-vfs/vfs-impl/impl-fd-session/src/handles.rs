@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use api_v0::{
-    VfsCopyProgress, VfsError, VfsIoHandle, VfsMetadata, VfsNodeType, VfsPreparedRead,
+    VfsCopyProgress, VfsError, VfsIoHandle, VfsMetadata, VfsNodeType, VfsPollSnapshot, VfsPreparedRead,
     VfsReadFinish, VfsReadLease, VfsResourceKind, VfsResult, VfsSeekWhence,
 };
 use ipc::pipe::{
@@ -686,6 +686,24 @@ pub fn pipe_handle_pair_with_flags(nonblocking : bool,
                        inode })
 }
 
+/// 读写端独立取样。匿名 pipe、FIFO 和交叉管道都复用同一事件规则。
+fn pipe_snapshot(read : Option<&PipeEndpoint>,
+                 write : Option<&PipeEndpoint>,
+                 events : i16) -> VfsResult<VfsPollSnapshot> {
+    let mut snapshot = VfsPollSnapshot::default();
+    if let Some(endpoint) = read {
+        let (ready, epoch) = endpoint.poll_snapshot(events).map_err(map_pipe_err)?;
+        snapshot.revents |= ready;
+        snapshot.read_epoch = epoch;
+    }
+    if let Some(endpoint) = write {
+        let (ready, epoch) = endpoint.poll_snapshot(events).map_err(map_pipe_err)?;
+        snapshot.revents |= ready;
+        snapshot.write_epoch = epoch;
+    }
+    Ok(snapshot)
+}
+
 impl VfsIoHandle for NamedPipeHandle {
     fn resource_kind(&self) -> VfsResourceKind { VfsResourceKind::Pipe }
 
@@ -726,22 +744,11 @@ impl VfsIoHandle for NamedPipeHandle {
     }
 
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
-        const POLLIN : i16 = 0x001;
-        const POLLOUT : i16 = 0x004;
-        let mut revents = 0;
-        if events & POLLIN != 0 {
-            if let Some(read) = &self.read_end {
-                revents |= read.poll_revents(POLLIN)
-                               .map_err(map_pipe_err)?;
-            }
-        }
-        if events & POLLOUT != 0 {
-            if let Some(write) = &self.write_end {
-                revents |= write.poll_revents(POLLOUT)
-                                .map_err(map_pipe_err)?;
-            }
-        }
-        Ok(revents)
+        self.poll_snapshot(events).map(|snapshot| snapshot.revents)
+    }
+
+    fn poll_snapshot(&mut self, events : i16) -> VfsResult<VfsPollSnapshot> {
+        pipe_snapshot(self.read_end.as_ref(), self.write_end.as_ref(), events)
     }
 
     fn poll_wait_for_ticks(&mut self,
@@ -763,7 +770,7 @@ impl VfsIoHandle for NamedPipeHandle {
                             .map_err(map_pipe_err);
             }
         }
-        Ok(())
+        Err(VfsError::Unsupported)
     }
 
     fn close(&mut self) -> VfsResult<()> {
@@ -864,17 +871,22 @@ impl VfsIoHandle for PipeReadHandle {
 
     // 本方法代码由AI完成
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
-        self.endpoint
-            .poll_revents(events)
-            .map_err(map_pipe_err)
+        self.poll_snapshot(events).map(|snapshot| snapshot.revents)
     }
 
-    // 本方法代码由AI完成
+    fn poll_snapshot(&mut self, events : i16) -> VfsResult<VfsPollSnapshot> {
+        pipe_snapshot(Some(&self.endpoint), None, events)
+    }
+
     fn poll_wait_for_ticks(&mut self,
                            events : i16,
                            timeout_ticks : u64,
                            still_waiting : &mut dyn FnMut() -> bool)
                            -> VfsResult<()> {
+        const POLLIN : i16 = 0x001;
+        if events & POLLIN == 0 {
+            return Err(VfsError::Unsupported);
+        }
         self.endpoint
             .poll_wait_for_ticks(events, timeout_ticks, still_waiting)
             .map_err(map_pipe_err)
@@ -958,17 +970,22 @@ impl VfsIoHandle for PipeWriteHandle {
 
     // 本方法代码由AI完成
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
-        self.endpoint
-            .poll_revents(events)
-            .map_err(map_pipe_err)
+        self.poll_snapshot(events).map(|snapshot| snapshot.revents)
     }
 
-    // 本方法代码由AI完成
+    fn poll_snapshot(&mut self, events : i16) -> VfsResult<VfsPollSnapshot> {
+        pipe_snapshot(None, Some(&self.endpoint), events)
+    }
+
     fn poll_wait_for_ticks(&mut self,
                            events : i16,
                            timeout_ticks : u64,
                            still_waiting : &mut dyn FnMut() -> bool)
                            -> VfsResult<()> {
+        const POLLOUT : i16 = 0x004;
+        if events & POLLOUT == 0 {
+            return Err(VfsError::Unsupported);
+        }
         self.endpoint
             .poll_wait_for_ticks(events, timeout_ticks, still_waiting)
             .map_err(map_pipe_err)
@@ -1084,45 +1101,31 @@ impl VfsIoHandle for UnixStreamPairEnd {
 
     // 本方法代码由AI完成
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
-        // 本变量代码由AI完成
-        const POLLIN : i16 = 0x001;
-        // 本变量代码由AI完成
-        const POLLOUT : i16 = 0x004;
-        let mut revents = 0i16;
-        if events & POLLIN != 0 {
-            revents |= self.read_end
-                           .poll_revents(POLLIN)
-                           .map_err(map_pipe_err)?;
-        }
-        if events & POLLOUT != 0 {
-            revents |= self.write_end
-                           .poll_revents(POLLOUT)
-                           .map_err(map_pipe_err)?;
-        }
-        Ok(revents)
+        self.poll_snapshot(events).map(|snapshot| snapshot.revents)
     }
 
-    // 本方法代码由AI完成
+    fn poll_snapshot(&mut self, events : i16) -> VfsResult<VfsPollSnapshot> {
+        pipe_snapshot(Some(&self.read_end), Some(&self.write_end), events)
+    }
+
     fn poll_wait_for_ticks(&mut self,
                            events : i16,
                            timeout_ticks : u64,
                            still_waiting : &mut dyn FnMut() -> bool)
                            -> VfsResult<()> {
-        // 本变量代码由AI完成
         const POLLIN : i16 = 0x001;
-        // 本变量代码由AI完成
         const POLLOUT : i16 = 0x004;
         if events & POLLIN != 0 {
-            self.read_end
+            return self.read_end
                 .poll_wait_for_ticks(POLLIN, timeout_ticks, still_waiting)
-                .map_err(map_pipe_err)?;
+                .map_err(map_pipe_err);
         }
-        if events & POLLOUT != 0 && still_waiting() {
-            self.write_end
+        if events & POLLOUT != 0 {
+            return self.write_end
                 .poll_wait_for_ticks(POLLOUT, timeout_ticks, still_waiting)
-                .map_err(map_pipe_err)?;
+                .map_err(map_pipe_err);
         }
-        Ok(())
+        Err(VfsError::Unsupported)
     }
 
     // 本方法代码由AI完成

@@ -22,7 +22,7 @@ struct TableId(usize);
 struct Files {
     members : usize,
     table : Arc<FdTable>,
-    // pipe2/socketpair 写回期间预留的编号。fork/unshare 只复制已安装描述符。
+    // 创建描述符时预留的编号。fork/unshare 只复制已安装描述符。
     reserved : BTreeSet<usize>,
 }
 
@@ -37,15 +37,15 @@ impl Files {
     }
 }
 
-/// 一次双描述符创建的预留凭据。调用方必须调用 `finish_pair` 完成或取消预留。
+/// 同一张表的未发布槽位。调用方必须用 `finish_reservation` 发布或撤销。
 #[must_use]
-pub struct PairReservation {
+pub struct FdReservation<const N: usize> {
     table_id : TableId,
-    fds : (usize, usize),
+    fds : [usize; N],
 }
 
-impl PairReservation {
-    pub fn fds(&self) -> (usize, usize) { self.fds }
+impl<const N: usize> FdReservation<N> {
+    pub fn fds(&self) -> [usize; N] { self.fds }
 }
 
 /// 内核 fd 注册表。普通描述符修改只更新一张表，任务的绑定只在继承、分离和退出时改变。
@@ -181,41 +181,46 @@ impl PerTaskFdRegistry {
         Ok(fd)
     }
 
-    /// 创建两个相邻或不相邻的最低可用编号，两个都可用才预留。
-    pub fn reserve_pair(&mut self, task : task::TaskId) -> VfsResult<PairReservation> {
+    /// 按升序选择最低可用编号。全部可用才预留，失败时不留下部分占用。
+    pub fn reserve_fds<const N: usize>(&mut self,
+                                       task : task::TaskId)
+                                       -> VfsResult<FdReservation<N>> {
         let limit = task::nofile_rlimit_for_task(task) as usize;
         let table_id = self.ensure_task(task);
         let files = self.tables
                         .get_mut(&table_id)
                         .expect("fd table binding");
-        let first = files.available(0, limit)?;
-        let second = files.available(first + 1, limit)?;
+        let mut fds = [0; N];
+        let mut minfd = 0;
+        for fd in &mut fds {
+            *fd = files.available(minfd, limit)?;
+            minfd = *fd + 1;
+        }
         files.reserved
-             .insert(first);
-        files.reserved
-             .insert(second);
-        Ok(PairReservation { table_id,
-                             fds : (first, second) })
+             .extend(fds);
+        Ok(FdReservation { table_id, fds })
     }
 
-    /// 一次发布两个槽位，或在用户回写失败时释放预留。预留只对创建它的那张表生效。
-    pub fn finish_pair(&mut self,
-                       pair : PairReservation,
-                       commit : Option<(&SharedIoHandle, &SharedIoHandle, bool)>)
-                       -> VfsResult<()> {
+    /// 在原表上一并发布槽位，或撤销预留。即使任务 ID 复用也不能操作另一张表。
+    pub fn finish_reservation<const N: usize>(&mut self,
+                                              reservation : FdReservation<N>,
+                                              commit : Option<([&SharedIoHandle; N], bool)>)
+                                              -> VfsResult<()> {
         let files = self.tables
-                        .get_mut(&pair.table_id)
+                        .get_mut(&reservation.table_id)
                         .ok_or(VfsError::BadFd)?;
-        let (a, b) = pair.fds;
-        files.reserved
-             .remove(&a);
-        files.reserved
-             .remove(&b);
-        if let Some((first, second, cloexec)) = commit {
-            files.install(a,
-                          FdSlotSnapshot::new(first.clone(), cloexec));
-            files.install(b,
-                          FdSlotSnapshot::new(second.clone(), cloexec));
+        for fd in reservation.fds {
+            files.reserved
+                 .remove(&fd);
+        }
+        if let Some((handles, cloexec)) = commit {
+            for (fd, handle) in reservation.fds
+                                           .into_iter()
+                                           .zip(handles)
+            {
+                files.install(fd,
+                              FdSlotSnapshot::new(handle.clone(), cloexec));
+            }
         }
         Ok(())
     }

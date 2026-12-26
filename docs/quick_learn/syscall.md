@@ -43,7 +43,7 @@ handler 的安全边界通常是：先检查长度/flag/整数溢出，再通过
 
 ## 分发器如何工作
 
-`syscall_nr_dispatch.rs` 把最大已登记调用号 `EPOLL_PWAIT2` 作为表上界，`ARG_SYSCALL_TABLE` 存放标准 `fn(SyscallArgs) -> UserRet` handler，`SPECIAL_SYSCALL_TABLE` 用于 `exit/getpid/brk/yield` 等返回签名不同的函数。查表是 O(1) 的静态数组索引，空槽和越界统一走 `ENOSYS`。宏只负责生成表，不隐藏业务语义。
+`syscall_nr_dispatch.rs` 把最大已登记调用号 `EPOLL_PWAIT2` 作为表上界，`ARG_SYSCALL_TABLE` 存放统一签名 `fn(SyscallArgs) -> UserRet` 的 handler。无参调用与 `exit/brk` 等特殊签名由注册处的短函数适配。查表是 O(1) 的静态数组索引，空槽和越界统一走 `ENOSYS`。宏只负责生成表，不隐藏业务语义。
 
 `dispatch_syscall_from_trap` 还负责记录 syscall 次数和 `/proc/<pid>/io` 的读写统计。返回 `EINTR` 时，trap 层依据 `is_restartable_syscall` 对阻塞型读写、wait、socket、SysV 消息/信号量等调用重新进入；不可重启的调用把 `-EINTR` 原样交给用户。
 
@@ -98,7 +98,7 @@ futex 的快路径在用户态完成原子竞争，内核只在值匹配时登�
 ## 常见答辩问题与可直接回答的话术
 
 **问：为什么不用一个巨大的 match？**
-答：当前调用号是 asm-generic64 的稠密编号，静态函数指针表提供 O(1) 查找，空槽统一 `ENOSYS`；宏只生成表，具体语义仍按模块拆分。特殊签名放第二张表，避免热路径产生不必要的包装层。
+答：当前调用号是 asm-generic64 的稠密编号，静态函数指针表提供 O(1) 查找，空槽统一 `ENOSYS`；宏只生成表，具体语义仍按模块拆分。所有调用共用一个编号空间，重复注册在编译时就会报错。
 
 **问：如何保证用户指针安全？**
 答：绝不直接解引用用户地址。先做长度/溢出和地址检查，再用 `user_copy` 分段复制；输出先在内核构造完整值，复制失败按 ABI 决定整体失败或提交已复制部分，并且不持有会导致调度或缺页的锁。
@@ -121,5 +121,5 @@ futex 的快路径在用户态完成原子竞争，内核只在值匹配时登�
 * 公共 ABI：`os/components/wateros-syscall/syscall-api/api-v0/src/{args,errno,number,return_value}.rs`
 * 分发与 restart：`os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs`
 * 语义 facade：`.../src/sys/mod.rs`
-* 用户拷贝与通用适配：`user_copy.rs`、`fallible_buf.rs`、`vfs_util.rs`、`mm_util.rs`
+* 用户拷贝与通用适配：`user_copy.rs`、`user_copy/{abi,value,path}.rs`、`fallible_buf.rs`、`vfs_util.rs`、`mm_util.rs`
 * 新增调用流程：[`adding-a-syscall.md`](../offline-development/adding-a-syscall.md)

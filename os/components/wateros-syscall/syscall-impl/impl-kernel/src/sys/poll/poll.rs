@@ -10,7 +10,7 @@ use crate::poll_engine::{PollDeadline, do_poll_with_deadline};
 pub(crate) fn sys_poll(args: SyscallArgs) -> UserRet {
     let fds_ptr = args.arg(0);
     let nfds = args.arg(1);
-    let timeout_ms = args.arg(2) as isize;
+    let timeout_ms = args.arg(2) as i32 as isize;
     let deadline = match PollDeadline::from_poll_millis(timeout_ms) {
         Ok(d) => d,
         Err(e) => return UserRet::from_error(e),

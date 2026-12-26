@@ -9,6 +9,10 @@ use alloc::{boxed::Box, sync::Arc};
 
 use api_v0::{ErrNo, SyscallArgs, UserRet};
 use spin::Mutex;
+use super::interval::UserItimerSpec;
+use ipc::signal::IntervalTimerSpec;
+#[cfg(any(test, feature = "self_test"))]
+use crate::user_copy::UserTimespec;
 use vfs::{
     api::{
         VfsCopyProgress, VfsError, VfsIoHandle, VfsMetadata, VfsNodeType, VfsPreparedRead,
@@ -31,22 +35,6 @@ const TFD_NONBLOCK : usize = 0o0004000;
 const TFD_CLOEXEC : usize = 0o2000000;
 
 const POLLIN : i16 = 0x001;
-
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-struct UserTimespec {
-    sec : isize,
-    nsec : isize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-struct UserItimerSpec {
-    interval : UserTimespec,
-    value : UserTimespec,
-}
-
-const _ : () = assert!(core::mem::size_of::<UserItimerSpec>() == 32);
 
 #[derive(Clone, Copy)]
 enum TimerFdClock {
@@ -116,12 +104,10 @@ impl TimerFdInner {
     }
 
     fn remaining_spec(&self, now_ns : u128) -> UserItimerSpec {
-        UserItimerSpec { interval : ns_to_timespec(self.interval_ns),
-                         value : ns_to_timespec(self.next_expiration_ns
-                                                    .map(|deadline| {
-                                                        deadline.saturating_sub(now_ns)
-                                                    })
-                                                    .unwrap_or(0)) }
+        UserItimerSpec::from(IntervalTimerSpec {
+            interval_ns : self.interval_ns,
+            value_ns : self.next_expiration_ns.map_or(0, |deadline| deadline.saturating_sub(now_ns)),
+        })
     }
 }
 
@@ -231,10 +217,9 @@ impl TimerFdState {
            })
     }
 
-    fn settime(&self, requested : UserItimerSpec, absolute : bool) -> VfsResult<UserItimerSpec> {
+    fn settime(&self, requested : IntervalTimerSpec, absolute : bool) -> VfsResult<UserItimerSpec> {
         let now = self.clock.now_ns()?;
-        let interval_ns = timespec_to_ns(requested.interval).map_err(|_| VfsError::InvalidPath)?;
-        let value_ns = timespec_to_ns(requested.value).map_err(|_| VfsError::InvalidPath)?;
+        let IntervalTimerSpec { interval_ns, value_ns } = requested;
         let old = {
             let mut inner = self.inner.lock();
             inner.refresh(now);
@@ -422,13 +407,10 @@ pub(crate) fn sys_timerfd_settime(args : SyscallArgs) -> UserRet {
     if new_value_ptr == 0 {
         return UserRet::from_error(ErrNo::EFAULT);
     }
-    let requested = match copy_from_user_struct::<UserItimerSpec>(new_value_ptr) {
+    let requested = match copy_from_user_struct::<UserItimerSpec>(new_value_ptr).and_then(UserItimerSpec::decode) {
         Ok(spec) => spec,
         Err(error) => return UserRet::from_error(error),
     };
-    if timespec_to_ns(requested.interval).is_err() || timespec_to_ns(requested.value).is_err() {
-        return UserRet::from_error(ErrNo::EINVAL);
-    }
     let result = vfs::fd::with_current_io(timer_fd, |handle| {
         let timer = handle.as_any().downcast_ref::<TimerFdHandle>()
                           .ok_or(VfsError::InvalidPath)?;
@@ -466,19 +448,6 @@ pub(crate) fn sys_timerfd_gettime(args : SyscallArgs) -> UserRet {
     }
 }
 
-fn timespec_to_ns(value : UserTimespec) -> Result<u128, ErrNo> {
-    if value.sec < 0 || value.nsec < 0 || value.nsec >= 1_000_000_000 {
-        return Err(ErrNo::EINVAL);
-    }
-    Ok((value.sec as u128).saturating_mul(1_000_000_000)
-                              .saturating_add(value.nsec as u128))
-}
-
-fn ns_to_timespec(ns : u128) -> UserTimespec {
-    UserTimespec { sec : isize::try_from(ns / 1_000_000_000).unwrap_or(isize::MAX),
-                   nsec : (ns % 1_000_000_000) as isize }
-}
-
 #[cfg(feature = "self_test")]
 pub(crate) fn self_test() {
     let mut periodic = TimerFdInner::new(false);
@@ -494,9 +463,9 @@ pub(crate) fn self_test() {
     assert_eq!(one_shot.pending_expirations, 1);
     assert_eq!(one_shot.next_expiration_ns, None);
 
-    assert_eq!(timespec_to_ns(UserTimespec { sec : 1, nsec : 2 }),
+    assert_eq!(UserTimespec { sec : 1, nsec : 2 }.duration_ns(),
                Ok(1_000_000_002));
-    assert_eq!(timespec_to_ns(UserTimespec { sec : -1, nsec : 0 }),
+    assert_eq!(UserTimespec { sec : -1, nsec : 0 }.duration_ns(),
                Err(ErrNo::EINVAL));
 }
 
@@ -525,9 +494,9 @@ mod tests {
 
     #[test]
     fn timespec_validation_matches_linux_bounds() {
-        assert_eq!(timespec_to_ns(UserTimespec { sec : 1, nsec : 2 }), Ok(1_000_000_002));
-        assert_eq!(timespec_to_ns(UserTimespec { sec : -1, nsec : 0 }), Err(ErrNo::EINVAL));
-        assert_eq!(timespec_to_ns(UserTimespec { sec : 0, nsec : 1_000_000_000 }),
+        assert_eq!(UserTimespec { sec : 1, nsec : 2 }.duration_ns(), Ok(1_000_000_002));
+        assert_eq!(UserTimespec { sec : -1, nsec : 0 }.duration_ns(), Err(ErrNo::EINVAL));
+        assert_eq!(UserTimespec { sec : 0, nsec : 1_000_000_000 }.duration_ns(),
                    Err(ErrNo::EINVAL));
     }
 }

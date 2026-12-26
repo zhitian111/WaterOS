@@ -68,11 +68,11 @@ fn ioctl_req(raw: usize) -> u32 {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxFbBitfield { offset : u32, length : u32, msb_right : u32 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxFbFixScreenInfo {
     id : [u8; 16],
     smem_start : usize,
@@ -83,16 +83,19 @@ struct LinuxFbFixScreenInfo {
     xpanstep : u16,
     ypanstep : u16,
     ywrapstep : u16,
+    _pad_pan : u16,
     line_length : u32,
+    _pad_length : u32,
     mmio_start : usize,
     mmio_len : u32,
     accel : u32,
     capabilities : u16,
     reserved : [u16; 2],
+    _pad_tail : u16,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxFbVarScreenInfo {
     xres : u32,
     yres : u32,
@@ -129,7 +132,7 @@ const _ : () = assert!(core::mem::size_of::<LinuxFbFixScreenInfo>() == 80);
 const _ : () = assert!(core::mem::size_of::<LinuxFbVarScreenInfo>() == 160);
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct WosFramebufferRegion {
     x : u32,
     y : u32,
@@ -190,6 +193,9 @@ fn framebuffer_ioctl(fd : usize,
                                              xpanstep : 0,
                                              ypanstep : 0,
                                              ywrapstep : 0,
+                                             _pad_pan : 0,
+                                             _pad_length : 0,
+                                             _pad_tail : 0,
                                              line_length : info.stride.min(u32::MAX as usize) as u32,
                                              mmio_start : 0,
                                              mmio_len : 0,
@@ -244,11 +250,11 @@ fn framebuffer_ioctl(fd : usize,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxInputId { bustype : u16, vendor : u16, product : u16, version : u16 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxInputAbsInfo {
     value : i32,
     minimum : i32,
@@ -329,7 +335,7 @@ fn evdev_ioctl(request : u32, argp : usize, info : VfsInputDeviceInfo) -> UserRe
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxWinSize {
     ws_row: u16,
     ws_col: u16,
@@ -340,7 +346,7 @@ struct LinuxWinSize {
 const NCCS: usize = tty::NCCS;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxTermios {
     c_iflag: u32,
     c_oflag: u32,

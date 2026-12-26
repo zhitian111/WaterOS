@@ -18,6 +18,9 @@ pub use wateros_task::wait_queue::WaitQueueRequeueResult;
 
 use wateros_task::wait_queue::WaitQueue as TaskWaitQueue;
 
+mod interruptible;
+pub use interruptible::sleep_interruptible_for_ticks;
+
 /// `DATA:` IPC 侧对任务等待队列的零额外状态包装。
 ///
 /// `SMP:` `wake_*` 只委托 task scheduler；被唤醒任务的目标 CPU 与 IPI 由 scheduler 决定。
@@ -94,6 +97,21 @@ impl WaitQueue {
     ) -> TaskWaitResult {
         self.inner
             .wait_current_while_for_ticks(timeout_ticks, condition)
+    }
+
+    /// 可中断条件等待。None 表示无限，Some(0) 立即超时。
+    /// 在 scheduler 临界区先复查对象，再检查未屏蔽信号。闭包不得访问用户内存或调度。
+    pub fn wait_interruptible_while(
+        &self,
+        timeout: Option<TaskTick>,
+        condition: impl FnOnce() -> bool,
+    ) -> TaskWaitResult {
+        interruptible::wait(
+            self.wait_target(),
+            wateros_task::current_task_id(),
+            timeout,
+            condition,
+        )
     }
 
     /// 唤醒一个等待中的任务，并返回被唤醒的任务号。

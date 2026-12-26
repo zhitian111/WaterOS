@@ -1,6 +1,6 @@
 # Task-backed IPC WaitQueue 手册
 
-[IPC 总览](../../../README.md) · [Task 调度器](../../../../wateros-task/task-scheduler/README.md)
+[IPC 总览](../../../README.md) · [Task 调度器](../../../../wateros-task/task-scheduler/readme.md)
 
 本实现是 `wateros_task::WaitQueue` 的零额外状态、`Clone + Copy` 包装。它只保存一个底层 `WaitQueueId`；waiter、task state、timeout 与远端 runqueue 的唯一真相都在 task scheduler。IPC 对象可维护 futex key/bitset 等业务索引，但不能建立第二份“谁处于 Blocking”的权威表。
 

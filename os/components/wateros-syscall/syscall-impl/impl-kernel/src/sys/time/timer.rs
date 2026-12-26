@@ -9,14 +9,14 @@ use api_v0::UserRet;
 use ipc::signal::IntervalTimerSpec;
 use spin::Mutex;
 
-use crate::user_copy::{copy_from_user_struct, copy_to_user_struct};
+use crate::user_copy::{UserTimeVal, copy_from_user_struct, copy_to_user_struct};
 
 const RUSAGE_CHILDREN : isize = -1;
 const RUSAGE_SELF : isize = 0;
 const RUSAGE_THREAD : isize = 1;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserTms {
     utime : isize,
     stime : isize,
@@ -25,21 +25,7 @@ struct UserTms {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct UserTimeVal {
-    pub(crate) sec : isize,
-    pub(crate) usec : isize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct UserTimespec {
-    sec : isize,
-    nsec : isize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserITimerVal {
     interval : UserTimeVal,
     value : UserTimeVal,
@@ -47,7 +33,7 @@ struct UserITimerVal {
 
 /// Linux LP64 `struct rusage` 布局。
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 pub(crate) struct UserRUsage {
     pub(crate) utime : UserTimeVal,
     pub(crate) stime : UserTimeVal,
@@ -187,24 +173,16 @@ pub(crate) fn sys_getrusage(args : SyscallArgs) -> UserRet {
     }
 }
 
-fn valid_timeval(tv : UserTimeVal) -> bool { tv.sec >= 0 && tv.usec >= 0 && tv.usec < 1_000_000 }
-
-fn timeval_to_ns(tv : UserTimeVal) -> u128 {
-    (tv.sec as u128).saturating_mul(1_000_000_000)
-                    .saturating_add((tv.usec as u128).saturating_mul(1_000))
+impl UserITimerVal {
+    fn decode(self) -> Result<IntervalTimerSpec, ErrNo> {
+        Ok(IntervalTimerSpec { interval_ns : self.interval.duration_ns()?,
+                               value_ns : self.value.duration_ns()? })
+    }
 }
 
 fn timer_spec_to_user(spec : IntervalTimerSpec) -> UserITimerVal {
-    fn ns_to_timeval_ceil(ns : u128) -> UserTimeVal {
-        if ns == 0 {
-            return UserTimeVal::default();
-        }
-        let usec = ns.saturating_add(999) / 1_000;
-        UserTimeVal { sec : (usec / 1_000_000) as isize,
-                      usec : (usec % 1_000_000) as isize }
-    }
-    UserITimerVal { interval : ns_to_timeval_ceil(spec.interval_ns),
-                    value : ns_to_timeval_ceil(spec.value_ns) }
+    UserITimerVal { interval : UserTimeVal::from_remaining_ns(spec.interval_ns),
+                    value : UserTimeVal::from_remaining_ns(spec.value_ns) }
 }
 
 pub(crate) fn sys_setitimer(args : SyscallArgs) -> UserRet {
@@ -218,13 +196,10 @@ pub(crate) fn sys_setitimer(args : SyscallArgs) -> UserRet {
     if new_value == 0 {
         return UserRet::from_error(ErrNo::EFAULT);
     }
-    let value = match copy_from_user_struct::<UserITimerVal>(new_value) {
-        Ok(value) => value,
-        Err(e) => return UserRet::from_error(e),
+    let spec = match copy_from_user_struct::<UserITimerVal>(new_value).and_then(UserITimerVal::decode) {
+        Ok(spec) => spec,
+        Err(error) => return UserRet::from_error(error),
     };
-    if !valid_timeval(value.interval) || !valid_timeval(value.value) {
-        return UserRet::from_error(ErrNo::EINVAL);
-    }
     let snapshot = match crate::sys::ipc::signal::ensure_current_signal_state() {
         Ok(snapshot) => snapshot,
         Err(error) => return UserRet::from_error(error),
@@ -233,8 +208,6 @@ pub(crate) fn sys_setitimer(args : SyscallArgs) -> UserRet {
         Ok(now) => now,
         Err(_) => return UserRet::from_error(ErrNo::EIO),
     };
-    let spec = IntervalTimerSpec { interval_ns : timeval_to_ns(value.interval),
-                                   value_ns : timeval_to_ns(value.value) };
     if old_value != 0 {
         if let Err(error) = copy_to_user_struct(old_value, &UserITimerVal::default()) {
             return UserRet::from_error(error);

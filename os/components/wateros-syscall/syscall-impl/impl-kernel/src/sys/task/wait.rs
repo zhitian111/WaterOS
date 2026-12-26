@@ -1,5 +1,4 @@
 //! 等待子进程状态变化并写回 waitpid 或 waitid 结果。
-use alloc::vec::Vec;
 
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
@@ -8,10 +7,9 @@ use task::ProcessId;
 
 use crate::sys::task::rlimit::RLIMIT_CORE;
 use crate::sys::time::timer::{
-    account_child_cpu, child_cpu_from_exited, write_child_rusage,
-    write_zero_rusage, ChildCpuTicks,
+    account_child_cpu, child_cpu_from_exited, write_child_rusage, write_zero_rusage, ChildCpuTicks,
 };
-use crate::user_copy::copy_to_user_struct;
+use crate::user_copy::{copy_to_user_struct, UserSigInfo};
 
 /// 等待目标类型：任意子进程、指定进程组、或特定进程。
 #[derive(Clone, Copy)]
@@ -45,28 +43,6 @@ const WAITID_P_PGID : i32 = 2;
 const WAITID_P_PIDFD : i32 = 3;
 const SIGCHLD : i32 = 17;
 const CLD_EXITED : i32 = 1;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UserSigInfo {
-    signo : i32,
-    errno : i32,
-    code : i32,
-    pad : i32,
-    payload : [u8; 112],
-}
-
-const _ : () = assert!(core::mem::size_of::<UserSigInfo>() == 128);
-
-impl UserSigInfo {
-    fn for_signal(sig : usize) -> Self {
-        Self { signo : sig as i32,
-               errno : 0,
-               code : 0,
-               pad : 0,
-               payload : [0; 112] }
-    }
-}
 
 /// 信号终止进程的 wait(2) 编码：负值表示被信号杀死，低 7 位为信号号，bit7 为 core dump。
 pub(crate) fn signal_terminate_exit_code(signal : usize, task_id : usize) -> isize {
@@ -125,169 +101,57 @@ fn user_siginfo_exited(pid : task::ProcessId, exit_code : isize) -> UserSigInfo 
         // 写入的 int status 才使用高 8 位编码。
         ((exit_code as i32) & 0xFF, CLD_EXITED)
     };
-    #[repr(C)]
-    struct SigchldFields {
-        pid : i32,
-        uid : u32,
-        status : i32,
-        utime : isize,
-        stime : isize,
-    }
-    let fields = SigchldFields { pid : pid.raw() as i32,
-                                 uid : 0,
-                                 status,
-                                 utime : 0,
-                                 stime : 0 };
-    let mut info = UserSigInfo::for_signal(SIGCHLD as usize);
-    info.code = code;
-    unsafe {
-        core::ptr::copy_nonoverlapping(&fields as *const SigchldFields as *const u8,
-                                       info.payload
-                                           .as_mut_ptr(),
-                                       core::mem::size_of::<SigchldFields>());
-    }
-    info
+    user_siginfo_child(pid, code, status)
 }
 
 fn user_siginfo_stopped(pid : task::ProcessId, signo : u8) -> UserSigInfo {
-    #[repr(C)]
-    struct SigchldFields {
-        pid : i32,
-        uid : u32,
-        status : i32,
-        utime : isize,
-        stime : isize,
-    }
-    let fields = SigchldFields { pid : pid.raw() as i32,
-                                 uid : 0,
-                                 // waitid.si_status 是原始 stop signal；wait4 的 status
-                                 // 才编码为 (signal << 8) | 0x7f。
-                                 status : signo as i32,
-                                 utime : 0,
-                                 stime : 0 };
-    let mut info = UserSigInfo::for_signal(SIGCHLD as usize);
-    info.code = CLD_STOPPED;
-    unsafe {
-        core::ptr::copy_nonoverlapping(&fields as *const SigchldFields as *const u8,
-                                       info.payload
-                                           .as_mut_ptr(),
-                                       core::mem::size_of::<SigchldFields>());
-    }
-    info
+    user_siginfo_child(pid, CLD_STOPPED, signo as i32)
 }
 
 fn user_siginfo_continued(pid : task::ProcessId) -> UserSigInfo {
-    #[repr(C)]
-    struct SigchldFields {
-        pid : i32,
-        uid : u32,
-        status : i32,
-        utime : isize,
-        stime : isize,
-    }
-    let fields = SigchldFields { pid : pid.raw() as i32,
-                                 uid : 0,
-                                 // CLD_CONTINUED 配套的 waitid.si_status 为 SIGCONT；
-                                 // 0xffff 是 wait4/waitpid 的 WIFCONTINUED status 编码。
-                                 status : ipc::signal::SIGCONT as i32,
-                                 utime : 0,
-                                 stime : 0 };
+    user_siginfo_child(pid,
+                       CLD_CONTINUED,
+                       ipc::signal::SIGCONT as i32)
+}
+
+/// waitid 需要原始信号或退出状态。uid、对齐间隙与两个 CPU 时间字段沿用零值。
+fn user_siginfo_child(pid : task::ProcessId, code : i32, status : i32) -> UserSigInfo {
     let mut info = UserSigInfo::for_signal(SIGCHLD as usize);
-    info.code = CLD_CONTINUED;
-    unsafe {
-        core::ptr::copy_nonoverlapping(&fields as *const SigchldFields as *const u8,
-                                       info.payload
-                                           .as_mut_ptr(),
-                                       core::mem::size_of::<SigchldFields>());
-    }
+    info.code = code;
+    info.payload[..4].copy_from_slice(&(pid.raw() as i32).to_ne_bytes());
+    info.payload[8..12].copy_from_slice(&status.to_ne_bytes());
     info
 }
 
-fn finish_wait_process_result(parent_pid : task::ProcessId,
-                              pid : task::ProcessId,
-                              exited_tasks : Vec<task::ExitedTask>,
-                              exit_code_ptr : usize,
-                              rusage_ptr : usize)
-                              -> UserRet {
-    let Some(status_task) = exited_tasks.first() else {
-        return UserRet::from_error(ErrNo::ECHILD);
-    };
-    match write_exit_code(exit_code_ptr, status_task.exit_code) {
-        Ok(()) => {}
-        Err(e) => return UserRet::from_error(e),
-    }
-    let child_cpu = child_cpu_from_exited(&exited_tasks);
-    if let Err(e) = write_child_rusage(rusage_ptr, child_cpu) {
-        return UserRet::from_error(e);
-    }
-    account_child_cpu(parent_pid, child_cpu);
-    for exited in &exited_tasks {
-        super::resources::reap(exited.id);
-    }
-    UserRet::from_success(pid.raw())
-}
-
-fn finish_waitid_process_result(parent_pid : task::ProcessId,
-                                pid : task::ProcessId,
-                                exited_tasks : Vec<task::ExitedTask>,
-                                siginfo_ptr : usize,
-                                rusage_ptr : usize)
-                                -> UserRet {
-    let Some(status_task) = exited_tasks.first() else {
-        return UserRet::from_error(ErrNo::ECHILD);
-    };
-    if siginfo_ptr != 0 {
-        let info = user_siginfo_exited(pid, status_task.exit_code);
-        if let Err(e) = copy_to_user_struct(siginfo_ptr, &info) {
-            return UserRet::from_error(e);
-        }
-    }
-    let child_cpu = child_cpu_from_exited(&exited_tasks);
-    if let Err(e) = write_child_rusage(rusage_ptr, child_cpu) {
-        return UserRet::from_error(e);
-    }
-    account_child_cpu(parent_pid, child_cpu);
-    for exited in &exited_tasks {
-        super::resources::reap(exited.id);
-    }
-    UserRet::from_success(0)
-}
-
-/// 以 `WNOWAIT` 方式读取退出事件，不消费 zombie，也不把其 CPU 时间计入父进程。
-///
-/// Linux 允许调用方随后再次用 `waitid`/`wait4` 取得同一个退出事件。因而这里不能
-/// 调用 `reap_exited_process`，更不能提前释放 task、凭证和地址空间等 reap 阶段资源。
-fn finish_waitid_exited_nowait_result(child : task::ProcessSnapshot,
-                                      siginfo_ptr : usize,
-                                      rusage_ptr : usize)
-                                      -> UserRet {
+/// 普通等待一旦消费 zombie，就必须在任何可能失败的用户复制前记账并释放其余绑定。
+/// WNOWAIT 只读取调度统计。两种等待均以进程的最终退出码为准，不能取首个线程的退出码。
+fn collect_exited_child(parent_pid : ProcessId,
+                        child : &task::ProcessSnapshot,
+                        nowait : bool)
+                        -> Option<(isize, ChildCpuTicks)> {
     let task::ProcessState::Exited(exit_code) = child.state else {
-        return UserRet::from_error(ErrNo::ECHILD);
+        return None;
     };
-    let info = user_siginfo_exited(child.pid, exit_code);
-    if let Err(error) = copy_to_user_struct(siginfo_ptr, &info) {
-        return UserRet::from_error(error);
+    if nowait {
+        let ticks = task::task_ids_for_process(child.pid)?.into_iter()
+                                                          .filter_map(task::task_snapshot)
+                                                          .map(|snapshot| {
+                                                              snapshot.stats
+                                                                      .tick_count
+                                                              as isize
+                                                          })
+                                                          .sum();
+        return Some((exit_code,
+                     ChildCpuTicks { utime : ticks,
+                                     stime : ticks }));
     }
-
-    // zombie 的调度器 TCB 尚未 reap，可以只读其最终 tick 统计。保持与普通 reap
-    // 路径相同的当前记账口径，但不调用 account_child_cpu，避免后续真正 reap 时重复累计。
-    let ticks = task::task_ids_for_process(child.pid).unwrap_or_default()
-                                                     .into_iter()
-                                                     .filter_map(task::task_snapshot)
-                                                     .map(|snapshot| {
-                                                         snapshot.stats
-                                                                 .tick_count
-                                                         as isize
-                                                     })
-                                                     .sum();
-    if let Err(error) = write_child_rusage(rusage_ptr, ChildCpuTicks { utime:
-                                                                           ticks,
-                                                                       stime:
-                                                                           ticks })
-    {
-        return UserRet::from_error(error);
+    let exited = task::reap_exited_process(child.pid)?;
+    let child_cpu = child_cpu_from_exited(&exited);
+    account_child_cpu(parent_pid, child_cpu);
+    for member in exited {
+        super::resources::reap(member.id);
     }
-    UserRet::from_success(0)
+    Some((exit_code, child_cpu))
 }
 
 fn finish_waitid_stopped_result(pid : task::ProcessId,
@@ -464,15 +328,20 @@ fn wait_for_child(parent_pid : task::ProcessId,
                   -> UserRet {
     loop {
         if let Some(child) = find_exited_child_for_wait(parent_pid, target) {
-            let Some(exited) = task::reap_exited_process(child.pid) else {
+            let Some((exit_code, cpu)) = collect_exited_child(parent_pid, &child, false) else {
                 if task::process_snapshot(child.pid).is_some() {
                     task::yield_now();
                     continue;
                 }
                 return UserRet::from_error(ErrNo::ECHILD);
             };
-            return finish_wait_process_result(parent_pid, child.pid, exited, status_ptr,
-                                              rusage_ptr);
+            return match write_exit_code(status_ptr, exit_code).and_then(|()| {
+                                                                   write_child_rusage(rusage_ptr,
+                                                                                      cpu)
+                                                               }) {
+                Ok(()) => UserRet::from_success(child.pid.raw()),
+                Err(error) => UserRet::from_error(error),
+            };
         }
         if want_stopped {
             if let Some(child) = find_stopped_child_for_wait(parent_pid, target) {
@@ -529,21 +398,20 @@ fn waitid_for_child(parent_pid : task::ProcessId,
     loop {
         if want_exited {
             if let Some(child) = find_exited_child_for_wait(parent_pid, target) {
-                if nowait {
-                    return finish_waitid_exited_nowait_result(child, siginfo_ptr, rusage_ptr);
-                }
-                let Some(exited) = task::reap_exited_process(child.pid) else {
+                let Some((exit_code, cpu)) = collect_exited_child(parent_pid, &child, nowait)
+                else {
                     if task::process_snapshot(child.pid).is_some() {
                         task::yield_now();
                         continue;
                     }
                     return UserRet::from_error(ErrNo::ECHILD);
                 };
-                return finish_waitid_process_result(parent_pid,
-                                                    child.pid,
-                                                    exited,
-                                                    siginfo_ptr,
-                                                    rusage_ptr);
+                let info = user_siginfo_exited(child.pid, exit_code);
+                return match copy_to_user_struct(siginfo_ptr, &info)
+                    .and_then(|()| write_child_rusage(rusage_ptr, cpu)) {
+                    Ok(()) => UserRet::from_success(0),
+                    Err(error) => UserRet::from_error(error),
+                };
             }
         }
         if want_stopped {

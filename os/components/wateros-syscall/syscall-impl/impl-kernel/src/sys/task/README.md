@@ -14,6 +14,7 @@ SMP 下子任务提前运行。
 | `resources.rs` | 创建事务、继承、失败回滚、执行时清理、线程退出和回收。 |
 | `execve.rs` | ELF 替换、线程组收敛、CLOEXEC 和地址空间切换。 |
 | `task.rs` / `wait.rs` | exit、wait4/waitid、资源回收与 SIGCHLD。 |
+| `seccomp.rs` | WaterOS 私有进程调用限制。`0x100` 启用限制，`0x101` 返回 EOPNOTSUPP。没有 Linux BPF 过滤能力。 |
 | `process.rs` | PID/TID、进程组、会话和 set_tid_address。 |
 | `sched.rs` / `priority.rs` / `ioprio.rs` | policy、affinity、nice、I/O priority。 |
 | `rlimit.rs` | rlimit/umask 读写及目标进程权限。 |
@@ -32,7 +33,9 @@ SMP 下子任务提前运行。
 ## 生命周期与锁
 
 `clone.rs::create_child` 先创建尚未入队的调度实体。`resources::PendingChild` 从此处接管失败回滚。
-成功继承资源、写入 TID、安装可选 pidfd 并更新 cgroup 后，只有 `publish` 可以让子任务入队。
+成功继承资源和写入 TID 后，父任务可预留一个 pidfd 编号。编号回写与 cgroup 更新都成功后，
+VFS 才一次发布句柄和 CLOEXEC。任一步失败均撤销原表中的预留，随后回滚未发布子任务。
+最后由 `publish` 让子任务入队。
 vfork 父任务在发布后等待子任务 exec 或退出。
 
 | 标志 | 共享范围 |
@@ -59,9 +62,11 @@ vfork 父任务在发布后等待子任务 exec 或退出。
 状态：退出进程仍保留为 zombie，CPU 时间不计入父进程，后续 `waitid`/`wait4` 可以再次观察并完成回收。
 其 `si_status` 使用原始退出码或信号号，`si_code` 区分
 `CLD_EXITED/KILLED/DUMPED/STOPPED/CONTINUED`，不能复用 wait4 的 status 位编码。
-用户指针写入成功后才消费事件或 reap，因此 `EFAULT` 不会让父进程永久丢失子状态。默认 disposition
-的 SIGCHLD 不打断等待；捕获信号则按 handler 的 `SA_RESTART` 与 syscall restart 表决定重启或返回
-`EINTR`。
+`wait4` 和普通 `waitid` 消费退出事件后，先累计子进程 CPU 时间并释放所有线程的残留状态，
+再复制 status、siginfo 和 rusage。此时复制失败会返回 `EFAULT`，同一退出事件不能再次消费。
+`WNOWAIT` 不消费退出事件，停止和继续事件也只在用户写入完成后消费，复制失败时可重试。
+默认处置的 SIGCHLD 不打断等待。捕获信号时按 handler 的 `SA_RESTART` 与 syscall restart 表
+决定重启或返回 `EINTR`。
 
 ### exit 与 reap 的资源边界
 

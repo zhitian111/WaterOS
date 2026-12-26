@@ -10,8 +10,13 @@
 #include <sys/shm.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/times.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#ifndef CLONE_PIDFD
+#define CLONE_PIDFD 0x00001000
+#endif
 
 static _Alignas(16) unsigned char stack[128 * 1024];
 static volatile int visible;
@@ -64,6 +69,73 @@ static void check_rollback(void) {
     CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
 }
 
+static void check_pidfd(void) {
+    int candidate = dup(STDOUT_FILENO);
+    CHECK(candidate >= 0 && close(candidate) == 0);
+    for (int shared_files = 0; shared_files <= 1; ++shared_files) {
+        int flags = CLONE_PIDFD | SIGCHLD | (shared_files ? CLONE_FILES : 0);
+        long child = syscall(SYS_clone, flags, 0, (void *)4096, 0, 0);
+        if (!child) _exit(90);
+        CHECK(child == -1 && errno == EFAULT);
+        CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+        CHECK(fcntl(candidate, F_GETFD) == -1 && errno == EBADF);
+        int fd = -1;
+        child = syscall(SYS_clone, flags, 0, &fd, 0, 0);
+        if (!child) {
+            int state = fcntl(candidate, F_GETFD);
+            int ok = shared_files ? state == FD_CLOEXEC : state == -1 && errno == EBADF;
+            _exit(ok ? 0 : 1);
+        }
+        CHECK(child > 0 && fd == candidate && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+        reap(child);
+        CHECK(close(fd) == 0);
+    }
+}
+
+/* Make a lost child-CPU update observable even on a tick-based scheduler. */
+static void run_until_accounted(void) {
+    for (int i = 0; i < 10000; ++i) {
+        struct tms cpu;
+        CHECK(times(&cpu) != (clock_t)-1);
+        if (cpu.tms_utime || cpu.tms_stime) return;
+        for (volatile int j = 0; j < 10000; ++j) {}
+    }
+    CHECK(0 && "no scheduler ticks");
+}
+
+static void check_wait_faults(void) {
+    void *fault = (void *)4096;
+    for (int which = 0; which < 4; ++which) {
+        struct tms before, after;
+        CHECK(times(&before) != (clock_t)-1);
+        pid_t child = fork();
+        CHECK(child >= 0);
+        if (!child) {
+            if (!which) run_until_accounted();
+            _exit(13);
+        }
+        siginfo_t info;
+        CHECK(syscall(SYS_waitid, P_PID, child, fault, WEXITED | WNOWAIT, NULL) == -1
+              && errno == EFAULT);
+        CHECK(waitid(P_PID, child, &info, WEXITED | WNOWAIT) == 0);
+        CHECK(info.si_pid == child && info.si_status == 13);
+        CHECK(times(&after) != (clock_t)-1);
+        CHECK(before.tms_cutime == after.tms_cutime && before.tms_cstime == after.tms_cstime);
+        int status;
+        long result;
+        if (which < 2) {
+            result = syscall(SYS_wait4, child, which ? &status : fault, 0, which ? fault : NULL);
+        } else {
+            result = syscall(SYS_waitid, P_PID, child, which == 2 ? fault : &info, WEXITED,
+                             which == 2 ? NULL : fault);
+        }
+        CHECK(result == -1 && errno == EFAULT);
+        CHECK(waitpid(child, NULL, WNOHANG) == -1 && errno == ECHILD);
+        CHECK(times(&after) != (clock_t)-1);
+        if (!which) CHECK(after.tms_cutime + after.tms_cstime > before.tms_cutime + before.tms_cstime);
+    }
+}
+
 static void *worker(void *value) {
     CHECK(umask(0033) == 0022);
     return value;
@@ -105,6 +177,8 @@ int main(void) {
     CHECK(segment != (void *)-1);
     *segment = 10;
     check_rollback();
+    check_pidfd();
+    check_wait_faults();
     check_undo();
     check_threads();
     check_shared(0);

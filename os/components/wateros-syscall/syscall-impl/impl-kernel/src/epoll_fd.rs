@@ -10,10 +10,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use api_v0::ErrNo;
 use spin::Mutex;
-use vfs::api::{VfsIoHandle, VfsMetadata, VfsNodeType, VfsResourceKind, VfsResult};
+use vfs::api::{
+    VfsIoHandle, VfsMetadata, VfsNodeType, VfsPollSnapshot, VfsResourceKind, VfsResult,
+};
 use vfs::fd::{FdIoLease, WeakFdIoLease};
 
-use crate::poll_engine::{poll_revents_lease, POLLIN, POLLNVAL};
+use crate::poll_engine::{poll_snapshot_lease, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT};
 use crate::vfs_util::vfs_error_to_errno;
 
 static NEXT_EPOLL_INODE : AtomicU64 = AtomicU64::new(1);
@@ -29,9 +31,30 @@ pub(crate) struct EpollInterest {
     nested : Option<Weak<Mutex<EpollInstance>>>,
     pub events : u32,
     pub data : u64,
-    pub edge_ready : bool,
+    pub edge_state : VfsPollSnapshot,
+    delivering : bool,
     pub oneshot_armed : bool,
     revision : u64,
+}
+
+impl EpollInterest {
+    /// 查询和消费必须分离。嵌套 epoll 的 poll 只能观察，不得领取子事件。
+    pub(crate) fn observe(&self, target : &FdIoLease) -> Option<(VfsPollSnapshot, u32)> {
+        let requested = epoll_to_poll_events(self.events);
+        let mut snapshot = poll_snapshot_lease(target, requested);
+        if snapshot.revents & POLLNVAL != 0 {
+            return None;
+        }
+        snapshot.revents &= requested | POLLERR | POLLHUP;
+        let triggered =
+            self.events & EPOLLET == 0 || snapshot.has_new_events(self.edge_state, POLLIN, POLLOUT);
+        let events = if triggered {
+            poll_to_epoll_events(snapshot.revents)
+        } else {
+            0
+        };
+        Some((snapshot, events))
+    }
 }
 
 pub(crate) struct EpollInstance {
@@ -46,6 +69,7 @@ impl EpollInstance {
         self.prune();
         self.interests
             .iter()
+            .filter(|(_, interest)| interest.oneshot_armed && !interest.delivering)
             .map(|(&key, interest)| (key, interest.clone()))
             .collect()
     }
@@ -58,15 +82,52 @@ impl EpollInstance {
             });
     }
 
-    /// 等待期间可能发生 MOD、DEL 或重新 ADD，过期的扫描不得覆盖新注册。
-    pub(crate) fn commit(&mut self, key : Key, interest : &EpollInterest) {
+    /// 多个 waiter 可能同时在无锁状态下扫描。先领取，再在实例锁外复制到用户。
+    pub(crate) fn claim(&mut self, key : Key, interest : &EpollInterest) -> bool {
+        let Some(slot) = self.interests
+                             .get_mut(&key)
+        else {
+            return false;
+        };
+        if slot.revision != interest.revision || slot.delivering || !slot.oneshot_armed {
+            return false;
+        }
+        slot.delivering = true;
+        true
+    }
+
+    /// 仅回滚自己领取的旧注册。MOD、DEL 或重新 ADD 都会使旧领取失效。
+    pub(crate) fn cancel(&mut self, key : Key, interest : &EpollInterest) {
         if let Some(slot) = self.interests
                                 .get_mut(&key)
         {
             if slot.revision == interest.revision {
-                slot.oneshot_armed = interest.oneshot_armed;
-                slot.edge_ready = interest.edge_ready;
+                slot.delivering = false;
             }
+        }
+    }
+
+    /// 未交付的下降沿也要记录，但不能覆盖另一个 waiter 已领取的事件。
+    pub(crate) fn commit(&mut self,
+                         key : Key,
+                         interest : &EpollInterest,
+                         snapshot : VfsPollSnapshot,
+                         delivered : bool) {
+        let Some(slot) = self.interests
+                             .get_mut(&key)
+        else {
+            return;
+        };
+        if slot.revision != interest.revision || slot.delivering != delivered {
+            return;
+        }
+        self.revision = self.revision
+                            .wrapping_add(1);
+        slot.revision = self.revision;
+        slot.delivering = false;
+        slot.edge_state = snapshot;
+        if delivered && slot.events & EPOLLONESHOT != 0 {
+            slot.oneshot_armed = false;
         }
     }
 }
@@ -154,7 +215,9 @@ pub(crate) fn control(instance : &Instance,
                                           event.events,
                                       data:
                                           event.data,
-                                      edge_ready:
+                                      edge_state:
+                                          VfsPollSnapshot::default(),
+                                      delivering:
                                           false,
                                       oneshot_armed:
                                           true,
@@ -194,17 +257,14 @@ impl VfsIoHandle for EpollHandle {
                             .lock()
                             .snapshot();
         for (_, interest) in interests {
-            if !interest.oneshot_armed {
-                continue;
-            }
             let Some(lease) = interest.target
                                       .upgrade()
             else {
                 continue;
             };
-            let revents = poll_revents_lease(&lease,
-                                             epoll_to_poll_events(interest.events));
-            if revents != 0 && revents & POLLNVAL == 0 {
+            if interest.observe(&lease)
+                       .is_some_and(|(_, events)| events != 0)
+            {
                 return Ok(POLLIN);
             }
         }

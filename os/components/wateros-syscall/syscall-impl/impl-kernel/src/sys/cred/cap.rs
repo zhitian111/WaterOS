@@ -14,7 +14,7 @@ const LINUX_CAPABILITY_VERSION_2 : u32 = 0x2007_1026;
 const LINUX_CAPABILITY_VERSION_3 : u32 = 0x2008_0522;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct CapUserHeader {
     /// libcap 使用的 capability ABI 版本号。
     version : u32,
@@ -23,7 +23,7 @@ struct CapUserHeader {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct CapUserData {
     /// 当前可生效的 capability 位图（低 32 位）。
     effective : u32,

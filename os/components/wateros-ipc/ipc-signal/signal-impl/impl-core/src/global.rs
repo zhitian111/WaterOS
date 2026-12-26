@@ -122,6 +122,11 @@ pub fn pending(task_id : usize) -> SignalResult<SignalSet> {
     with_registry(|registry| registry.pending(task_id))
 }
 
+/// 复查投递时的唤醒规则。默认忽略的 pending 信号只有在同步等待时才触发唤醒。
+pub fn has_interrupting_signal(task_id : usize) -> SignalResult<bool> {
+    with_registry(|registry| registry.has_interrupting_signal(task_id))
+}
+
 pub fn has_deliverable(task_id : usize) -> SignalResult<bool> {
     with_registry(|registry| registry.has_deliverable(task_id))
 }

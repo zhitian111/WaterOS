@@ -39,7 +39,7 @@
     futex = [ "dep:futex", "futex/api-v0" ]
     pipe = [ "dep:pipe", "pipe/api-v0", "pipe/impl-ringbuf" ]
     shm = [ "dep:shm", "shm/api-v0", "shm/impl-frame" ]
-    signal = [ "dep:signal", "signal/api-v0" ]
+    signal = [ "dep:signal", "signal/api-v0", "waitqueue/signal" ]
 [profile.dev]
     panic = "abort"
 

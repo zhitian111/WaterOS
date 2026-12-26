@@ -4,6 +4,7 @@ extern crate alloc;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
+use zerocopy::IntoBytes;
 use api_v0::{ErrNo, SyscallArgs, UserRet};
 use ipc::signal::{SignalSet, TakenPendingSignal, SIGKILL, SIGSTOP};
 use spin::Mutex;
@@ -27,7 +28,7 @@ const POLLIN : i16 = 0x001;
 const SIGNALFD_SIGINFO_SIZE : usize = 128;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct SignalFdSigInfo {
     /// 信号编号。
     signo : u32,
@@ -67,13 +68,13 @@ struct SignalFdInner {
 
 struct SignalFdState {
     inner : Mutex<SignalFdInner>,
-    wait : task::wait_queue::WaitQueue,
+    wait : ipc::waitqueue::WaitQueue,
 }
 
 impl SignalFdState {
     fn new(mask : SignalSet, nonblocking : bool) -> Self {
         Self { inner : Mutex::new(SignalFdInner { mask, nonblocking }),
-               wait : task::wait_queue::WaitQueue::new_named("signalfd") }
+               wait : ipc::waitqueue::WaitQueue::new_named("signalfd") }
     }
 
     fn mask(&self) -> SignalSet { self.inner.lock().mask }
@@ -142,7 +143,7 @@ impl VfsIoHandle for SignalFdHandle {
         }
         ipc::signal::begin_signal_wait(task_id, self.state.mask())
             .map_err(|_| VfsError::NoTask)?;
-        let result = self.state.wait.wait_current_while_for_ticks(timeout_ticks, || {
+        let result = self.state.wait.wait_interruptible_while(Some(timeout_ticks), || {
             still_waiting() && !self.state.pending_for(task_id)
         });
         let _ = ipc::signal::end_signal_wait(task_id);
@@ -199,7 +200,7 @@ impl VfsPreparedRead for SignalFdPreparedRead {
                 return Err(VfsError::WouldBlock);
             }
             ipc::signal::begin_signal_wait(task_id, mask).map_err(|_| VfsError::NoTask)?;
-            let result = self.state.wait.wait_current_while(|| !self.state.pending_for(task_id));
+            let result = self.state.wait.wait_interruptible_while(None, || !self.state.pending_for(task_id));
             let _ = ipc::signal::end_signal_wait(task_id);
             if result == task::TaskWaitResult::Interrupted && !self.state.pending_for(task_id) {
                 return Err(VfsError::Interrupted);
@@ -240,11 +241,7 @@ impl SignalFdReadLease {
                                          pid : source.pid as u32,
                                          uid : source.uid,
                                          ..SignalFdSigInfo::default() };
-            let encoded = unsafe {
-                core::slice::from_raw_parts(&info as *const SignalFdSigInfo as *const u8,
-                                            SIGNALFD_SIGINFO_SIZE)
-            };
-            bytes.extend_from_slice(encoded);
+            bytes.extend_from_slice(info.as_bytes());
         }
         Ok(Self { state, task_id, records, bytes, finished : false })
     }

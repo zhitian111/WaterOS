@@ -32,6 +32,10 @@
 - `KernelStack` Drop 会释放栈。bootstrap 指针和上下文 SP 指向其内部时，栈与 bootstrap 必须留在 TCB 中共同存活。
 - `CloneFlags` 只表达 task 层已支持的子集。新增 flag 需同步 syscall 参数检查、资源共享/复制、失败回滚和测试，不能只放宽 bitmask。
 
+进程的受限调用模式由 PCB 单独持有。`ProcessSnapshot` 已移除旧的布尔值和调用号列表，
+通过 task 聚合层的 `current_strict_syscalls` 查询，模式安装和迁移说明见
+[系统调用 ABI](../../../../../docs/tasks/kernel-design/07-abi.md)。
+
 ## 新增进程/调度 syscall 的模板
 
 以新增查询/设置线程属性为例：

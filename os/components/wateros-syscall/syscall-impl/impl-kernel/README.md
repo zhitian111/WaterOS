@@ -12,25 +12,26 @@ arch trap 取 syscall nr + 最多 MAX_SYSCALL_ARGS 个寄存器
  -> dispatch_syscall_from_trap
       -> record_syscall
       -> dispatch_syscall_by_nr
-           -> ARG_SYSCALL_TABLE 或 SPECIAL_SYSCALL_TABLE
+           -> ARG_SYSCALL_TABLE
            -> handler
-           -> UserRet.0 / raw isize
+           -> UserRet.0
       -> 成功时 account_process_io（已不持 VFS/设备锁）
  -> trap/signal 层决定投递信号、EINTR restart、写回用户寄存器
 ```
 
-分发表长度为 `EPOLL_PWAIT2 + 1`，当前是 442 个槽。先查普通 `fn(SyscallArgs)->UserRet` 表，再查特殊 `fn(SyscallArgs)->isize` 表；超范围和空槽统一 ENOSYS。EXIT/EXIT_GROUP、BRK、无参数调用及 RISC-V 专用调用使用特殊 adapter。不要把 `usize::MAX` 的 POLL 等哨兵放进表。
+分发表长度为 `EPOLL_PWAIT2 + 1`，当前是 442 个槽。普通调用和适配后的 EXIT/EXIT_GROUP、BRK、无参数及 RISC-V 专用调用都登记为 `fn(SyscallArgs) -> UserRet`。重复注册在编译时报错，超范围和空槽统一返回 ENOSYS。不要把 `usize::MAX` 的 POLL 等哨兵放进表。
 
 ## 公共基础设施
 
 | 文件 | 作用 |
 | --- | --- |
-| `user_copy.rs` | 页表感知的用户读写和字符串复制；坏地址返回 `EFAULT`。 |
+| `user_copy.rs` | 用户字节读写、写入进度、原子访问与显式地址空间句柄。 |
+| `user_copy/{abi,value,path}.rs` | 共用 ABI 布局和单位换算、结构与数组的完整拷贝、按页边界读取 NUL 路径。 |
 | `fallible_buf.rs` | syscall 临时缓冲的可失败分配和防御性大小上限。 |
 | `vfs_util.rs` / `mm_util.rs` | VFS、MM 领域错误到 errno 的统一映射。 |
 | `poll_engine.rs` / `epoll_fd.rs` | poll/select/epoll 扫描、等待和超时。 |
 | `socket_fd.rs` / `socket_block.rs` / `unix_sock.rs` | socket fd、阻塞和 AF_UNIX 状态。 |
-| `linux_stat.rs` / `stat_times.rs` | Linux stat ABI 与运行时间换算。 |
+| `linux_stat.rs` | Linux stat 与 statx 的显式布局和字段转换。 |
 
 公共 helper 不是绕过审计的捷径：使用前仍要确认用户结构版本、alignment、长度上限和 partial semantics。临时用户长度绝不能直接 `vec![0; user_len]`；先由 `fallible_buf` 做上限与 try_reserve，避免恶意参数触发内核 heap panic。
 
@@ -56,7 +57,13 @@ arch trap 取 syscall nr + 最多 MAX_SYSCALL_ARGS 个寄存器
 
 ## 用户内存和锁
 
-所有用户地址都不可信：零、非 canonical、跨页、只映射前缀、读写权限变化及并发 unmap 都要变成 EFAULT，不能裸 slice。结构 copy 前先验证固定大小；字符串必须有最大长度和 NUL 规则；iov 数量与总和都要 checked。
+固定布局通过 `#[repr(C)]` 和 `zerocopy` 派生检查。`copy_from_user_struct` 用
+`FromBytes + IntoBytes` 接受任意输入位模式，读取后仍需单独验证枚举值、标志和保留字段。
+`copy_to_user_struct` 要求 `IntoBytes + Immutable`。显式声明并初始化填充字段，重要
+大小与偏移用 `core::mem::size_of` 和 `offset_of!` 在编译期断言。
+数组在分配前还要检查调用自己的数量上限。具体流程见[新增 syscall 指南](../../../../../docs/offline-development/adding-a-syscall.md)。
+
+所有用户地址都不可信。零、非 canonical、跨页、只映射前缀、读写权限变化及并发 unmap 都要变成 EFAULT，不能裸 slice。结构 copy 前先验证固定大小；字符串必须有最大长度和 NUL 规则；iov 数量与总和都要 checked。
 
 禁止在 spin mutex、VFS inode/device 锁、socket 状态锁中触发 user-copy，因为缺页处理可能拿 MM/VFS 锁或失败。典型安全顺序：copy-in 到受限内核值 → 获取对象锁提交 → 解锁 → copy-out。消费型 read 需要 prepare/reserve → 锁外 copy-out → finish/rollback；字符、pipe、socket、eventfd 各自都要保证首字节 EFAULT 不吞数据。
 
@@ -83,7 +90,7 @@ exec、退出和回收规则。[任务系统调用手册](src/sys/task/README.md
 2. 在合适的 `src/sys/<domain>/` 写 handler，所有整数使用 checked 算术，先拒绝未知 flags。
 3. 用统一 user-copy/fallible buffer；明确零长、partial、EFAULT 和 EINTR。
 4. 只把验证后的领域值传给组件，集中映射领域错误。
-5. 在 `ARG_SYSCALL_TABLE` 登记；返回签名不同才使用 SPECIAL adapter。
+5. 在 `arg_syscalls!` 登记规范调用号。需要时先适配成 `fn(SyscallArgs) -> UserRet`。
 6. 若可重启，单独审计后加入 `is_restartable_syscall_nr`。
 7. 如返回字节数，确认是否应进入 IO accounting。
 8. 接入 fork/exec/exit/reap 生命周期与 self_test。

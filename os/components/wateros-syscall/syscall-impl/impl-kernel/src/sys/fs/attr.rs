@@ -3,6 +3,7 @@
 use crate::alloc::string::ToString;
 use crate::sys::path_at::{resolve_path_at, resolve_symlinks, AT_FDCWD};
 use crate::sys::stat_times::{self, StatTime};
+use crate::user_copy::UserTimespec;
 use crate::user_copy::{copy_from_user_struct, copy_user_path_cstr};
 use crate::vfs_util::vfs_error_to_errno;
 use api_v0::ErrNo;
@@ -21,13 +22,6 @@ const UTIMENSAT_VALID_FLAGS : u32 = AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW;
 const UTIME_NOW : isize = (1 << 30) - 1;
 const UTIME_OMIT : isize = (1 << 30) - 2;
 const CHOWN_OMIT_ID : u32 = !0u32 as u32;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UserTimespec {
-    sec : isize,
-    nsec : isize,
-}
 
 pub(crate) fn sys_fchmodat(args : SyscallArgs) -> UserRet {
     let dirfd = args.arg(0) as isize;
@@ -348,9 +342,7 @@ fn read_requested_times(times_ptr : usize,
     if times_ptr == 0 {
         return Ok((Some(now), Some(now), true));
     }
-    let atime = copy_from_user_struct::<UserTimespec>(times_ptr)?;
-    let mtime =
-        copy_from_user_struct::<UserTimespec>(times_ptr + core::mem::size_of::<UserTimespec>())?;
+    let [atime, mtime] = copy_from_user_struct::<[UserTimespec; 2]>(times_ptr)?;
     let atime = parse_requested_time(atime, now)?;
     let mtime = parse_requested_time(mtime, now)?;
     let times_are_now = matches!(atime,

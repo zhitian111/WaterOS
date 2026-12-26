@@ -1,17 +1,15 @@
-//! 阻塞套接字等待：真阻塞 + 可中断（`EINTR`），非阻塞立即 `EAGAIN`。
+//! 套接字暂无可订阅的对象队列，阻塞路径按 tick 复查，非阻塞立即 EAGAIN。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 
-/// 阻塞模式下每 tick 检查一次可投递信号；非阻塞模式直接返回 `EAGAIN`。
-// 本方法代码由AI完成
 pub(crate) fn socket_blocking_tick(nonblocking : bool, task_id : usize) -> Result<(), ErrNo> {
     if nonblocking {
         return Err(ErrNo::EAGAIN);
     }
-    if ipc::signal::has_deliverable(task_id).unwrap_or(false) {
+    if ipc::waitqueue::sleep_interruptible_for_ticks(task_id, 1) ==
+       task::TaskWaitResult::Interrupted
+    {
         return Err(ErrNo::EINTR);
     }
-    task::sleep_for_ticks(1);
     Ok(())
 }

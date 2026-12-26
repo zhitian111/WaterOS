@@ -80,7 +80,7 @@ syscall 层先取得当前 task 的 `user_aspace_ptr`，并将 Linux 标志和�
 ```mermaid
 flowchart TD
     A[sys_mmap 或 sys_brk] --> B[current_user_aspace_handle]
-    B -->|句柄为零| C[syscall 返回 ENOSYS 或 brk 桩路径]
+    B -->|句柄为零| C[syscall 返回 ENOSYS]
     B --> D[with_user_aspace_mut_and_flush]
     D --> E[MmapOps / HeapBrk 更新 VMA 或 PTE]
     E --> F[本地 flush；按 tlb_cpus 请求远端 shootdown]
@@ -95,7 +95,7 @@ flowchart TD
     M --> O[设备映射仅删 PTE，不回收设备页]
 ```
 
-`sys_brk_mm` 通过 `HeapBrk::brk` 修改真实地址空间；扩展失败时遵循原始 `brk(2)` 的返回约定，返回旧 break，由 libc 判断失败（`wateros-syscall/.../sys/mem/brk.rs`）。没有用户地址空间的遗留/bring-up 路径则使用 syscall 层的单调 `USER_BRK_FAKE`，这不是 MM 的真实堆。`MmapOps::mprotect` 若只改变尚未驻留的 VMA，不要求 flush；若改动 PTE 则返回变更标志，由 `with_user_aspace_mut_and_flush_if_changed` 处理（`user_aspace.rs`）。
+`sys_brk` 通过 `HeapBrk::brk` 修改真实地址空间；扩展失败时遵循原始 `brk(2)` 的返回约定，返回旧 break，由 libc 判断失败（`wateros-syscall/.../sys/mem/brk.rs`）。没有用户地址空间时，`require_user_aspace` 返回 `ENOSYS`，不会修改任何进程的堆端点。`MmapOps::mprotect` 若只改变尚未驻留的 VMA，不要求 flush；若改动 PTE 则返回变更标志，由 `with_user_aspace_mut_and_flush_if_changed` 处理（`user_aspace.rs`）。
 
 ### 用户拷贝与写时复制
 

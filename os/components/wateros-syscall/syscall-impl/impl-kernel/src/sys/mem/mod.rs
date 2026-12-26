@@ -1,6 +1,7 @@
 //! 内存管理相关的 syscall 实现。
 
 pub(crate) mod brk;
+mod flags;
 pub(crate) mod mempolicy;
 pub(crate) mod mmap;
 pub(crate) mod mincore;

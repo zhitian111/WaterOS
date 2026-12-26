@@ -542,6 +542,7 @@ WaterOS 的核心架构、`wateros-*` 组件和用户空间构建系统由团队
 `virtio-drivers`、`dwmac-rs`（VisionFive 2 GMAC）、`simple-ahci`（2K1000 AHCI/SATA）、
 `pci`、`irq-loongarch`
 （LIOINTC/EIOINTC/PCH-PIC）、`smoltcp`、`fdt`、`riscv`、`sbi-rt`、`spin` 与 `rlsf`。
+系统调用层直接使用 `zerocopy` 0.8.48 及其派生宏检查用户 ABI 结构的字节布局。
 
 `os/vendor/` 保存项目直接维护的文件系统依赖：`another_ext4` 作为当前 ext4 后端，并维护
 包括 ext4 fast/extent 符号链接创建与读取、WaterOS 块设备适配的容量/溢出检查，以及运行期 unlink 延迟回收在内的 WaterOS 集成补丁；

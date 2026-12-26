@@ -6,7 +6,7 @@ use vfs::api::VfsNodeType;
 
 /// riscv64 LP64 `struct stat`（128 字节）。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 // 本结构代码由AI完成
 pub struct LinuxStat {
     /// 设备编号。
@@ -43,7 +43,7 @@ const _: () = assert!(core::mem::size_of::<LinuxStat>() == 128);
 
 /// Linux `struct statx_timestamp`。
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 pub struct LinuxStatxTimestamp {
     /// Unix epoch 秒数。
     pub tv_sec: i64,
@@ -54,7 +54,7 @@ pub struct LinuxStatxTimestamp {
 
 /// Linux asm-generic `struct statx`（256 字节）。
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 // 本结构代码由AI完成
 pub struct LinuxStatx {
     /// 返回字段有效性掩码。

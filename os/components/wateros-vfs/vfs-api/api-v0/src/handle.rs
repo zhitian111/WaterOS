@@ -412,6 +412,48 @@ impl VfsOpenFlags {
     }
 }
 
+/// 一次就绪采样。支持事件通知的对象在自身状态锁内取得就绪位及对应方向序号。
+/// 缺少序号的实现保留默认值 0，观察者只能比较两次采样的就绪位。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VfsPollSnapshot {
+    /// 就绪位图，包含不要求显式订阅的错误及挂断位。
+    pub revents: i16,
+    /// 新可读通知的序号。允许回绕，消费者只能比较是否发生变化。
+    pub read_epoch: u64,
+    /// 新可写通知的序号，与读方向独立。
+    pub write_epoch: u64,
+}
+
+impl VfsPollSnapshot {
+    /// 是否出现新就绪位或当前就绪方向的新通知。只比较同一监听项、同一事件掩码的快照。
+    /// 这能区分持续就绪与两次扫描之间曾经消失又恢复的就绪状态。
+    /// 读写就绪位值由调用方传入，VFS 不假定具体 ABI。
+    pub fn has_new_events(self, previous: Self, readable: i16, writable: i16) -> bool {
+        self.revents & !previous.revents != 0
+            || (self.revents & readable != 0 && self.read_epoch != previous.read_epoch)
+            || (self.revents & writable != 0 && self.write_epoch != previous.write_epoch)
+    }
+}
+
+#[cfg(test)]
+mod poll_snapshot_tests {
+    use super::VfsPollSnapshot;
+
+    #[test]
+    fn direction_and_readiness_gate_new_notifications() {
+        let read = VfsPollSnapshot { revents: 1, read_epoch: u64::MAX, write_epoch: 8 };
+        assert!(read.has_new_events(VfsPollSnapshot::default(), 1, 4));
+        assert!(!read.has_new_events(read, 1, 4));
+        assert!(!VfsPollSnapshot { write_epoch: 9, ..read }.has_new_events(read, 1, 4));
+        assert!(VfsPollSnapshot { read_epoch: 0, ..read }.has_new_events(read, 1, 4));
+        assert!(!VfsPollSnapshot::default().has_new_events(read, 1, 4));
+        let both = VfsPollSnapshot { revents: 5, ..read };
+        assert!(both.has_new_events(read, 1, 4));
+        assert!(VfsPollSnapshot { write_epoch: 9, ..both }.has_new_events(both, 1, 4));
+        assert!(VfsPollSnapshot { revents: 0x11, ..read }.has_new_events(read, 1, 4));
+    }
+}
+
 /// 为 fd 句柄提供对象安全的类型识别，供 syscall 层从统一 VFS fd 表中
 /// 识别 socket、epoll 等特殊句柄。
 pub trait VfsHandleAny {
@@ -584,6 +626,14 @@ pub trait VfsIoHandle: Send + VfsHandleAny {
     fn poll_revents(&mut self, events: i16) -> VfsResult<i16> {
         let _ = events;
         Err(VfsError::Unsupported)
+    }
+
+    /// 非阻塞读取事件状态，不消费事件。默认沿用现有 poll 就绪位。
+    fn poll_snapshot(&mut self, events: i16) -> VfsResult<VfsPollSnapshot> {
+        self.poll_revents(events).map(|revents| VfsPollSnapshot {
+            revents,
+            ..VfsPollSnapshot::default()
+        })
     }
 
     /// Linux `fcntl(F_GETFL)` 状态位（不含 `O_ACCMODE`）；默认无 `O_NONBLOCK`。

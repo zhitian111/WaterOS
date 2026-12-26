@@ -87,7 +87,7 @@ pub(crate) fn sys_example(args: SyscallArgs) -> UserRet {
 
 ```rust
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserExample {
     value: u64,
     flags: u32,
@@ -95,7 +95,12 @@ struct UserExample {
 }
 ```
 
-然后通过 `user_copy` 的结构或字节复制辅助函数读取。必须检查：
+调用 `copy_from_user_struct::<UserExample>(ptr)` 时，`FromBytes` 要求任意输入位模式都能形成合法值。
+`IntoBytes` 排除隐式填充，`Immutable` 允许借用共享字节视图。将布尔、枚举和用户指针编码为
+定宽整数，在拷贝完成后再校验。显式初始化所有保留字段，并对 ABI 的大小和关键偏移添加常量断言。
+共享时间、iovec 和信号结构见 `user_copy/abi.rs`。
+
+拷贝后检查以下条件。
 
 - 指针为零时该 syscall 是 `EFAULT`、查询模式还是合法空值；
 - `reserved` 是否必须为零；
@@ -107,7 +112,7 @@ struct UserExample {
 检查 count 上限
   -> checked_mul(count, size_of::<T>())
   -> 可失败分配内核缓冲
-  -> copy_from_user
+  -> copy_from_user_array 完整导入
   -> 逐元素校验
   -> 执行操作
 ```
@@ -136,7 +141,7 @@ struct UserExample {
 2. 在
    [`syscall_nr_dispatch.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs)
    的 `arg_syscalls!` 中加入 `api_v0::NUMBER => sys::sys_example`。
-3. 若 handler 没有标准签名，优先写很薄的本地 adapter；不要让整个热路径改成动态匹配。
+3. 若 handler 没有标准签名，在注册处适配成 `fn(SyscallArgs) -> UserRet`。编译期检查禁止不同 handler 占用同一调用号。
 4. 如果 syscall 可在 `EINTR` 后自动重启，更新同文件的 restartable 表并验证信号语义。
 
 分发表大小当前是 `EPOLL_PWAIT2 + 1`。添加更大的合法调用号时，必须同步扩大上界，否则数组常量

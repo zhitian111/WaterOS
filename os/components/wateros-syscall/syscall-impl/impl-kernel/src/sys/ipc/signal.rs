@@ -19,6 +19,7 @@ use wateros_platform_arch_api_v0::trap::{SignalFrameCodec, SignalMachineContext,
 use super::kill_target::{
     can_signal, classify_kill_target, validate_thread_target, KillTargetSelector, SignalIdentity,
 };
+use crate::user_copy::{UserTimespec, UserSigInfo};
 use crate::user_copy::{copy_from_user_struct, copy_to_user_struct};
 
 const RT_SIGSET_SIZE_64 : usize = 8;
@@ -119,16 +120,6 @@ const SIGNAL_TRAMPOLINE : usize = 0x0000_0000_7FFF_B000;
 #[cfg(target_arch = "loongarch64")]
 const SIGNAL_TRAMPOLINE : usize = 0x0000_007F_FFFF_B000;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UserSigInfo {
-    signo : i32,
-    errno : i32,
-    code : i32,
-    pad : i32,
-    payload : [u8; 112],
-}
-
 fn user_siginfo(signo : usize, source : PendingSignalSource) -> UserSigInfo {
     let mut payload = [0u8; 112];
     if source.code > 0 {
@@ -148,7 +139,7 @@ fn user_siginfo(signo : usize, source : PendingSignalSource) -> UserSigInfo {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserSignalStack {
     sp : usize,
     flags : i32,
@@ -161,7 +152,7 @@ const USER_SIGMASK_PADDING : usize = 120;
 
 #[cfg(target_arch = "riscv64")]
 #[repr(C, align(16))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxMachineContext {
     pc : usize,
     /// Linux 不保存 x0，并按顺序保存 x1..x31。
@@ -175,7 +166,7 @@ struct LinuxMachineContext {
 
 #[cfg(target_arch = "loongarch64")]
 #[repr(C, align(16))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxMachineContext {
     pc : usize,
     gprs : [usize; 32],
@@ -184,19 +175,20 @@ struct LinuxMachineContext {
 }
 
 #[repr(C, align(16))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserUContext {
     flags : usize,
     link : usize,
     stack : UserSignalStack,
     sigmask : u64,
     reserved : [u8; USER_SIGMASK_PADDING],
+    _pad_machine : [u8; 8],
     machine : LinuxMachineContext,
 }
 
 #[cfg(target_arch = "riscv64")]
 #[repr(C, align(16))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserRtSignalFrame {
     info : UserSigInfo,
     ucontext : UserUContext,
@@ -209,7 +201,7 @@ const LOONGARCH_LSX_CTX_MAGIC : u32 = 0x5358_0001;
 
 #[cfg(target_arch = "loongarch64")]
 #[repr(C, align(16))]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LoongArchContextInfo {
     magic : u32,
     size : u32,
@@ -218,7 +210,7 @@ struct LoongArchContextInfo {
 
 #[cfg(target_arch = "loongarch64")]
 #[repr(C, align(16))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LoongArchLsxContext {
     regs : [u64; 64],
     fcc : u64,
@@ -228,7 +220,7 @@ struct LoongArchLsxContext {
 
 #[cfg(target_arch = "loongarch64")]
 #[repr(C, align(16))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserRtSignalFrame {
     info : UserSigInfo,
     ucontext : UserUContext,
@@ -240,14 +232,7 @@ struct UserRtSignalFrame {
 // ── 新增结构体（来自原 task.rs 的 signal 相关类型）────────────
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct UserTimespec {
-    sec : isize,
-    nsec : isize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserSigAction {
     handler : usize,
     flags : usize,
@@ -351,6 +336,7 @@ fn build_user_signal_frame(info : UserSigInfo,
                                            stack,
                                            sigmask : mask,
                                            reserved : [0; USER_SIGMASK_PADDING],
+                                           _pad_machine : [0; 8],
                                            machine : encode_machine_context(context) } }
 }
 
@@ -367,6 +353,7 @@ fn build_user_signal_frame(info : UserSigInfo,
                                            stack,
                                            sigmask : mask,
                                            reserved : [0; USER_SIGMASK_PADDING],
+                                           _pad_machine : [0; 8],
                                            machine : encode_machine_context(context) },
                         lsx_info:
                             LoongArchContextInfo { magic : LOONGARCH_LSX_CTX_MAGIC,
@@ -956,17 +943,10 @@ pub(crate) fn sys_rt_sigtimedwait(args : SyscallArgs) -> UserRet {
         if timeout % core::mem::align_of::<UserTimespec>() != 0 {
             return UserRet::from_error(ErrNo::EFAULT);
         }
-        let timeout = match copy_from_user_struct::<UserTimespec>(timeout) {
-            Ok(timeout)
-                if timeout.sec >= 0 && timeout.nsec >= 0 && timeout.nsec < 1_000_000_000 =>
-            {
-                timeout
-            }
-            Ok(_) => return UserRet::from_error(ErrNo::EINVAL),
+        let duration = match copy_from_user_struct::<UserTimespec>(timeout).and_then(UserTimespec::duration_ns) {
+            Ok(ns) => ns,
             Err(error) => return UserRet::from_error(error),
         };
-        let duration = (timeout.sec as u128).saturating_mul(1_000_000_000)
-                                            .saturating_add(timeout.nsec as u128);
         let now = platform::wall_clock::monotonic_ns().unwrap_or(0);
         Some(now.saturating_add(duration))
     };

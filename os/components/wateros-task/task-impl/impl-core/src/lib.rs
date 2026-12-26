@@ -17,7 +17,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use api_v0::{
-    ProcessId, ProcessResult, ProcessSnapshot, ProcessTaskSnapshot, SeccompWhitlist,
+    ProcessId, ProcessResult, ProcessSnapshot, ProcessTaskSnapshot,
     TaskClearTid, TaskId, ThreadId,
 };
 use arch::interrupt::ArchInterruptState;
@@ -309,13 +309,16 @@ pub fn set_process_child_subreaper(pid : ProcessId, enabled : bool) -> ProcessRe
     with_process_registry(|registry| registry.set_process_child_subreaper(pid, enabled))
 }
 
-pub fn set_process_sec_mode(pid : ProcessId, enabled : bool) -> ProcessResult<()> {
-    with_process_registry(|registry| registry.set_sec_mode(pid, enabled))
+/// 原子启用进程的受限系统调用模式。
+pub fn enable_strict_syscalls(pid : ProcessId) -> ProcessResult<()> {
+    with_process_registry(|registry| registry.enable_strict_syscalls(pid))
 }
-pub fn set_process_white_list(pid : ProcessId, whitelist : SeccompWhitlist) -> ProcessResult<()> {
-    with_process_registry(|registry| registry.set_seccomp_whitelist(pid, whitelist));
-    Ok(())
+
+/// 按任务查看所属进程的限制，任务未登记时返回 `None`。
+pub fn strict_syscalls_for_task(task_id : TaskId) -> Option<bool> {
+    with_process_registry(|registry| registry.strict_syscalls_for_task(task_id))
 }
+
 /// 列出 registry 中全部进程 pid。
 pub fn all_process_pids() -> Vec<ProcessId> {
     with_process_registry(|registry| registry.all_process_pids())

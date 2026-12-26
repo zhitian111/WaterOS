@@ -24,7 +24,7 @@ const STATFS_MAX_NAME_LEN : isize = 255;
 
 // 本结构代码由AI完成
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct LinuxStatFs {
     /// 文件系统类型 magic。
     f_type : isize,

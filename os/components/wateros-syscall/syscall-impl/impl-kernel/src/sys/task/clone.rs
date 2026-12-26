@@ -252,7 +252,7 @@ fn create_child(request : CloneRequest) -> Result<usize, ErrNo> {
         return Err(ErrNo::EAGAIN);
     };
     // 从现在起 PCB 拥有地址空间，所有失败由同一个事务撤销。
-    let mut child = PendingChild::new(id, thread);
+    let child = PendingChild::new(id, thread);
     let snapshot = task::process_task_snapshot(id).ok_or(ErrNo::ESRCH)?;
     let tid = snapshot.tid.raw();
     let pid = snapshot.pid.raw();
@@ -274,11 +274,18 @@ fn create_child(request : CloneRequest) -> Result<usize, ErrNo> {
     if flags.contains(CloneFlags::CLONE_PARENT_SETTID) {
         copy_to_user_struct(parent_tid, &(tid as u32))?;
     }
+    let update_cgroup = || match cgroup_dir.as_deref() {
+        Some(dir) => write_cgroup_procs(dir, pid),
+        None => Ok(()),
+    };
+    // 在子表继承完成后才为父任务预留 pidfd，发布之前完成全部可能失败的回写。
     if let Some(ptr) = pidfd {
-        child.install_pidfd(snapshot.pid, ptr)?;
-    }
-    if let Some(dir) = cgroup_dir {
-        write_cgroup_procs(&dir, pid)?;
+        super::pidfd::install_child_pidfd(snapshot.pid, |fd| {
+            copy_to_user_struct(ptr, &(fd as i32))?;
+            update_cgroup()
+        })?;
+    } else {
+        update_cgroup()?;
     }
     let wait = vfork.then(|| super::vfork::register(id));
     child.publish();

@@ -13,10 +13,8 @@ use mm::api::error::{MmError, MmResult};
 use mm::api::flags::MapFlags;
 use mm::api::mmap::{DemandPageLoader, DeviceMapping, MmapKind, MmapOps};
 
-use crate::mm_util::{
-    linux_mmap_flags_to_map_flags, linux_mmap_is_anonymous, linux_mmap_prot_to_perm,
-    mm_err_to_errno, require_user_aspace,
-};
+use super::flags::{mapping_flags, protection};
+use crate::mm_util::{mm_err_to_errno, require_user_aspace};
 use crate::vfs_util::vfs_error_to_errno;
 use vfs::api::{
     VfsDeviceMappingLease, VfsError, VfsFileContentIdentity, VfsIoHandle, VfsNodeType,
@@ -150,45 +148,28 @@ pub(crate) fn sys_mmap(args : SyscallArgs) -> UserRet {
 
     let addr = args.arg(0);
     let len = args.arg(1);
-    let prot = args.arg(2) as i32;
-    let flags = args.arg(3) as u32;
+    let mf = match mapping_flags(args.arg(3)) {
+        Ok(flags) => flags,
+        Err(error) => return UserRet::from_error(error),
+    };
+    let perm = match protection(args.arg(2)) {
+        Ok(perm) => perm,
+        Err(error) => return UserRet::from_error(error),
+    };
     let fd_arg = args.arg(4);
     let offset = args.arg(5);
-
-    const KNOWN_MMAP_FLAGS : u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0010 | 0x0000_0020 |
-                                   0x0000_0100 | 0x0000_0800 | 0x0000_1000 | 0x0000_2000 |
-                                   0x0000_4000 | 0x0000_8000 | 0x0001_0000 | 0x0002_0000 |
-                                   0x0004_0000 | 0x0008_0000 | 0x0010_0000;
-    if flags & !KNOWN_MMAP_FLAGS != 0 {
-        let shared_validate = flags & 0x3 == 0x3;
-        return UserRet::from_error(if shared_validate {
-            ErrNo::EOPNOTSUPP
-        } else {
-            ErrNo::EINVAL
-        });
-    }
-
     if len == 0 {
         return UserRet::from_error(ErrNo::EINVAL);
     }
-
-    let perm = linux_mmap_prot_to_perm(prot);
-    let mf = linux_mmap_flags_to_map_flags(flags);
     let addr_hint = if addr != 0 {
         Some(VirtAddr(addr))
     } else {
         None
     };
 
-    let (kind, file_fd, file_size) = if linux_mmap_is_anonymous(flags) {
-        if !mf.contains(MapFlags::PRIVATE) && !mf.contains(MapFlags::SHARED) {
-            return UserRet::from_error(ErrNo::EINVAL);
-        }
+    let (kind, file_fd, file_size) = if mf.contains(MapFlags::ANONYMOUS) {
         (MmapKind::Anonymous, None, 0usize)
     } else {
-        if !mf.contains(MapFlags::SHARED) && !mf.contains(MapFlags::PRIVATE) {
-            return UserRet::from_error(ErrNo::EINVAL);
-        }
         let fd = fd_arg as isize;
         if fd < 0 {
             return UserRet::from_error(ErrNo::EBADF);
@@ -419,8 +400,10 @@ pub(crate) fn sys_mprotect(args : SyscallArgs) -> UserRet {
     use mm::api::mmap::MmapOps;
     let addr = args.arg(0);
     let len = args.arg(1);
-    let prot = args.arg(2) as i32;
-    let perm = linux_mmap_prot_to_perm(prot);
+    let perm = match protection(args.arg(2)) {
+        Ok(perm) => perm,
+        Err(error) => return UserRet::from_error(error),
+    };
     match mm::user_aspace::with_user_aspace_mut_and_flush_if_changed(handle, |aspace| {
               let changed = MmapOps::mprotect(aspace, VirtAddr(addr), len, perm)?;
               Ok(((), changed))

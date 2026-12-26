@@ -9,7 +9,7 @@ use platform::wall_clock;
 use task::TaskTick;
 
 use crate::poll_engine::ns_duration_to_ticks;
-use crate::user_copy::{
+use crate::user_copy::{UserTimespec,
     atomic_compare_exchange_user_u32_in_aspace, atomic_load_user_u32_in_aspace,
     copy_from_user_struct, futex_mapping_identity_u32_in_aspace,
 };
@@ -43,13 +43,6 @@ const FUTEX_OP_CMP_LE : u32 = 3;
 const FUTEX_OP_CMP_GT : u32 = 4;
 const FUTEX_OP_CMP_GE : u32 = 5;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UserTimespec {
-    sec : isize,
-    nsec : isize,
-}
-
 #[derive(Clone, Copy)]
 struct FutexDeadline {
     target_ns : u128,
@@ -78,13 +71,6 @@ fn read_user_u32_in_aspace(aspace : usize, uaddr : usize) -> Result<u32, ErrNo> 
     atomic_load_user_u32_in_aspace(aspace, uaddr)
 }
 
-fn timespec_to_ns(ts : UserTimespec) -> Result<u128, ErrNo> {
-    if ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1_000_000_000 {
-        return Err(ErrNo::EINVAL);
-    }
-    Ok((ts.sec as u128) * 1_000_000_000 + ts.nsec as u128)
-}
-
 fn validate_futex_uaddr(uaddr : usize) -> Result<(), ErrNo> {
     if uaddr == 0 {
         return Err(ErrNo::EFAULT);
@@ -110,7 +96,7 @@ fn parse_futex_timeout(timeout_ptr : usize,
         return Ok(None);
     }
     let ts = copy_from_user_struct::<UserTimespec>(timeout_ptr)?;
-    let timeout_ns = timespec_to_ns(ts)?;
+    let timeout_ns = ts.duration_ns()?;
     let deadline = match cmd {
         // FUTEX_WAIT 使用相对时长。
         FUTEX_WAIT => {
@@ -168,30 +154,13 @@ fn futex_wait(uaddr : usize,
               futex_op : u32,
               timeout_ptr : usize)
               -> Result<usize, ErrNo> {
-    let _ = bitset;
     validate_futex_uaddr(uaddr)?;
 
-    // 后续条件复查会在 scheduler 全局锁内执行；必须提前捕获地址空间，
-    // 不能在闭包中再次经 task API 查询当前任务而重入 scheduler 锁。
+    // 用户字只在 scheduler 锁外复查，同次等待始终使用调用时的地址空间。
     let current_aspace = current_futex_scope();
     let key = futex_key_in_aspace(uaddr, futex_op, current_aspace)?;
     let is_private = key.is_private;
     let timeout = parse_futex_timeout(timeout_ptr, cmd, futex_op)?;
-    if timeout.map(FutexDeadline::remaining_ticks)
-              .transpose()? ==
-       Some(0)
-    {
-        let cur = read_user_u32_in_aspace(current_aspace, uaddr)?;
-        log::trace!("[pthread-debug] futex_wait zero-timeout uaddr={:#x} op={:#x} val={val} \
-                     cur={cur} private={is_private}",
-                    uaddr,
-                    futex_op,);
-        if cur != val {
-            return Err(ErrNo::EAGAIN);
-        }
-        return Err(ErrNo::ETIMEDOUT);
-    }
-
     let cur = read_user_u32_in_aspace(current_aspace, uaddr)?;
     if cur != val {
         log::trace!("[pthread-debug] futex_wait EAGAIN uaddr={:#x} val={val} cur={cur} \

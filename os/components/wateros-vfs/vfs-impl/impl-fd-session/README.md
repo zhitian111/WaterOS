@@ -57,7 +57,7 @@ TaskId → TableId → Files → Arc<FdTable> → fd → FdSlotSnapshot
 ## 3. 描述符表的分配与发布
 
 `PerTaskFdRegistry` 只维护任务到表 ID、表 ID 到 `Files` 的映射。每张表记录成员数、
-已发布槽位和双端创建期间预留的编号。表 ID 独立于 TID，创建者先退出时不必迁移其它任务。
+已发布槽位和创建期间预留的编号。表 ID 独立于 TID，创建者先退出时不必迁移其它任务。
 全局注册表由 `MultiprocessorSafeCell::new` 静态初始化，访问入口集中在 VFS 的 `src/fd.rs`。
 
 新任务首次创建表时安装 0、1、2 三个标准描述符。跨任务查询只查看已存在的表，不能为已退出
@@ -65,10 +65,10 @@ TaskId → TableId → Files → Arc<FdTable> → fd → FdSlotSnapshot
 下界。查找跳过已安装和预留的编号，结果必须小于当前任务的 RLIMIT_NOFILE。缩小限制不关闭
 已有的高编号，稀疏 `dup3` 不需要为中间所有空洞分配存储。
 
-单个对象使用 `alloc_fd_with_flags` 一次发布句柄与标志。pipe2、socketpair 使用
-`alloc_fd_pair_with`，先在共享表中预留两个编号，再释放锁并回写用户内存。回写成功后一次
-发布两端，失败时只撤销预留。期间读、关闭和 fork 看不到这两个描述符，普通分配跳过预留，
-指定编号的 `dup3` 遇到预留则返回 Busy。
+无需回写的单个对象使用 `alloc_fd_with_flags` 一次发布句柄与标志。创建过程中还可能失败时，
+`alloc_fds_with` 按编号升序一次预留需要的槽位，再释放锁执行回调。clone 的 pidfd 预留一项，
+pipe2、socketpair 经 `alloc_fd_pair_with` 预留两项。成功后一次发布，失败时只撤销原表的预留。
+期间读、关闭和 fork 看不到预留中的描述符，普通分配会绕开它们，指定编号的 `dup3` 返回 Busy。
 
 ## 4. fork、CLONE_FILES、unshare、exec 与退出
 
@@ -125,6 +125,10 @@ fd lookup -> SharedIoHandle::prepare_read(max_len)
 ### 7.1 anonymous pipe
 
 `pipe_handle_pair_with_flags(nonblocking, direct)` 创建一对共享 `PipeEndpoint` 和合成 inode。读写、poll、容量查询/设置、O_NONBLOCK/O_DIRECT 都下传 ipc-pipe。
+
+`handles.rs` 的 `pipe_snapshot` 将匿名管道、FIFO 与流式 socketpair 的就绪位和方向序号
+合成 `VfsPollSnapshot`。每个方向的数据从对应端点一次读取。一个等待轮次只选择一个
+可等待的方向，避免双向端点把同一份超时花两遍。无法等待该方向时交还外层选择其他对象。
 
 VFS 只做错误映射：WouldBlock、BrokenPipe、Interrupted、NoMemory 等。PIPE_BUF 原子性、段队列、wait queue 和容量限制以 pipe 实现手册为准。
 
@@ -253,7 +257,7 @@ POSIX range：`len=0` 表示直到 EOF/无限；end 用 saturating 运算。对�
 |---|---|
 | fork 后 close 影响父 slot | table 是否 COW；是否误用 CLONE_FILES share |
 | fork 后 offset 不共享 | 父子租约是否指向同一 OFD |
-| dup3 时偶发 Busy | 目标编号是否正由 pipe2/socketpair 预留 |
+| dup3 时偶发 Busy | 目标编号是否正由 clone、pipe2 或 socketpair 预留 |
 | close 卡死全系统 fd 操作 | 是否持 registry 锁进入 handle.close/writeback |
 | fd 数越来越大不复用 | 移除槽位时是否更新 next_free，下界是否跳过空洞 |
 | 低于 RLIMIT 仍 EMFILE | minfd 和预留编号是否已覆盖上限以内的所有空位 |

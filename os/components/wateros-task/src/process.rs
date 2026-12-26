@@ -8,13 +8,17 @@ use crate::{
     TaskWaitTarget, ThreadId,
 };
 
-pub fn set_process_sec_mode(pid : ProcessId, enabled : bool) -> ProcessResult<()> {
-    active_impl::set_process_sec_mode(pid, enabled)
+/// 一次性为整个进程启用 WaterOS 的受限系统调用模式。
+/// 进程不存在返回 `ProcessNotFound`，重复启用返回 `InvalidArgument`。
+pub fn enable_strict_syscalls(pid : ProcessId) -> ProcessResult<()> {
+    active_impl::enable_strict_syscalls(pid)
 }
-use crate::SeccompWhitlist;
-pub fn set_process_white_list(pid : ProcessId, whitelist : SeccompWhitlist) -> ProcessResult<()> {
-    active_impl::set_process_white_list(pid, whitelist)
+
+/// 在一次 registry 查询中读取当前进程的限制，无用户任务时返回 `None`。
+pub fn current_strict_syscalls() -> Option<bool> {
+    active_impl::strict_syscalls_for_task(crate::schedule::current_task_id()?)
 }
+
 /// 查询进程语义快照；第一阶段仅供内部 bring-up / 后续 syscall 迁移使用。
 pub fn process_snapshot(pid : ProcessId) -> Option<ProcessSnapshot> {
     active_impl::process_snapshot(pid)

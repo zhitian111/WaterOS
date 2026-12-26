@@ -7,6 +7,8 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use super::abi::Ipc64Perm;
+use zerocopy::IntoBytes;
 use api_v0::{ErrNo, SyscallArgs, UserRet};
 use spin::Mutex;
 
@@ -42,7 +44,7 @@ const SEMVMX : i32 = 32_767;
 const SEMAEM : i32 = SEMVMX;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserSemBuf {
     num : u16,
     op : i16,
@@ -51,7 +53,7 @@ struct UserSemBuf {
 
 /// Linux `struct seminfo`（semctl IPC_INFO/SEM_INFO 输出）。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct Seminfo {
     semmap : i32,
     semmni : i32,
@@ -67,24 +69,9 @@ struct Seminfo {
 
 const _ : () = assert!(core::mem::size_of::<UserSemBuf>() == 6);
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Ipc64Perm {
-    key : i32,
-    uid : u32,
-    gid : u32,
-    cuid : u32,
-    cgid : u32,
-    mode : u32,
-    pad1 : u32,
-    seq : u16,
-    pad2 : u16,
-    unused1 : u64,
-    unused2 : u64,
-}
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct Semid64Ds {
     perm : Ipc64Perm,
     otime : i64,
@@ -94,7 +81,6 @@ struct Semid64Ds {
     unused4 : u64,
 }
 
-const _ : () = assert!(core::mem::size_of::<Ipc64Perm>() == 48);
 const _ : () = assert!(core::mem::size_of::<Semid64Ds>() == 88);
 
 struct SemaphoreSet {
@@ -493,7 +479,7 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
             decrement_waiter(id, blocked);
             return UserRet::from_error(ErrNo::EAGAIN);
         }
-        let wait_result = task::sleep_for_ticks(1);
+        let wait_result = ipc::waitqueue::sleep_interruptible_for_ticks(task_id, 1);
         decrement_waiter(id, blocked);
         if wait_result == task::TaskWaitResult::Interrupted {
             return UserRet::from_error(ErrNo::EINTR);
@@ -709,11 +695,7 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
                    .map(|value| *value as u16)
                    .collect::<Vec<_>>()
             };
-            let bytes = unsafe {
-                core::slice::from_raw_parts(values.as_ptr()
-                                                  .cast::<u8>(),
-                                            values.len() * core::mem::size_of::<u16>())
-            };
+            let bytes = values.as_slice().as_bytes();
             match copy_to_user(argument, bytes) {
                 Ok(copied) if copied == bytes.len() => UserRet::from_success(0),
                 _ => UserRet::from_error(ErrNo::EFAULT),

@@ -1,6 +1,6 @@
 # ipc-futex
 
-[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../readme.md)
+[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../README.md)
 
 `ipc-futex` 是 WaterOS 的 futex IPC 子系统。它把同一个 futex 字上的任务等待、唤醒和迁移
 映射为 `ipc-waitqueue` 的调度器等待队列，并保存每个线程的 robust-futex 登记状态。
@@ -53,8 +53,8 @@ sys_futex
   -> registry.acquire_queue(key)，active_users += 1
   -> 登记 TaskId -> FutexKey，并取得 wake_sequence
   -> 锁外再次检查用户条件
-  -> WaitQueue 在 scheduler 临界区比较 wake_sequence
-  -> 未发生 wake 才把当前任务改为 Blocking 并切走
+  -> wait_interruptible_while 在调度临界区比较队列与任务的唤醒序号
+  -> 没有先到的 wake 或可打断信号时才进入 Blocking
   -> wake / timeout / signal 后记录结果并删除等待登记
   -> active_users -= 1，必要时回收空队列
 ```

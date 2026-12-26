@@ -10,6 +10,7 @@
 [features]
     api-v0 = [ "dep:api-v0", "impl-task?/api-v0" ]
     default = [ "impl-task" ]
+    signal = [ "impl-task", "impl-task/signal" ]
     impl-task = [ "api-v0", "dep:impl-task" ]
 
 [profile.dev]

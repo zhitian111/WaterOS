@@ -95,15 +95,15 @@ pub const UMOUNT2 : usize = 39;
 // 进程与执行
 pub const EXIT : usize = 93;
 pub const EXIT_GROUP : usize = 94;
-pub const FORK : usize = 220; // 用户态 fork 常映射到 clone
+pub const CLONE : usize = 220;
 pub const CLONE3 : usize = 435;
 pub const PIDFD_SEND_SIGNAL : usize = 424;
 pub const PIDFD_OPEN : usize = 434;
 pub const PIDFD_GETFD : usize = 438;
-pub const WAITPID : usize = 260; // wait4
+pub const WAIT4 : usize = 260;
 pub const WAITID : usize = 95;
 pub const KILL : usize = 129;
-pub const EXEC : usize = 221; // execve
+pub const EXECVE : usize = 221;
 pub const UNSHARE : usize = 97;
 pub const SETNS : usize = 268;
 
@@ -116,10 +116,10 @@ pub const SCHED_SETAFFINITY : usize = 122;
 pub const SCHED_GETAFFINITY : usize = 123;
 pub const SCHED_GET_PRIORITY_MAX : usize = 125;
 pub const SCHED_GET_PRIORITY_MIN : usize = 126;
-pub const YIELD : usize = 124;
+pub const SCHED_YIELD : usize = 124;
 pub const GETCPU : usize = 168;
-pub const GET_TIME : usize = 169;
-pub const SETTIMEOFDAY : usize = 164;
+pub const GETTIMEOFDAY : usize = 169;
+pub const SETTIMEOFDAY : usize = 170;
 pub const CLOCK_SETTIME : usize = 112;
 pub const CLOCK_GETTIME : usize = 113;
 pub const CLOCK_GETRES : usize = 114;
@@ -278,12 +278,12 @@ pub const EPOLL_PWAIT : usize = 22;
 pub const EPOLL_PWAIT2 : usize = 441;
 
 // 别名/兼容 syscall – 已在别处实现，此处仅定义号段
-pub const FSTATAT : usize = 79;
+pub const NEWFSTATAT : usize = 79;
 pub const STATX : usize = 291;
 pub const SCHED_SETATTR : usize = 274;
 pub const SCHED_GETATTR : usize = 275;
 pub const SCHED_RR_GET_INTERVAL : usize = 127;
-pub const FACESSAT2 : usize = 439;
+pub const FACCESSAT2 : usize = 439;
 pub const ADJTIMEX : usize = 171;
 pub const CLOCK_ADJTIME : usize = 266;
 pub const ACCT : usize = 89;
@@ -292,3 +292,22 @@ pub const SETGROUPS : usize = 159;
 pub const FSTATFS : usize = 44;
 pub const LINKAT : usize = 37;
 pub const MKNODAT : usize = 33;
+
+// v0 已对外再导出的旧名称保留为同一常量的重导出。新分发和工具使用 Linux 规范名。
+// 例如 trap 入口仍通过 EXEC 判断 execve 是否已切换用户上下文。
+pub use self::{
+    CLONE as FORK, EXECVE as EXEC, FACCESSAT2 as FACESSAT2, GETTIMEOFDAY as GET_TIME,
+    NEWFSTATAT as FSTATAT, SCHED_YIELD as YIELD, WAIT4 as WAITPID,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_and_resource_calls_have_distinct_generic64_numbers() {
+        assert_eq!(SETTIMEOFDAY, 170);
+        assert_eq!(SETRLIMIT, 164);
+        assert_eq!(UNSHARE, 97);
+    }
+}

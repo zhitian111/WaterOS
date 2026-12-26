@@ -11,7 +11,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use api_v0::{
     AddressSpaceRef, CloneFlags, ProcessError, ProcessId, ProcessResult,
     ProcessSnapshot, ProcessState, ProcessTaskRole, ProcessTaskSnapshot, ProcessTaskState,
-    ResourceLimit, SeccompWhitlist, SecompMode, TaskClearTid, TaskExitCode, TaskId, ThreadId,
+    ResourceLimit, TaskClearTid, TaskExitCode, TaskId, ThreadId,
 };
 
 use crate::{address_space::AddressSpaceOwner, process};
@@ -146,9 +146,7 @@ pub struct ProcessControlBlock {
     /// Linux 将 PDEATHSIG 绑定到创建线程；线程成为孤儿后，收养它的 subreaper/init
     /// 进程成为下一死亡来源。
     parent_death_source : Option<ParentDeathSource>,
-    seccomp_mode : Option<SecompMode>,
-    seccomp_whitelist : SeccompWhitlist,
-    is_sec_mode : bool,
+    strict_syscalls : bool,
 }
 
 
@@ -179,12 +177,7 @@ impl ProcessControlBlock {
                           task_count : self.tasks.len(),
                           state : self.state,
                           pgid : self.pgid,
-                          sid : self.sid,
-
-                          sys_white_list : self.seccomp_whitelist
-                                               .syscall
-                                               .clone(),
-                          is_sec_mode : self.is_sec_mode }
+                          sid : self.sid }
     }
 
     fn ptask_snapshot(&self, task_id : TaskId) -> Option<ProcessTaskSnapshot> {
@@ -260,34 +253,19 @@ impl ProcessRegistry {
             .get_mut(&pid)
     }
 
-    pub fn set_seccomp_mode(&mut self, pid : ProcessId, mode : SecompMode) -> ProcessResult<()> {
-        if let Some(process) = self.process_mut(pid) {
-            process.seccomp_mode = Some(mode);
+    /// 在同一临界区检查并启用进程级限制，禁止再次安装或解除。
+    pub fn enable_strict_syscalls(&mut self, pid : ProcessId) -> ProcessResult<()> {
+        let process = self.process_mut(pid).ok_or(ProcessError::ProcessNotFound)?;
+        if process.strict_syscalls {
+            return Err(ProcessError::InvalidArgument);
         }
+        process.strict_syscalls = true;
         Ok(())
     }
-    pub fn get_seccomp_mode(&self, pid : ProcessId) -> Option<SecompMode> {
-        self.processes
-            .get(&pid)
-            .map(|process| process.seccomp_mode)?
-    }
 
-    pub fn set_sec_mode(&mut self, pid : ProcessId, mode : bool) -> ProcessResult<()> {
-        if let Some(process) = self.process_mut(pid) {
-            process.is_sec_mode = mode;
-        }
-        Ok(())
-    }
-    pub fn get_sec_mode(&self, pid : ProcessId) -> Option<bool> {
-        self.processes
-            .get(&pid)
-            .map(|process| process.is_sec_mode)
-    }
-
-    pub fn set_seccomp_whitelist(&mut self, pid : ProcessId, whitelist : SeccompWhitlist) {
-        if let Some(process) = self.process_mut(pid) {
-            process.seccomp_whitelist = whitelist
-        }
+    pub fn strict_syscalls_for_task(&self, task_id : TaskId) -> Option<bool> {
+        let pid = self.pid_for_task.get(&task_id)?;
+        self.processes.get(pid).map(|process| process.strict_syscalls)
     }
 
     /// 从两个反查索引中移除一个已从进程任务表删除的任务。
@@ -352,7 +330,8 @@ impl ProcessRegistry {
         } else {
             ProcessId::from_raw(0)
         };
-        use alloc::vec;
+        let strict_syscalls = parent_pid.and_then(|id| self.processes.get(&id))
+                                         .is_some_and(|parent| parent.strict_syscalls);
         let process = ProcessControlBlock { pid,
                                             leader_task_id : task_id,
                                             parent_pid,
@@ -372,11 +351,7 @@ impl ProcessRegistry {
                                             child_subreaper : false,
                                             stop_wait_pending : false,
                                             continued_wait_pending : false,
-                                            seccomp_mode : None,
-                                            seccomp_whitelist : SeccompWhitlist { len : 0,
-                                                                                  syscall:
-                                                                                      vec::Vec::new() },
-                                            is_sec_mode : false };
+                                            strict_syscalls };
         self.insert_process(process);
         assert_eq!(self.pid_for_task
                        .insert(task_id, pid),

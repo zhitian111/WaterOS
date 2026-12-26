@@ -4,6 +4,7 @@ use api_v0::ErrNo;
 use ipc::futex::FutexError;
 
 mod permission;
+mod abi;
 pub(crate) mod eventfd;
 pub(crate) mod futex;
 mod kill_target;

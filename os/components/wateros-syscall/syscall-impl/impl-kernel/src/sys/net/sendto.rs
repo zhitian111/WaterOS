@@ -1,5 +1,6 @@
 //! `sendto(2)`：UDP 发送数据报到指定地址。
 
+use super::address::SockAddrIn;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -14,19 +15,6 @@ const TCP_BULK_SEND_YIELD_THRESHOLD : usize = 64 * 1024;
 const TCP_MSS_BYTES : usize = 1460;
 const TCP_LOOPBACK_POLL_ROUNDS : usize = 4;
 const MSG_DONTWAIT : usize = 0x40;
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct SockAddrIn {
-    /// 地址族。
-    sin_family : u16,
-    /// 网络字节序端口。
-    sin_port : u16,
-    /// IPv4 地址。
-    sin_addr : [u8; 4],
-    /// ABI 填充。
-    sin_zero : [u8; 8],
-}
 
 pub(crate) fn sys_sendto(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
@@ -63,7 +51,7 @@ pub(crate) fn sys_sendto(args : SyscallArgs) -> UserRet {
         None => return UserRet::from_error(ErrNo::ENOTSOCK),
     };
     // 解析目标地址
-    let (ip, port) = if addr_ptr != 0 && addrlen >= 16 {
+    let (ip, port) = if addr_ptr != 0 && addrlen >= core::mem::size_of::<SockAddrIn>() {
         match copy_from_user_struct::<SockAddrIn>(addr_ptr) {
             Ok(addr) => (addr.sin_addr, u16::from_be(addr.sin_port)),
             Err(_) => return UserRet::from_error(ErrNo::EFAULT),

@@ -15,6 +15,7 @@ use vfs::api::{
 };
 
 use crate::fallible_buf::try_kbuf;
+use crate::user_copy::UserIoVec;
 use crate::user_copy::{copy_from_user, copy_from_user_struct, copy_to_user_struct};
 use crate::vfs_util::{vfs_error_to_errno, vfs_io_at_error_to_errno};
 
@@ -569,13 +570,6 @@ pub(crate) fn sys_tee(args : SyscallArgs) -> UserRet {
     } else {
         UserRet::from_error(write_error.unwrap())
     }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UserIoVec {
-    base : usize,
-    len : usize,
 }
 
 /// `vmsplice`：首版将用户 iovec 内容复制到 pipe。Linux 的 `SPLICE_F_GIFT`

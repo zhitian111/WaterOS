@@ -23,7 +23,7 @@ fn valid_resource(resource : usize) -> bool { resource < RLIM_NLIMITS }
 
 /// Linux `struct rlimit`（64-bit 下 rlim_t = u64）。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserRLimit {
     cur : u64,
     max : u64,

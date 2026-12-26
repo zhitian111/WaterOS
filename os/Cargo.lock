@@ -1399,6 +1399,7 @@ dependencies = [
 name = "wateros-ipc-waitqueue-impl-task"
 version = "0.1.0"
 dependencies = [
+ "ipc-signal",
  "wateros-ipc-waitqueue-api-v0",
  "wateros-task",
 ]
@@ -1767,6 +1768,7 @@ dependencies = [
  "wateros-task",
  "wateros-tty",
  "wateros-vfs",
+ "zerocopy",
 ]
 
 [[package]]

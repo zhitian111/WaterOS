@@ -10,7 +10,8 @@
 
 | 文件/结构 | 作用 | 生命周期 |
 | --- | --- | --- |
-| `brk.rs` | 当前地址空间 heap break | 真用户任务走 `HeapBrk`；无地址空间 bringup 才走兼容 fake break |
+| `brk.rs` | 当前地址空间 heap break | 由 MM 的 `HeapBrk` 管理。缺失地址空间时返回 `ENOSYS` |
+| `flags.rs` | 解析保护位和映射类型 | 每次请求解码，保留 Linux 位与内部语义的边界 |
 | `mmap.rs::VfsMmapPageLoader` | 保持 mmap 后仍可读写的 VFS handle、文件大小和内容身份 | VMA 持有，fork 时 duplicate，munmap/destroy 时释放 |
 | `mmap.rs` handlers | mmap/munmap/msync/mprotect/mremap/madvise/mlock | 每次通过 `require_user_aspace` 取得当前句柄 |
 | `mincore.rs` | 把页级 resident 状态编码到用户 vec | 不保存长期状态 |
@@ -37,8 +38,9 @@ flowchart TD
 ```
 
 关键 ABI 规则：长度不能为零；文件 offset 必须页对齐；`O_WRONLY` 不能用于读取映射；可写
-`MAP_SHARED` 需要 `O_RDWR`；未知 flag 不可静默忽略。`PROT_WRITE` 在 MM 转换中包含合法的读权限
-组合，避免产生 ISA 保留 PTE。
+`MAP_SHARED` 需要 `O_RDWR`；`flags.rs` 在进入 MM 前拒绝未知 flag 和保护位。`PROT_WRITE` 隐含读取权限，避免产生 ISA 保留 PTE。
+`MAP_SHARED_VALIDATE` 作为一个独立类型解码到共享文件映射，匿名组合返回 EINVAL。
+普通 mmap 接受的历史兼容标志见 `COMPAT_FLAGS`，这些标志不改变映射语义。严格模式遇到未实现的位返回 EOPNOTSUPP。
 
 ## fault、fork 和销毁
 
@@ -66,7 +68,7 @@ CPU 集合完成本地和远端 shootdown。`MmError` 通过 `mm_util::mm_err_to
 
 ## brk 与 mlock/madvise
 
-- `brk` 成功返回新 break，失败按 Linux 约定返回旧 break，不是负 errno。
+- `brk` 成功返回新 break，区间变更被拒绝时按 Linux 约定返回旧 break。
 - `MADV_DONTNEED/FREE` 丢弃允许重建的私有页；共享/设备页不能照搬匿名页策略。
 - `MADV_POPULATE_READ/WRITE` 真正触发 fault，部分失败要保持地址空间一致。
 - `mlock` 当前通过验证和 prefault 保证驻留；系统无 swap/reclaim，不能据此宣称完整 Linux 锁页计费。

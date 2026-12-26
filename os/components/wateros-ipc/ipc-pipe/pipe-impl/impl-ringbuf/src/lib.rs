@@ -52,6 +52,19 @@ pub fn test() {
     assert_eq!(read_end.kind(), api_v0::PipeEndpointKind::Read);
     assert_eq!(write_end.kind(), api_v0::PipeEndpointKind::Write);
 
+    // EPOLLET 在两次扫描之间经历清空和重写，当前就绪位相同，通知序号必须不同。
+    let (input, output) = PipeEndpoint::pair(true);
+    let initial_write = output.poll_snapshot(4).unwrap();
+    assert_eq!(output.write(b"ab"), Ok(2));
+    let first_read = input.poll_snapshot(1).unwrap();
+    assert_eq!(output.poll_snapshot(4).unwrap(), initial_write);
+    assert_eq!(input.read(&mut buf[..1]), Ok(1));
+    assert_eq!(output.poll_snapshot(4).unwrap(), initial_write);
+    assert_eq!(input.read(&mut buf[..1]), Ok(1));
+    assert_ne!(output.poll_snapshot(4).unwrap(), initial_write);
+    assert_eq!(output.write(b"c"), Ok(1));
+    assert_ne!(input.poll_snapshot(1).unwrap(), first_read);
+
     // dup/fork clone 共享同一个端点的 OFD status；另一方向是独立 OFD。
     let read_dup = read_end.clone();
     read_dup.set_nonblocking(true);

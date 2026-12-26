@@ -4,6 +4,7 @@ extern crate alloc;
 use crate::fallible_buf::{try_kbuf, SYSCALL_IO_MAX};
 use crate::socket_block::socket_blocking_tick;
 use crate::socket_fd;
+use crate::user_copy::UserIoVec;
 use crate::user_copy::{
     copy_from_user, copy_from_user_array, copy_to_user_progress, UserWriteProgress,
 };
@@ -35,14 +36,6 @@ static UDP_BULK_WRITE_COUNT : AtomicU64 = AtomicU64::new(0);
 const SEEK_SET : u32 = 0;
 const SEEK_CUR : u32 = 1;
 const SEEK_END : u32 = 2;
-
-/// 用户态 iovec 结构（与 Linux `struct iovec` 布局一致）。
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct UserIoVec {
-    base : usize,
-    len : usize,
-}
 
 struct ImportedIoVecs {
     entries : Vec<UserIoVec>,

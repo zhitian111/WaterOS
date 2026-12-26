@@ -1,6 +1,6 @@
 # ipc-pipe
 
-[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../readme.md)
+[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../README.md)
 
 `ipc-pipe` 提供 WaterOS 内核中的匿名 pipe：固定容量 ring buffer、读写端生命周期、阻塞和
 非阻塞 I/O，以及 poll readiness。它不管理 fd 表，VFS fd-session 层负责把 PipeEndpoint
@@ -29,7 +29,7 @@
 ## 实现说明
 
 - 一个 pipe 由共享 PipeState、`read_wait` 和 `write_wait` 组成，多个端点引用同一底层对象。
-- PipeState 锁只保护缓冲、head、len 和读写端计数，不得跨越 WaitQueue 等待、唤醒或调度。
+- PipeState 锁只保护缓冲、读预留、读写端计数与通知序号，不得跨越 WaitQueue 等待、唤醒或调度。
 - 空 pipe 且仍有写端时，阻塞读等待；满 pipe 且仍有读端时，阻塞写等待。
 - 空 pipe 且所有写端关闭时读返回 EOF；所有读端关闭时写返回 BrokenPipe，由上层产生 SIGPIPE。
 - 非阻塞端点在暂时无法进行 I/O 时返回 WouldBlock。
@@ -56,11 +56,11 @@ pipe2
 ```text
 read(fd)
   -> PipeEndpoint::try_read
-  -> 有数据：从 ring buffer 读取并更新 head/len
+  -> 有数据：从 ring buffer 读取并消费前缀
   -> 释放 PipeState 锁后唤醒 write_wait
   -> 空且无写端：返回 EOF
   -> 空且 nonblocking：返回 WouldBlock
-  -> 空且有写端：read_wait.wait_current_while(仍为空且有写端)，唤醒后重试
+  -> 空且有写端：read_wait.wait_interruptible_while(None, 仍为空且有写端)，唤醒后重试
 ```
 
 写入流程：
@@ -72,7 +72,7 @@ write(fd)
   -> 释放 PipeState 锁后唤醒 read_wait
   -> 无读端：返回 BrokenPipe
   -> 满且 nonblocking：返回 WouldBlock
-  -> 满且有读端：write_wait.wait_current_while(仍满且有读端)，唤醒后重试
+  -> 满且有读端：write_wait.wait_interruptible_while(None, 仍满且有读端)，唤醒后重试
 ```
 
 关闭流程：
@@ -89,8 +89,8 @@ close / Drop
 
 `PipeState` 定义在 `pipe-impl/impl-ringbuf/src/kernel_pipe.rs`。
 
-- 保存固定容量字节数组、head 和当前有效长度。
-- 根据 head/len 计算可连续读取和可连续写入区域，并处理环形回卷。
+- 用 `VecDeque` 存储实际数据和分段记录，在容量上限内按需分配。
+- 读取只消费已确认的前缀，packet 模式按段处理截断。
 - 保存读端与写端引用计数及 open 状态。
 - 计算当前 readable、writable、EOF 和 broken-pipe 条件。
 - 仅在 pipe 为空时允许调整容量，避免搬移尚未消费的数据。
@@ -114,8 +114,10 @@ PipeState 只描述内存状态，不直接阻塞任务。调用方在锁内得�
 - `read_wait` 保存等待“有数据或写端全部关闭”的读者和读侧 poll waiter。
 - `write_wait` 保存等待“有空间或读端全部关闭”的写者和写侧 poll waiter。
 - 阻塞路径优先使用条件等待，不采用“先检查、再无条件睡眠”的失唤醒写法。
-- poll 只计算当前端点 readiness；多 fd 注册、等待后重扫和 Linux poll 位转换由 VFS/syscall
-  层协调。
+- `PipeEndpoint::poll_snapshot` 在同一个方向的状态锁内读取就绪位和通知序号。
+  从空到有数据时推进读序号，从满到有空间或缓冲耗尽时推进写序号。端点最后关闭、重新打开
+  也会通知对侧。普通 poll 只看当前位，epoll 按注册项记住序号。
+- `Pipe::drop` 在所有端点、读预留和等待中的操作结束后归还两条队列。
 - 端点关闭和数据读写会在 PipeState 解锁后唤醒可能受影响的对侧 waiter。
 
 ## Pipe聚合层实现功能

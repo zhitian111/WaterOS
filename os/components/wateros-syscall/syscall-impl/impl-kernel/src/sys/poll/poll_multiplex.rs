@@ -11,7 +11,7 @@ use crate::poll_engine::{
 use crate::user_copy::copy_from_user_struct;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct Pselect6Sigmask {
     /// 用户态信号屏蔽字地址。
     sigmask : usize,

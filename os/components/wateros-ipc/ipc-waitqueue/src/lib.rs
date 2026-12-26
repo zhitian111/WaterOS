@@ -15,4 +15,4 @@ pub use impl_task as active_impl;
 pub use api_v0::{IpcWaitQueueOps, TaskId, TaskTick, TaskWaitResult, WaitQueueId};
 
 #[cfg(feature = "impl-task")]
-pub use active_impl::WaitQueue;
+pub use active_impl::{WaitQueue, sleep_interruptible_for_ticks};

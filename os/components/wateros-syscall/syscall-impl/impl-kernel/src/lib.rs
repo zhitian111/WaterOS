@@ -1,6 +1,5 @@
 #![no_std]
-//! 内核 syscall 实现：各 `sys_*` 具体语义，并实现 `wateros-syscall-api-v0` 的分发 trait。
-//! 本模块代码由AI完成
+//! Linux generic64 系统调用分发、用户参数校验与子系统适配。
 
 extern crate alloc;
 
@@ -34,7 +33,7 @@ mod vfs_util;
 pub fn self_test() {
     log::info!("[syscall/impl-kernel] self_test begin");
     assert!(is_restartable_syscall(api_v0::READ));
-    assert!(!is_restartable_syscall(api_v0::YIELD));
+    assert!(!is_restartable_syscall(api_v0::SCHED_YIELD));
     assert!(!is_restartable_syscall(usize::MAX));
     sys::self_test();
     log::info!("[syscall/impl-kernel] self_test complete");
@@ -44,6 +43,9 @@ pub fn self_test() {
 #[inline]
 pub fn dispatch_syscall_from_trap(syscall_nr : usize, syscall_args : SyscallArgs) -> isize {
     sys::record_syscall();
+    if !sys::syscall_allowed(syscall_nr) {
+        return api_v0::ErrNo::ENOSYS.user_ret();
+    }
     let result = syscall_nr_dispatch::dispatch_syscall_by_nr(syscall_nr, syscall_args);
     if result >= 0 {
         account_process_io(syscall_nr, result as u64);

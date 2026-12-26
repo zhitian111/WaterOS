@@ -23,7 +23,7 @@ const MISALIGNED_SLOW: u64 = 2;
 const SV39_USER_MAX: u64 = (1u64 << 38) - 1;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct HwprobePair {
     key: i64,
     value: u64,

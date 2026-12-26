@@ -273,22 +273,30 @@ pub fn alloc_fd_with_flags(handle : Box<dyn VfsIoHandle>,
     with_current_task(|reg, task| reg.install_fd(task, &handle, 0, cloexec))
 }
 
-/// 预留两个编号，在注册表锁外回写用户内存，仅当回写成功时才同时发布。
-/// 外层错误表示分配或提交失败，内层保留回调的原始错误。回调不得更换当前任务的 fd 表。
+/// 在同一张表中预留编号，锁外执行回写，成功后一次发布所有描述符和 CLOEXEC。
+/// 外层错误表示预留或提交失败，内层保留回调的原始错误。回调不得更换当前任务的 fd 表。
+pub fn alloc_fds_with<const N: usize, E>(handles : [Box<dyn VfsIoHandle>; N],
+                                         cloexec : bool,
+                                         writeback : impl FnOnce([usize; N]) -> Result<(), E>)
+                                         -> VfsResult<Result<(), E>> {
+    let handles = handles.map(|handle| SharedIoHandle::new(handle, false));
+    let reservation = with_current_task(|reg, task| reg.reserve_fds::<N>(task))?;
+    let result = writeback(reservation.fds());
+    let commit = result.is_ok()
+                       .then_some((handles.each_ref(), cloexec));
+    with_registry(|reg| reg.finish_reservation(reservation, commit))?;
+    Ok(result)
+}
+
+/// 管道和 socketpair 共用双端创建，用户回写看不到部分发布的描述符。
 pub fn alloc_fd_pair_with<E>(first : Box<dyn VfsIoHandle>,
                              second : Box<dyn VfsIoHandle>,
                              cloexec : bool,
                              writeback : impl FnOnce(usize, usize) -> Result<(), E>)
                              -> VfsResult<Result<(), E>> {
-    let first = SharedIoHandle::new(first, false);
-    let second = SharedIoHandle::new(second, false);
-    let pair = with_current_task(|reg, task| reg.reserve_pair(task))?;
-    let (a, b) = pair.fds();
-    let result = writeback(a, b);
-    let commit = result.is_ok()
-                       .then_some((&first, &second, cloexec));
-    with_registry(|reg| reg.finish_pair(pair, commit))?;
-    Ok(result)
+    alloc_fds_with([first, second], cloexec, |[a, b]| {
+        writeback(a, b)
+    })
 }
 
 /// pidfd_getfd 在一次查表中复制目标任务的 OFD，直接安装为带 CLOEXEC 的本地 fd。

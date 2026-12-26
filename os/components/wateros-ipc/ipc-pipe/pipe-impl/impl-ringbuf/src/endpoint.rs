@@ -166,6 +166,18 @@ impl PipeEndpoint {
         self.pipe.len()
     }
 
+    /// 同一次状态加锁取得本方向的就绪位与通知序号。挂断、错误无需显式订阅。
+    pub fn poll_snapshot(&self, events: i16) -> PipeResult<(i16, u64)> {
+        self.ensure_open()?;
+        let (ready, epoch) = match self.kind {
+            PipeEndpointKind::Read => self.pipe.poll_snapshot_read(),
+            PipeEndpointKind::Write => self.pipe.poll_snapshot_write(),
+        };
+        const POLLERR: i16 = 0x008;
+        const POLLHUP: i16 = 0x010;
+        Ok((ready & (events | POLLERR | POLLHUP), epoch))
+    }
+
     /// 调整底层 pipe 缓冲区容量（`fcntl(F_SETPIPE_SZ)`）。
     pub fn set_pipe_capacity(&self, capacity: usize) -> PipeResult<usize> {
         self.ensure_open()?;
@@ -298,28 +310,7 @@ impl PipeEndpointOps for PipeEndpoint {
     }
 
     fn poll_revents(&self, events: i16) -> PipeResult<i16> {
-        self.ensure_open()?;
-        const POLLIN: i16 = 0x001;
-        const POLLOUT: i16 = 0x004;
-        let raw = match self.kind {
-            PipeEndpointKind::Read => self
-                .pipe
-                .poll_revents_read(),
-            PipeEndpointKind::Write => self
-                .pipe
-                .poll_revents_write(),
-        };
-        let mut out = 0i16;
-        if events & POLLIN != 0 && raw & POLLIN != 0 {
-            out |= POLLIN;
-        }
-        if events & POLLOUT != 0 && raw & POLLOUT != 0 {
-            out |= POLLOUT;
-        }
-        if raw & (0x008 | 0x010) != 0 {
-            out |= raw & (0x008 | 0x010);
-        }
-        Ok(out)
+        self.poll_snapshot(events).map(|(ready, _)| ready)
     }
 
     /// `FLOW:` 仅在端点方向与请求事件匹配时把 poll 交给对应 pipe 等待队列。

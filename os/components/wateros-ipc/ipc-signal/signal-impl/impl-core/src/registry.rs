@@ -563,6 +563,19 @@ impl SignalRegistry {
                  .union(process.pending))
     }
 
+    /// 按信号投递时相同的处置、掩码与同步等待规则复查，保留原 pending。
+    /// 可从 scheduler 的入队临界区调用，不执行调度或访问用户内存。
+    pub fn has_interrupting_signal(&self, task_id : usize) -> SignalResult<bool> {
+        let mut pending = self.pending(task_id)?;
+        while let Some(sig) = pending.first_signal() {
+            if self.pending_should_wake(task_id, sig) {
+                return Ok(true);
+            }
+            pending.remove(sig);
+        }
+        Ok(false)
+    }
+
     /// 是否存在未被掩码阻塞的可交付信号。
     pub fn has_deliverable(&self, task_id : usize) -> SignalResult<bool> {
         let thread = self.thread(task_id)?;
@@ -846,8 +859,24 @@ mod tests {
         assert!(registry.pending(100)
                         .unwrap()
                         .contains(SIGCHLD));
+        assert!(registry.has_deliverable(100).unwrap());
+        assert!(!registry.has_interrupting_signal(100).unwrap());
         // 普通安全点会消费默认忽略信号，但发送动作本身不能产生 scheduler interrupt。
         assert_eq!(registry.take_deliverable(100), None);
+    }
+
+    #[test]
+    fn rechecking_interrupts_tracks_mask_changes_and_preserves_pending() {
+        let mut registry = registry_with_process();
+        registry.send_process(10, SIGCHLD).unwrap();
+        let mask = SignalSet::from_bits(1 << (SIGUSR1 - 1));
+        registry.replace_mask(100, mask).unwrap();
+        registry.send_thread(100, SIGUSR1).unwrap();
+        assert!(!registry.has_interrupting_signal(100).unwrap());
+        registry.replace_mask(100, SignalSet::from_bits(0)).unwrap();
+        assert!(registry.has_interrupting_signal(100).unwrap());
+        assert!(registry.pending(100).unwrap().contains(SIGUSR1));
+        assert!(registry.pending(100).unwrap().contains(SIGCHLD));
     }
 
     #[test]

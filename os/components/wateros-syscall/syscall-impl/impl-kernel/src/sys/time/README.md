@@ -10,6 +10,8 @@
 
 | 文件 | 状态/来源 | 关键规则 |
 | --- | --- | --- |
+| `../../user_copy/abi.rs` | LP64 timespec 和 timeval | 共享非负区间校验，时刻截断至微秒，计时器剩余时间向上取整 |
+| `interval.rs` | LP64 itimerspec | POSIX timer 和 timerfd 先校验两组字段，再提交纳秒值 |
 | `clock.rs` | platform monotonic/realtime、`TIMEX_STATE` | timespec 校验、绝对/相对 sleep、settime 权限 |
 | `timer.rs` | task CPU/children 统计、itimer signal 状态 | times/getrusage/getitimer/setitimer |
 | `posix_timer.rs` | IPC signal registry 的 per-process timer | timer id、sigevent、overrun、exec/exit 清理 |

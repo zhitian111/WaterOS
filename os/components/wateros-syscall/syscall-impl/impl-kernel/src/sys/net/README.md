@@ -10,6 +10,7 @@ VFS；AF_UNIX 目前由 impl-kernel 根目录的 `unix_sock.rs` 维护地址绑�
 
 | 路径 | 职责 |
 | --- | --- |
+| `address.rs` | IPv4 sockaddr_in 和 socklen_t 的布局与长度校验，缓冲区不足时只写前缀并返回完整长度 |
 | `socket.rs` / `socketpair.rs` | family/type/protocol 校验、创建 handle、安装 NONBLOCK/CLOEXEC |
 | `bind.rs` / `listen.rs` / `connect.rs` / `accept.rs` | TCP/UDP 状态转换和 AF_UNIX 分流 |
 | `sendto.rs` / `recvfrom.rs` | 单缓冲发送接收、阻塞重试、地址编解码 |

@@ -9,6 +9,7 @@ mod resources;
 pub(crate) mod rlimit;
 pub(crate) mod rseq;
 pub(crate) mod sched;
+mod seccomp;
 pub(crate) mod task;
 pub(crate) mod unshare;
 pub(crate) mod vfork;
@@ -31,9 +32,10 @@ pub(crate) use sched::{
     sys_sched_getattr, sys_sched_getparam, sys_sched_getscheduler, sys_sched_rr_get_interval,
     sys_sched_setaffinity, sys_sched_setattr, sys_sched_setparam, sys_sched_setscheduler,
 };
+pub(crate) use seccomp::{sys_seccomp, syscall_allowed};
 pub(crate) use task::{
     exit_current_with_wait_code, exit_group_with_wait_code, sys_exit, sys_exit_group, sys_prctl,
-    sys_yield, syscomp, timer_slack_for_task,
+    sys_yield, timer_slack_for_task,
 };
 pub(crate) use unshare::sys_unshare;
 pub(crate) use wait::{signal_terminate_exit_code, sys_waitid, sys_waitpid};

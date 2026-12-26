@@ -6,11 +6,9 @@ use alloc::{boxed::Box, sync::Arc};
 
 use api_v0::{ErrNo, SyscallArgs, UserRet};
 use spin::Mutex;
-use vfs::{
-    api::{
-        VfsCopyProgress, VfsError, VfsIoHandle, VfsMetadata, VfsNodeType, VfsPreparedRead,
-        VfsReadFinish, VfsReadLease, VfsResult,
-    },
+use vfs::api::{
+    VfsCopyProgress, VfsError, VfsIoHandle, VfsMetadata, VfsNodeType, VfsPreparedRead,
+    VfsReadFinish, VfsReadLease, VfsResult,
 };
 
 
@@ -32,6 +30,8 @@ struct EventReadReservation {
 struct EventFdInner {
     /// 当前计数器值；最大可表示值为 `u64::MAX - 1`。
     counter : u64,
+    read_epoch : u64,
+    write_epoch : u64,
     /// 是否以非阻塞模式创建。
     nonblocking : bool,
     /// 下一个读取预留 ID。
@@ -42,16 +42,18 @@ struct EventFdInner {
 
 struct EventFdState {
     inner : Mutex<EventFdInner>,
-    wait : task::wait_queue::WaitQueue,
+    wait : ipc::waitqueue::WaitQueue,
 }
 
 impl EventFdState {
     fn new(counter : u64, nonblocking : bool) -> Self {
         Self { inner : Mutex::new(EventFdInner { counter,
+                                                 read_epoch : 0,
+                                                 write_epoch : 0,
                                                  nonblocking,
                                                  next_read_id : 1,
                                                  read_reservation : None }),
-               wait : task::wait_queue::WaitQueue::new_named("eventfd") }
+               wait : ipc::waitqueue::WaitQueue::new_named("eventfd") }
     }
 
     fn reserve_read(&self, semaphore : bool) -> VfsResult<EventReadReservation> {
@@ -75,7 +77,7 @@ impl EventFdState {
                 }
             }
             if self.wait
-                   .wait_current_while(|| {
+                   .wait_interruptible_while(None, || {
                        let inner = self.inner.lock();
                        inner.read_reservation
                             .is_some() ||
@@ -96,6 +98,10 @@ impl EventFdState {
             return Err(VfsError::Io);
         }
         if commit {
+            if inner.counter == MAX_COUNTER {
+                inner.write_epoch = inner.write_epoch
+                                         .wrapping_add(1);
+            }
             inner.counter = inner.counter
                                  .checked_sub(reservation.value)
                                  .ok_or(VfsError::Io)?;
@@ -117,7 +123,7 @@ impl EventFdState {
         }
     }
 
-    fn ready(&self, events : i16) -> i16 {
+    fn snapshot(&self, events : i16) -> vfs::api::VfsPollSnapshot {
         let inner = self.inner.lock();
         let mut ready = 0;
         if events & POLLIN != 0 &&
@@ -130,7 +136,14 @@ impl EventFdState {
         if events & POLLOUT != 0 && inner.counter < MAX_COUNTER {
             ready |= POLLOUT;
         }
-        ready
+        vfs::api::VfsPollSnapshot { revents : ready,
+                                    read_epoch : inner.read_epoch,
+                                    write_epoch : inner.write_epoch }
+    }
+
+    fn ready(&self, events : i16) -> i16 {
+        self.snapshot(events)
+            .revents
     }
 }
 
@@ -190,6 +203,10 @@ impl VfsIoHandle for EventFdHandle {
                                     .inner
                                     .lock();
                 if inner.counter <= MAX_COUNTER - value {
+                    if inner.counter == 0 && value > 0 {
+                        inner.read_epoch = inner.read_epoch
+                                                .wrapping_add(1);
+                    }
                     inner.counter += value;
                     drop(inner);
                     self.state
@@ -203,7 +220,7 @@ impl VfsIoHandle for EventFdHandle {
             }
             if self.state
                    .wait
-                   .wait_current_while(|| {
+                   .wait_interruptible_while(None, || {
                        self.state
                            .inner
                            .lock()
@@ -242,6 +259,11 @@ impl VfsIoHandle for EventFdHandle {
                .ready(events))
     }
 
+    fn poll_snapshot(&mut self, events : i16) -> VfsResult<vfs::api::VfsPollSnapshot> {
+        Ok(self.state
+               .snapshot(events))
+    }
+
     fn poll_wait_for_ticks(&mut self,
                            events : i16,
                            timeout_ticks : u64,
@@ -256,7 +278,7 @@ impl VfsIoHandle for EventFdHandle {
         }
         let result = self.state
                          .wait
-                         .wait_current_while_for_ticks(timeout_ticks, || {
+                         .wait_interruptible_while(Some(timeout_ticks), || {
                              still_waiting() &&
                              self.state
                                  .ready(events) ==
@@ -356,5 +378,6 @@ pub(crate) fn sys_eventfd2(args : SyscallArgs) -> UserRet {
     let handle = EventFdHandle::new(initial,
                                     flags & EFD_NONBLOCK != 0,
                                     flags & EFD_SEMAPHORE != 0);
-    crate::vfs_util::install_fd(Box::new(handle), flags & EFD_CLOEXEC != 0)
+    crate::vfs_util::install_fd(Box::new(handle),
+                                flags & EFD_CLOEXEC != 0)
 }

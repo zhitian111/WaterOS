@@ -8,26 +8,14 @@ use network::{stack, SocketKind, SocketReceiveLease, SocketRecvError, SocketRecv
 use crate::fallible_buf::SYSCALL_IO_MAX;
 use crate::socket_block::socket_blocking_tick;
 use crate::socket_fd;
-use crate::user_copy::{copy_to_user, copy_to_user_progress, copy_to_user_struct};
+use crate::user_copy::copy_to_user_progress;
+use super::address::AddressOutput;
 
 const MSG_DONTWAIT : usize = 0x40;
 const MSG_PEEK : usize = 0x02;
 const MSG_TRUNC : usize = 0x20;
 const MSG_OOB : usize = 0x01;
 const MSG_ERRQUEUE : usize = 0x2000;
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct SockAddrIn {
-    /// 地址族。
-    sin_family : u16,
-    /// 网络字节序端口。
-    sin_port : u16,
-    /// IPv4 地址。
-    sin_addr : [u8; 4],
-    /// ABI 填充。
-    sin_zero : [u8; 8],
-}
 
 pub(crate) fn sys_recvfrom(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
@@ -70,7 +58,7 @@ pub(crate) fn sys_recvfrom(args : SyscallArgs) -> UserRet {
         Ok(kind) => kind,
         Err(_) => return UserRet::from_error(ErrNo::ENOTSOCK),
     };
-    let source_capacity = match source_address_capacity(addr_ptr, addrlen_ptr) {
+    let source_output = match AddressOutput::optional(addr_ptr, addrlen_ptr) {
         Ok(capacity) => capacity,
         Err(error) => return UserRet::from_error(error),
     };
@@ -86,17 +74,9 @@ pub(crate) fn sys_recvfrom(args : SyscallArgs) -> UserRet {
     let datagram_len = lease.datagram_len();
     let progress = copy_to_user_progress(buf_ptr, lease.bytes());
 
-    if kind == SocketKind::Udp &&
-       progress.error
-               .is_none()
-    {
+    if kind == SocketKind::Udp && progress.error.is_none() && let Some(output) = source_output {
         let (ip, port) = lease.source();
-        if let Err(error) = write_source_address(ip,
-                                                 port,
-                                                 addr_ptr,
-                                                 addrlen_ptr,
-                                                 source_capacity)
-        {
+        if let Err(error) = output.write(ip, port) {
             let _ = lease.finish(0, false);
             return UserRet::from_error(error);
         }
@@ -150,44 +130,6 @@ fn receive_blocking(socket : &network::SocketRef,
         }
         socket_blocking_tick(nonblocking, task_id)?;
     }
-}
-
-fn write_source_address(ip : [u8; 4],
-                        port : u16,
-                        addr_ptr : usize,
-                        addrlen_ptr : usize,
-                        capacity : Option<u32>)
-                        -> Result<(), ErrNo> {
-    let Some(addrlen) = capacity else {
-        return Ok(());
-    };
-    let sockaddr = SockAddrIn { sin_family : 2,
-                                sin_port : port.to_be(),
-                                sin_addr : ip,
-                                sin_zero : [0; 8] };
-    let write_len = core::mem::size_of::<SockAddrIn>().min(addrlen as usize);
-    let addr_bytes = unsafe {
-        core::slice::from_raw_parts(&sockaddr as *const SockAddrIn as *const u8,
-                                    write_len)
-    };
-    copy_to_user(addr_ptr, addr_bytes).map_err(|_| ErrNo::EFAULT)?;
-    copy_to_user_struct(addrlen_ptr, &(write_len as u32)).map_err(|_| ErrNo::EFAULT)?;
-    Ok(())
-}
-
-fn source_address_capacity(addr_ptr : usize, addrlen_ptr : usize) -> Result<Option<u32>, ErrNo> {
-    if addr_ptr == 0 {
-        return Ok(None);
-    }
-    if addrlen_ptr == 0 {
-        return Err(ErrNo::EFAULT);
-    }
-    let addrlen =
-        crate::user_copy::copy_from_user_struct::<u32>(addrlen_ptr).map_err(|_| ErrNo::EFAULT)?;
-    if addrlen > i32::MAX as u32 {
-        return Err(ErrNo::EINVAL);
-    }
-    Ok(Some(addrlen))
 }
 
 fn recv_error_to_errno(error : SocketRecvError) -> ErrNo {

@@ -1,6 +1,7 @@
 //! 时钟和计时器相关的 syscall 实现。
 
 pub(crate) mod clock;
+mod interval;
 pub(crate) mod posix_timer;
 pub(crate) mod rtc;
 pub(crate) mod timer;

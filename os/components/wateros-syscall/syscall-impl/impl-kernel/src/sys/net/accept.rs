@@ -8,23 +8,10 @@ use network::{NetworkError, SocketKind};
 
 use crate::socket_block::socket_blocking_tick;
 use crate::socket_fd;
-use crate::user_copy::copy_to_user_struct;
+use super::address::AddressOutput;
 
 const SOCK_NONBLOCK : usize = 0o0004000;
 const SOCK_CLOEXEC : usize = 0o2000000;
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct SockAddrIn {
-    /// 地址族，IPv4 为 2。
-    sin_family : u16,
-    /// 网络字节序端口。
-    sin_port : u16,
-    /// IPv4 地址四字节表示。
-    sin_addr : [u8; 4],
-    /// 结构体填充，保持 Linux ABI 大小。
-    sin_zero : [u8; 8],
-}
 
 pub(crate) fn sys_accept4(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
@@ -79,6 +66,10 @@ fn accept_inner(fd : usize, addr_ptr : usize, addrlen_ptr : usize, flags : usize
     } else {
         0
     };
+    let output = match AddressOutput::optional(addr_ptr, addrlen_ptr) {
+        Ok(output) => output,
+        Err(error) => return UserRet::from_error(error),
+    };
     let (established_socket, peer) = loop {
         drive_network_stack();
         match socket.accept(status_flags) {
@@ -96,7 +87,10 @@ fn accept_inner(fd : usize, addr_ptr : usize, addrlen_ptr : usize, flags : usize
         }
     };
 
-    // 为新连接分配 fd
+    // 输出失败时连接尚未发布到 FD 表，由局部所有者清理。
+    if let Some(output) = output && let Err(error) = output.write(peer.address, peer.port) {
+        return UserRet::from_error(error);
+    }
     let io_handle = match established_socket.into_vfs_handle() {
         Ok(handle) => handle,
         Err(_) => return UserRet::from_error(ErrNo::ENOTSOCK),
@@ -105,23 +99,6 @@ fn accept_inner(fd : usize, addr_ptr : usize, addrlen_ptr : usize, flags : usize
         Ok(fd) => fd,
         Err(e) => return UserRet::from_error(crate::vfs_util::vfs_error_to_errno(e)),
     };
-    // 写回客户端地址（如果有 addr 缓冲区）
-    if addr_ptr != 0 && addrlen_ptr != 0 {
-        let addr = SockAddrIn { sin_family : 2, // AF_INET
-                                sin_port : peer.port.to_be(),
-                                sin_addr : peer.address,
-                                sin_zero : [0; 8] };
-        if let Ok(addrlen_val) = crate::user_copy::copy_from_user_struct::<u32>(addrlen_ptr) {
-            let write_len = core::mem::size_of::<SockAddrIn>().min(addrlen_val as usize);
-            let addr_bytes = unsafe {
-                core::slice::from_raw_parts(&addr as *const SockAddrIn as *const u8,
-                                            write_len)
-            };
-            let _ = crate::user_copy::copy_to_user(addr_ptr, addr_bytes);
-            let _ = copy_to_user_struct(addrlen_ptr, &(write_len as u32));
-        }
-    }
-
     UserRet::from_success(new_fd)
 }
 

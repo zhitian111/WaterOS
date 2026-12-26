@@ -3,7 +3,8 @@
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use ipc::signal::{IntervalTimerSpec, PosixTimerClock, SignalError};
+use ipc::signal::{PosixTimerClock, SignalError};
+use super::interval::UserItimerSpec;
 
 use crate::user_copy::{copy_from_user_struct, copy_to_user_struct};
 
@@ -13,25 +14,7 @@ const TIMER_ABSTIME : usize = 1;
 const SIGEV_SIGNAL : i32 = 0;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct UserTimespec {
-    /// 秒数，可为负值时由参数校验拒绝。
-    sec : isize,
-    /// 纳秒部分，必须位于 `[0, 1_000_000_000)`。
-    nsec : isize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct UserItimerSpec {
-    /// 周期性重载间隔；为零表示单次或禁用。
-    interval : UserTimespec,
-    /// 首次到期时间或剩余时间。
-    value : UserTimespec,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserSigevent {
     value : usize,
     signo : i32,
@@ -40,7 +23,6 @@ struct UserSigevent {
 }
 
 const _ : () = assert!(core::mem::size_of::<UserSigevent>() == 64);
-const _ : () = assert!(core::mem::size_of::<UserItimerSpec>() == 32);
 
 pub(crate) fn sys_timer_create(args : SyscallArgs) -> UserRet {
     let clock = match args.arg(0) {
@@ -101,7 +83,7 @@ pub(crate) fn sys_timer_settime(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EFAULT);
     }
     let requested =
-        match copy_from_user_struct::<UserItimerSpec>(new_value_ptr).and_then(user_spec_to_internal)
+        match copy_from_user_struct::<UserItimerSpec>(new_value_ptr).and_then(UserItimerSpec::decode)
         {
             Ok(spec) => spec,
             Err(error) => return UserRet::from_error(error),
@@ -122,7 +104,7 @@ pub(crate) fn sys_timer_settime(args : SyscallArgs) -> UserRet {
     };
     if old_value_ptr != 0 {
         if let Err(error) = copy_to_user_struct(old_value_ptr,
-                                                &internal_spec_to_user(old))
+                                                &UserItimerSpec::from(old))
         {
             return UserRet::from_error(error);
         }
@@ -147,7 +129,7 @@ pub(crate) fn sys_timer_gettime(args : SyscallArgs) -> UserRet {
         Ok(spec) => spec,
         Err(error) => return UserRet::from_error(timer_error_to_errno(error)),
     };
-    match copy_to_user_struct(value_ptr, &internal_spec_to_user(spec)) {
+    match copy_to_user_struct(value_ptr, &UserItimerSpec::from(spec)) {
         Ok(()) => UserRet::from_success(0),
         Err(error) => UserRet::from_error(error),
     }
@@ -197,30 +179,6 @@ fn timer_id(raw : usize) -> Result<usize, ErrNo> {
     } else {
         Ok(raw)
     }
-}
-
-fn user_spec_to_internal(spec : UserItimerSpec) -> Result<IntervalTimerSpec, ErrNo> {
-    Ok(IntervalTimerSpec { interval_ns : timespec_to_ns(spec.interval)?,
-                           value_ns : timespec_to_ns(spec.value)? })
-}
-
-fn timespec_to_ns(value : UserTimespec) -> Result<u128, ErrNo> {
-    if value.sec < 0 || value.nsec < 0 || value.nsec >= 1_000_000_000 {
-        return Err(ErrNo::EINVAL);
-    }
-    (value.sec as u128).checked_mul(1_000_000_000)
-                       .and_then(|seconds| seconds.checked_add(value.nsec as u128))
-                       .ok_or(ErrNo::EINVAL)
-}
-
-fn internal_spec_to_user(spec : IntervalTimerSpec) -> UserItimerSpec {
-    UserItimerSpec { interval : ns_to_timespec(spec.interval_ns),
-                     value : ns_to_timespec(spec.value_ns) }
-}
-
-fn ns_to_timespec(ns : u128) -> UserTimespec {
-    UserTimespec { sec : isize::try_from(ns / 1_000_000_000).unwrap_or(isize::MAX),
-                   nsec : (ns % 1_000_000_000) as isize }
 }
 
 fn timer_error_to_errno(error : SignalError) -> ErrNo {

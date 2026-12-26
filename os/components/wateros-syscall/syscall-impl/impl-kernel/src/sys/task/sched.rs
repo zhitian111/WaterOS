@@ -5,19 +5,21 @@ extern crate alloc;
 
 use core::mem::size_of;
 
+use zerocopy::IntoBytes;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
 use task::{CpuMask, SchedError, SchedPolicy};
 use wateros_base_config::task::{MAX_TICKS_PER_TASK, SCHED_TIMER_PERIOD_MS};
 
+use crate::user_copy::UserTimespec;
 use crate::user_copy::{copy_from_user, copy_to_user, copy_to_user_struct};
 
 const SCHED_RR_QUANTUM_MS : u64 = MAX_TICKS_PER_TASK * SCHED_TIMER_PERIOD_MS;
 
 // 本结构代码由AI完成
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserSchedAttr {
     size : u32,
     sched_policy : u32,
@@ -84,13 +86,6 @@ pub(crate) fn sys_getcpu(args : SyscallArgs) -> UserRet {
         }
     }
     UserRet::from_success(0)
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct UserTimespec {
-    sec : isize,
-    nsec : isize,
 }
 
 pub(crate) fn sys_sched_rr_get_interval(args : SyscallArgs) -> UserRet {
@@ -307,12 +302,10 @@ pub(crate) fn sys_sched_setattr(args : SyscallArgs) -> UserRet {
 
     let mut attr = UserSchedAttr::default();
     let copy_len = user_size.min(size_of::<UserSchedAttr>());
-    let attr_bytes = unsafe {
-        core::slice::from_raw_parts_mut((&mut attr as *mut UserSchedAttr).cast::<u8>(),
-                                        size_of::<UserSchedAttr>())
-    };
-    if let Err(e) = copy_from_user(&mut attr_bytes[..copy_len], attr_ptr) {
-        return UserRet::from_error(e);
+    match copy_from_user(&mut attr.as_mut_bytes()[..copy_len], attr_ptr) {
+        Ok(copied) if copied == copy_len => {}
+        Ok(_) => return UserRet::from_error(ErrNo::EFAULT),
+        Err(error) => return UserRet::from_error(error),
     }
 
     let policy = match policy_from_setscheduler_arg(attr.sched_policy as isize) {
@@ -369,10 +362,7 @@ pub(crate) fn sys_sched_getattr(args : SyscallArgs) -> UserRet {
                                sched_priority : priority as u32,
                                ..UserSchedAttr::default() };
     let write_len = user_size.min(size_of::<UserSchedAttr>());
-    let attr_bytes = unsafe {
-        core::slice::from_raw_parts((&attr as *const UserSchedAttr).cast::<u8>(),
-                                    size_of::<UserSchedAttr>())
-    };
+    let attr_bytes = attr.as_bytes();
     match copy_to_user(attr_ptr, &attr_bytes[..write_len]) {
         Ok(n) if n == write_len => UserRet::from_success(0),
         Ok(_) => UserRet::from_error(ErrNo::EFAULT),

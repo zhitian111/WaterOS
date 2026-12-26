@@ -98,23 +98,10 @@ pub fn wait_while(task_id : TaskId,
     // 若 wake 稍后发生，唤醒者会等待 scheduler 锁并看到已入队任务。
     let not_woken = || wake_sequence.load(Ordering::Acquire) == observed_wake &&
                          waiter_sequence.load(Ordering::Acquire) == observed_waiter_wake;
-    let outcome = match timeout {
-        None => match wait_queue.wait_current_while(not_woken) {
-            TaskWaitResult::Interrupted => FutexWaitOutcome::Interrupted,
-            _ => FutexWaitOutcome::Woken,
-        },
-        Some(0) => {
-            if condition() {
-                FutexWaitOutcome::TimedOut
-            } else {
-                FutexWaitOutcome::ConditionChanged
-            }
-        }
-        Some(ticks) => match wait_queue.wait_current_while_for_ticks(ticks, not_woken) {
-            TaskWaitResult::Woken => FutexWaitOutcome::Woken,
-            TaskWaitResult::TimedOut => FutexWaitOutcome::TimedOut,
-            TaskWaitResult::Interrupted => FutexWaitOutcome::Interrupted,
-        },
+    let outcome = match wait_queue.wait_interruptible_while(timeout, not_woken) {
+        TaskWaitResult::Woken => FutexWaitOutcome::Woken,
+        TaskWaitResult::TimedOut => FutexWaitOutcome::TimedOut,
+        TaskWaitResult::Interrupted => FutexWaitOutcome::Interrupted,
     };
 
     with_registry(|registry| {

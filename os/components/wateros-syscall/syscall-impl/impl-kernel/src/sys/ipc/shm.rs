@@ -1,5 +1,6 @@
 //! SysV 共享内存 syscall 子集（`shmget` / `shmctl` / `shmat` / `shmdt`）。
 
+use super::abi::Ipc64Perm;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -23,26 +24,10 @@ const SHM_NORESERVE : usize = 0o10000;
 const SHM_DEST : u32 = 0o1000;
 const SHMMNI : usize = 4096;
 
-/// Linux asm-generic `struct ipc64_perm`，RV64 与 LA64 使用相同布局。
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Ipc64Perm {
-    key : i32,
-    uid : u32,
-    gid : u32,
-    cuid : u32,
-    cgid : u32,
-    mode : u32,
-    pad1 : u32,
-    seq : u16,
-    pad2 : u16,
-    unused1 : u64,
-    unused2 : u64,
-}
 
 /// Linux asm-generic `struct shmid64_ds`。
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct Shmid64Ds {
     perm : Ipc64Perm,
     segsz : u64,
@@ -57,7 +42,7 @@ struct Shmid64Ds {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct Shminfo64 {
     shmmax : u64,
     shmmin : u64,
@@ -71,7 +56,7 @@ struct Shminfo64 {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct ShmInfo {
     used_ids : i32,
     _padding : u32,
@@ -82,7 +67,6 @@ struct ShmInfo {
     swap_successes : u64,
 }
 
-const _ : () = assert!(core::mem::size_of::<Ipc64Perm>() == 48);
 const _ : () = assert!(core::mem::size_of::<Shmid64Ds>() == 112);
 const _ : () = assert!(core::mem::size_of::<Shminfo64>() == 72);
 const _ : () = assert!(core::mem::size_of::<ShmInfo>() == 48);

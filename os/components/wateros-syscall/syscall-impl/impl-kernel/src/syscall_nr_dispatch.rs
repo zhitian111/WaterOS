@@ -1,28 +1,26 @@
 //! 按裸 syscall 号分发的稠密函数指针表。
 //!
-//! 当前分发等价于 Linux 各架构的 `sys_call_table`：按调用号直接索引函数指针，
-//! 未实现的槽位统一由 [`sys_enosys`] 返回 `ENOSYS`。绝大多数 handler 都保持
-//! 原有的 `fn(SyscallArgs) -> UserRet` 签名直接放入主表，只有少数签名不一致的
-//! 调用经过第二张特殊表适配，避免在热路径上增加额外的 wrapper 调用。
+//! 无参调用和少数特殊签名在注册处适配为 fn(SyscallArgs) -> UserRet。
+//! 所有架构共享同一张表。重复占用槽位会导致编译错误，未知调用由 sys_enosys 处理。
 
 use crate::sys;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
 
 type ArgHandler = fn(SyscallArgs) -> UserRet;
-type SpecialHandler = fn(SyscallArgs) -> isize;
 
 /// 当前已登记的最大 asm-generic64 syscall 号加一。
 const SYSCALL_TABLE_SIZE : usize = api_v0::EPOLL_PWAIT2 + 1;
 
 #[inline]
-fn sys_enosys(_args : SyscallArgs) -> isize { api_v0::UserRet::from_error(api_v0::ErrNo::ENOSYS).0 }
+fn sys_enosys(_args : SyscallArgs) -> UserRet { UserRet::from_error(api_v0::ErrNo::ENOSYS) }
 
 macro_rules! arg_syscalls {
     ($($nr:expr => $handler:path),* $(,)?) => {
         const ARG_SYSCALL_TABLE : [Option<ArgHandler>; SYSCALL_TABLE_SIZE] = {
             let mut table = [None; SYSCALL_TABLE_SIZE];
             $(
+                assert!(table[$nr].is_none(), concat!("duplicate syscall number for ", stringify!($nr)));
                 table[$nr] = Some($handler as ArgHandler);
             )*
             table
@@ -34,13 +32,27 @@ macro_rules! noarg_syscalls {
     ($($name:ident => $handler:path),* $(,)?) => {
         $(
             #[inline]
-            fn $name(_args : SyscallArgs) -> isize { $handler().0 }
+            fn $name(_args : SyscallArgs) -> UserRet { $handler() }
         )*
     };
 }
 
 arg_syscalls! {
-    api_v0::SECCOMP => sys::syscomp,
+    api_v0::SCHED_YIELD => yield_,
+    api_v0::GETPID => getpid,
+    api_v0::GETPPID => getppid,
+    api_v0::GETTID => gettid,
+    api_v0::GETUID => getuid,
+    api_v0::GETEUID => geteuid,
+    api_v0::GETGID => getgid,
+    api_v0::GETEGID => getegid,
+    api_v0::SETSID => setsid,
+    api_v0::EXIT => exit_dispatch,
+    api_v0::EXIT_GROUP => exit_group_dispatch,
+    api_v0::BRK => brk_dispatch,
+    api_v0::RISCV_HWPROBE => riscv_hwprobe_dispatch,
+    api_v0::RISCV_FLUSH_ICACHE => riscv_flush_icache_dispatch,
+    api_v0::SECCOMP => sys::sys_seccomp,
     api_v0::SCHED_SETPARAM => sys::sys_sched_setparam,
     api_v0::SCHED_SETSCHEDULER => sys::sys_sched_setscheduler,
     api_v0::SCHED_GETSCHEDULER => sys::sys_sched_getscheduler,
@@ -106,13 +118,13 @@ arg_syscalls! {
     api_v0::UTIMENSAT => sys::sys_utimensat,
     api_v0::MOUNT => sys::sys_mount,
     api_v0::UMOUNT2 => sys::sys_umount2,
-    api_v0::FORK => sys::sys_clone,
+    api_v0::CLONE => sys::sys_clone,
     api_v0::CLONE3 => sys::sys_clone3,
     api_v0::PIDFD_OPEN => sys::sys_pidfd_open,
     api_v0::PIDFD_SEND_SIGNAL => sys::sys_pidfd_send_signal,
     api_v0::PIDFD_GETFD => sys::sys_pidfd_getfd,
     api_v0::UNSHARE => sys::sys_unshare,
-    api_v0::EXEC => sys::sys_execve,
+    api_v0::EXECVE => sys::sys_execve,
     api_v0::MMAP => sys::sys_mmap,
     api_v0::MUNMAP => sys::sys_munmap,
     api_v0::MSYNC => sys::sys_msync,
@@ -137,7 +149,7 @@ arg_syscalls! {
     api_v0::SEMCTL => sys::sys_semctl,
     api_v0::SEMTIMEDOP => sys::sys_semtimedop,
     api_v0::SEMOP => sys::sys_semop,
-    api_v0::GET_TIME => sys::sys_gettimeofday,
+    api_v0::GETTIMEOFDAY => sys::sys_gettimeofday,
     api_v0::SETTIMEOFDAY => sys::sys_settimeofday,
     api_v0::CLOCK_SETTIME => sys::sys_clock_settime,
     api_v0::CLOCK_GETTIME => sys::sys_clock_gettime,
@@ -166,7 +178,7 @@ arg_syscalls! {
     api_v0::GETPRIORITY => sys::sys_getpriority,
     api_v0::IOPRIO_SET => sys::sys_ioprio_set,
     api_v0::IOPRIO_GET => sys::sys_ioprio_get,
-    api_v0::WAITPID => sys::sys_waitpid,
+    api_v0::WAIT4 => sys::sys_waitpid,
     api_v0::WAITID => sys::sys_waitid,
     api_v0::KILL => sys::sys_kill,
     api_v0::NANOSLEEP => sys::sys_nanosleep,
@@ -229,12 +241,12 @@ arg_syscalls! {
     api_v0::EPOLL_CTL => sys::sys_epoll_ctl,
     api_v0::EPOLL_PWAIT => sys::sys_epoll_pwait,
     api_v0::EPOLL_PWAIT2 => sys::sys_epoll_pwait2,
-    api_v0::FSTATAT => sys::sys_fstatat,
+    api_v0::NEWFSTATAT => sys::sys_fstatat,
     api_v0::STATX => sys::sys_statx,
     api_v0::SCHED_SETATTR => sys::sys_sched_setattr,
     api_v0::SCHED_GETATTR => sys::sys_sched_getattr,
     api_v0::SCHED_RR_GET_INTERVAL => sys::sys_sched_rr_get_interval,
-    api_v0::FACESSAT2 => sys::sys_faccessat2,
+    api_v0::FACCESSAT2 => sys::sys_faccessat2,
     api_v0::ADJTIMEX => sys::sys_adjtimex,
     api_v0::CLOCK_ADJTIME => sys::sys_clock_adjtime,
     api_v0::ACCT => sys::sys_acct,
@@ -273,63 +285,40 @@ noarg_syscalls! {
 }
 
 #[inline]
-fn exit_dispatch(args : SyscallArgs) -> isize { sys::sys_exit(args.arg(0) as isize) }
+fn exit_dispatch(args : SyscallArgs) -> UserRet { UserRet(sys::sys_exit(args.arg(0) as isize)) }
 
 #[inline]
-fn exit_group_dispatch(args : SyscallArgs) -> isize { sys::sys_exit_group(args.arg(0) as isize) }
+fn exit_group_dispatch(args : SyscallArgs) -> UserRet {
+    UserRet(sys::sys_exit_group(args.arg(0) as isize))
+}
 
 #[inline]
-fn brk_dispatch(args : SyscallArgs) -> isize { sys::sys_brk(args.arg(0)).0 }
+fn brk_dispatch(args : SyscallArgs) -> UserRet { sys::sys_brk(args.arg(0)) }
 
 #[cfg(target_arch = "riscv64")]
 #[inline]
-fn riscv_hwprobe_dispatch(args : SyscallArgs) -> isize { sys::sys_riscv_hwprobe(args).0 }
+fn riscv_hwprobe_dispatch(args : SyscallArgs) -> UserRet { sys::sys_riscv_hwprobe(args) }
 
 #[cfg(not(target_arch = "riscv64"))]
 #[inline]
-fn riscv_hwprobe_dispatch(_args : SyscallArgs) -> isize { sys_enosys(_args) }
+fn riscv_hwprobe_dispatch(_args : SyscallArgs) -> UserRet { sys_enosys(_args) }
 
 #[cfg(target_arch = "riscv64")]
 #[inline]
-fn riscv_flush_icache_dispatch(args : SyscallArgs) -> isize { sys::sys_riscv_flush_icache(args).0 }
+fn riscv_flush_icache_dispatch(args : SyscallArgs) -> UserRet { sys::sys_riscv_flush_icache(args) }
 
 #[cfg(not(target_arch = "riscv64"))]
 #[inline]
-fn riscv_flush_icache_dispatch(_args : SyscallArgs) -> isize { sys_enosys(_args) }
+fn riscv_flush_icache_dispatch(_args : SyscallArgs) -> UserRet { sys_enosys(_args) }
 
-const SPECIAL_SYSCALL_TABLE : [Option<SpecialHandler>; SYSCALL_TABLE_SIZE] = {
-    let mut table = [None; SYSCALL_TABLE_SIZE];
-
-    table[api_v0::YIELD] = Some(yield_ as SpecialHandler);
-    table[api_v0::GETPID] = Some(getpid as SpecialHandler);
-    table[api_v0::GETPPID] = Some(getppid as SpecialHandler);
-    table[api_v0::GETTID] = Some(gettid as SpecialHandler);
-    table[api_v0::GETUID] = Some(getuid as SpecialHandler);
-    table[api_v0::GETEUID] = Some(geteuid as SpecialHandler);
-    table[api_v0::GETGID] = Some(getgid as SpecialHandler);
-    table[api_v0::GETEGID] = Some(getegid as SpecialHandler);
-    table[api_v0::SETSID] = Some(setsid as SpecialHandler);
-    table[api_v0::EXIT] = Some(exit_dispatch as SpecialHandler);
-    table[api_v0::EXIT_GROUP] = Some(exit_group_dispatch as SpecialHandler);
-    table[api_v0::BRK] = Some(brk_dispatch as SpecialHandler);
-    table[api_v0::RISCV_HWPROBE] = Some(riscv_hwprobe_dispatch as SpecialHandler);
-    table[api_v0::RISCV_FLUSH_ICACHE] = Some(riscv_flush_icache_dispatch as SpecialHandler);
-
-    table
-};
-
-/// 按裸 syscall 号分发；未命中时走 ENOSYS。
+/// 按裸 syscall 号分发。空槽和超范围都走 ENOSYS。
 #[inline]
 pub fn dispatch_syscall_by_nr(syscall_nr : usize, syscall_args : SyscallArgs) -> isize {
-    if syscall_nr < SYSCALL_TABLE_SIZE {
-        if let Some(handler) = ARG_SYSCALL_TABLE[syscall_nr] {
-            return handler(syscall_args).0;
-        }
-        if let Some(handler) = SPECIAL_SYSCALL_TABLE[syscall_nr] {
-            return handler(syscall_args);
-        }
-    }
-    sys_enosys(syscall_args)
+    let handler = ARG_SYSCALL_TABLE.get(syscall_nr)
+                                   .copied()
+                                   .flatten()
+                                   .unwrap_or(sys_enosys);
+    handler(syscall_args).0
 }
 
 /// EINTR 后可重启 syscall。
@@ -339,7 +328,7 @@ pub fn is_restartable_syscall_nr(syscall_nr : usize) -> bool {
     syscall_nr == api_v0::READV ||
     syscall_nr == api_v0::WRITE ||
     syscall_nr == api_v0::WRITEV ||
-    syscall_nr == api_v0::WAITPID ||
+    syscall_nr == api_v0::WAIT4 ||
     syscall_nr == api_v0::WAITID ||
     syscall_nr == api_v0::ACCEPT4 ||
     syscall_nr == api_v0::CONNECT ||

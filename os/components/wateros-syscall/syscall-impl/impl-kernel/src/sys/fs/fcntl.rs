@@ -193,8 +193,37 @@ fn fcntl_setpipe_sz(fd : usize, arg : usize) -> Result<usize, ErrNo> {
       })
 }
 
+/// Linux LP64 flock 的两个对齐空隙必须在输出时显式清零。VFS 的 Flock 仅用于内核计算。
+#[repr(C)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
+struct UserFlock {
+    l_type : i16,
+    l_whence : i16,
+    _pad_start : u32,
+    l_start : i64,
+    l_len : i64,
+    l_pid : i32,
+    _pad_tail : u32,
+}
+
+const _: () = assert!(core::mem::size_of::<UserFlock>() == 32);
+
+impl From<UserFlock> for Flock {
+    fn from(user : UserFlock) -> Self {
+        Self { l_type : user.l_type, l_whence : user.l_whence, l_start : user.l_start,
+               l_len : user.l_len, l_pid : user.l_pid }
+    }
+}
+
+impl From<Flock> for UserFlock {
+    fn from(lock : Flock) -> Self {
+        Self { l_type : lock.l_type, l_whence : lock.l_whence, l_start : lock.l_start,
+               l_len : lock.l_len, l_pid : lock.l_pid, _pad_start : 0, _pad_tail : 0 }
+    }
+}
+
 fn fcntl_getlk(fd : usize, flock_ptr : usize) -> Result<usize, ErrNo> {
-    let mut flock = copy_from_user_struct::<Flock>(flock_ptr)?;
+    let mut flock = Flock::from(copy_from_user_struct::<UserFlock>(flock_ptr)?);
     if flock.l_type != F_RDLCK && flock.l_type != F_WRLCK {
         return Err(ErrNo::EINVAL);
     }
@@ -207,12 +236,12 @@ fn fcntl_getlk(fd : usize, flock_ptr : usize) -> Result<usize, ErrNo> {
     flock.l_start = resolved_start as i64;
 
     fd::posix_getlk(&key, pid, &mut flock).map_err(vfs_error_to_errno)?;
-    copy_to_user_struct(flock_ptr, &flock)?;
+    copy_to_user_struct(flock_ptr, &UserFlock::from(flock))?;
     Ok(0)
 }
 
 fn fcntl_setlk(fd : usize, flock_ptr : usize, blocking : bool) -> Result<usize, ErrNo> {
-    let mut flock = copy_from_user_struct::<Flock>(flock_ptr)?;
+    let mut flock = Flock::from(copy_from_user_struct::<UserFlock>(flock_ptr)?);
     if flock.l_type != F_RDLCK && flock.l_type != F_WRLCK && flock.l_type != F_UNLCK {
         return Err(ErrNo::EINVAL);
     }
