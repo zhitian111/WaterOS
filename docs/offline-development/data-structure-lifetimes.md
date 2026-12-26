@@ -16,8 +16,8 @@
 | 资源与权威实现 | 创建和共享 | 成功 exec | exit、回收或最后释放 |
 | --- | --- | --- | --- |
 | 调度实体与进程关系。`ProcessControlBlock`、`process/{creation,relations,exit,wait}.rs` | 新进程建立 PID 和父子关系，线程只增加同组成员和 TID 索引 | 当前实现要求组长提交，先收敛兄弟线程 | 成员各自退出，最后线程完成进程退出。父进程 wait 才消费僵尸，非组长退出成员可单独回收 |
-| 用户地址空间。[AddressSpaceOwner](../../os/components/wateros-task/task-impl/impl-core/src/address_space.rs) | PCB 持有 `Arc<AddressSpaceOwner>`。普通 fork 建 COW 空间，`CLONE_VM` 克隆强引用。`AddressSpaceRef` 只是 token 与句柄快照 | 切换运行映像，替换 PCB 引用，锁外放下旧引用 | 撤销子进程、换映像、摘除 PCB 都可能是最后一次释放。退出到 wait 之间仍可有 owner |
-| SysV SHM。`sys/ipc/shm.rs`、`ipc::shm` | attachment 归地址空间。独立 fork 由 `fork_attachments` 复制登记，共享空间不增加一份 | 只替换调用方的地址空间引用 | 显式 `shmdt` 或最后一个 owner 调用 `release_attachments`。退出任一共享线程都不能批量 detach |
+| 用户地址空间。[AddressSpaceOwner](../../os/components/wateros-task/task-impl/impl-core/src/address_space.rs) | PCB 持有 `Arc<AddressSpaceOwner>`。普通 fork 建 COW 空间，`CLONE_VM` 克隆强引用。`AddressSpaceRef` 只是 token 与不可复用编号的快照 | 切换运行映像，替换 PCB 引用，锁外放下旧引用 | 撤销子进程、换映像、摘除 PCB 都可能是最后一次释放。退出到 wait 之间仍可有 owner |
+| SysV SHM。`sys/ipc/shm.rs`、`ipc::shm` | attachment 归地址空间。独立 fork 由 `fork_attachments` 复制登记，共享空间不增加一份 | 只替换调用方的地址空间引用 | 显式 `shmdt` 或地址空间实际回收时调用 `release_attachments`。退出任一共享线程都不能批量 detach |
 | cwd、root、umask 和挂载命名空间。`vfs::{cwd,mount_ns}` | `CLONE_FS` 共享 cwd 组，默认复制。挂载空间默认共享，`CLONE_NEWNS` 复制 | 当前任务保留 | `release_bindings` 解除 TaskId 绑定，别的共享者继续使用 |
 | FD 表与打开文件。[fd_table.rs](../../os/components/wateros-vfs/vfs-impl/impl-fd-session/src/fd_table.rs)、[open_description.rs](../../os/components/wateros-vfs/vfs-impl/impl-fd-session/src/open_description.rs) | `CLONE_FILES` 共享表，默认复制槽，槽持有 `OpenFileDescription` 强引用。`FD_CLOEXEC` 属于槽，偏移和状态标志属于对象 | 先分离共享表再关闭 CLOEXEC 槽 | exit 解除任务绑定。最后一个槽和在途 I/O 租约都释放后 `close_once` 关闭实际句柄 |
 | POSIX 文件锁与 `flock`。`impl-fd-session/src/file_lock.rs` | 前者按 PID 和 inode，后者按打开对象的 owner | CLOEXEC 实际摘除的文件走关闭语义 | 同进程关闭该 inode 的任何别名会释放对应 POSIX 记录，末线程退出再清 PID 锁。`flock` 随 OFD 最后释放 |
@@ -54,6 +54,7 @@
 | [finish_exit](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/task.rs) | `exit_group` 先标记 `Exiting` 并中断或请求兄弟重新调度。阻塞 syscall 必须能在本线程栈上退出，直接远程改为 Exited 会跳过租约和 guard 析构 |
 | 每个退出线程 | `resources::exit` 处理 clear-child-tid，写零失败仍唤醒。robust 清理后 `release_bindings` 按 timer slack、撤销组、futex 等待、cwd、挂载空间、FD 表和终端事件的顺序收尾。随后 `record_current_task_exit` 记录退出、通知信号层 |
 | 最后一个线程 | 完成进程级文件锁、控制终端、记账、SIGCHLD 及父进程等待通知。退出路径完成 vfork 通知后进入 `exit_current`。父进程无需先 wait 才能看到管道 EOF |
+| 停止和继续事件 | 进程表锁内原子领取最新通知，`WNOWAIT` 只读。用户写回失败只能恢复原代次并重新通知。期间发生的新事件优先 |
 | [wait4 / waitid](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/wait.rs) | `WNOWAIT` 只读 `exited_child_ticks`，不消费、不记账。消费走 `select_child_event` → [reap_waited_child](../../os/components/wateros-task/src/process.rs)，成功摘除时向父进程累计一次子树 ticks，逐个成员 `resources::reap`，再拷贝结果。此时 `EFAULT` 也已消费 |
 
 ## 4. 锁顺序与锁外动作
@@ -73,15 +74,22 @@
 | `WaitQueue::wait_interruptible_while`、`PollDeadline::wait_next` | 在调度临界区复查对象就绪和待处理信号，谓词只能短时访问必要状态 | 生产方先更新对象并释放对象锁，再唤醒调度器。反向持对象锁进入调度器会与等待谓词冲突。谓词不能再次调度或拷贝用户页 |
 | [PendingSignals](../../os/components/wateros-ipc/ipc-signal/signal-impl/impl-core/src/state.rs) 与 `sys/ipc/signalfd.rs` | 同一 registry 操作更新位和来源。普通同号信号合并时保留第一份来源，强制同步异常可替换为当前故障地址 | 先取走记录再在锁外写用户内存。`restore_pending_record` 恢复未提交记录及其来源，不在 syscall 层平行保存发送者 |
 | `sys/ipc/futex.rs`、`ipc::futex::wait_while` | 调度器锁外读取用户字，锁内用等待序列确认是否错过唤醒 | 锁内不做用户地址翻译。超时、信号、正常唤醒和退出都要检查等待记录是否解除 |
-| `sys_shmat`、`sys_shmdt`、`fork_attachments` | `MappingGuard::change` 与快照保护互斥。SHM registry 分段查询、预留、提交或回滚 | 进入 MM 和错误回滚前都应释放 SHM registry 锁。检查 `match` 匹配值中临时 guard 的生存期，防止错误分支重入。最后 owner 在销毁页表前调用 `release_attachments` |
+| `sys_shmat`、`sys_shmdt`、`fork_attachments` | `MappingGuard::change` 与快照保护互斥。SHM registry 分段查询、预留、提交或回滚 | 进入 MM 前释放 SHM 表锁。在地址空间独占期间先准备映射，登记成功后才提交页表替换。失败时先释放相关锁再取消登记 |
 | `sysv_sem::release_undo` | 进入 `SEMAPHORES` 前取得任务快照和时间，锁内检查组成员与调整量 | 不在信号量表内回查任务信息。阻塞操作先导入用户参数，等待前退出表锁 |
-| [UserAddressSpaceCell](../../os/components/wateros-mm/mm-impl/common/src/user_aspace.rs) | `with_user_aspace_mut` 进锁前后检查 dropped，锁内串行处理页表、VMA 和帧引用 | 释放地址空间锁后做本地失效和远端 shootdown。销毁时确认失败则隔离 ASID，不能提前复用 |
+| [UserAddressSpaceCell](../../os/components/wateros-mm/mm-impl/common/src/user_aspace.rs) | 按非复用编号查表，普通读者借 `SpaceSlot`，需要刷新的操作持有控制块至同步结束。页表、VMA 和帧引用由槽位锁串行化 | 释放地址空间锁后做本地失效和远端 shootdown。销毁时确认失败则隔离 ASID，不能提前复用 |
 
 ## 5. 销毁与泄漏排查
 
-`AddressSpaceOwner::drop` 先运行清理回调，再进入 `drop_user_aspace_on_task_exit`。
-共享文件映射在销毁时检查 dirty 页和写回范围，然后解除页表和缓存引用。跟踪 inode、文件偏移、VMA 区间、PTE、
-写回错误及 ASID 确认。当前实现销毁页表后保留带 dropped 标记的句柄 cell，统计时将它与仍有驻留页的空间区分。
+`AddressSpaceOwner::drop` 关闭句柄入口，之后的新访问失败。调度器在切栈后或 exec 完成后、
+调度锁外交还活动 CPU 引用。LoongArch 先切离旧 PGDL。最后的使用者离开后，
+[控制块](../../os/components/wateros-mm/mm-impl/common/src/user_aspace.rs)从槽中取走页表，
+与已进入临界区的读者互斥。未进入临界区的旧借用只能看到空槽。
+锁外依次清理 SHM 附件、共享页写回及表帧。历史 CPU 掩码用于远端失效确认，
+成功才归还 ASID。排查时分开统计已注销但仍有 CPU 使用的空间、尚在同步 TLB 的写者和空槽。
+
+`MAP_FIXED` 的准备阶段保留旧叶，先准备 VMA、目录页、数据帧和装载内容。
+检查失败时由预留对象释放新资源。写回到文件的内容不随内存映射回滚。
+`MREMAP_FIXED` 是另一条移动路径，详见[地址空间事务](../../os/components/wateros-mm/mm-impl/common/README.md)。
 
 ### 压力测试泄漏定位
 

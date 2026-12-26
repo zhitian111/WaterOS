@@ -39,7 +39,7 @@
 | `StackFrameAllocator` | `impl-stack` 的 `FRAME_ALLOCATOR: MaybeUninit<MultiprocessorSafeCell<_>>` | BSP 先构造，`FRAME_ALLOCATOR_READY` 以 Release/Acquire 发布；运行期经中断保护和单元锁访问 | 帧池为 `[start_ppn,end_ppn)`，保留区永不分配；`recycled` 与尚未使用的连续区共同构成空闲帧。 |
 | `allocated` 与 `ref_counts` | `StackFrameAllocator` 内的 `Vec<bool>` / `Vec<u32>` | 与分配器同锁 | 重复回收、未分配帧或保留帧被拒绝；引用减至零才进入 `recycled`。该早期栈式实现不提供完备的重复释放诊断保证。 |
 | `OwnedPhysPage` | 调用者栈上持有一个不可复制的 `PhysPageNum` | `alloc_zeroed` 分配且清零；`Drop` 调 `frame_dealloc_result` | 只能借出与 `self` 同寿命的一页切片，正常路径恰好归还一次（`mm-frame-alloctor/src/lib.rs`）。 |
-| 内核地址空间 | `KERNEL_ASPACE: BootOnceCell<KernelAddressSpaceCell>`，内部为 `MultiprocessorSafeCell` | `kernel_global::init` 只允许一次，RAM 上界传给帧池与内核映射初始化 | 页表根和中间页来自帧池；全局页表在运行期不销毁，LoongArch 路径明确以 `Box::leak` 保证 PGDL 不悬空。 |
+| 内核地址空间 | `KERNEL_ASPACE: BootOnceCell<KernelAddressSpaceCell>`，内部为 `MultiprocessorSafeCell` | `kernel_global::init` 只允许一次，RAM 上界传给帧池与内核映射初始化 | 页表根和中间页来自帧池；全局页表在运行期不销毁，LoongArch 路径以 `BootOnceCell` 常驻持有，保证 PGDL 不悬空。 |
 | 用户地址空间 | `common::UserAddressSpaceCell<P>` 按不复用的非零编号发布控制块 | 进程所有者负责注销，调度 CPU 和发起 TLB 失效的操作固定控制块，普通读者只借用页表槽 | 未绑定、失效或后端不符返回 `MmError::InvalidAddress`。回收顺序见[句柄生命周期](mm-impl/common/README.md#地址空间句柄的生命周期)。 |
 | 页表、VMA 与 resident PTE | `Sv39AddressSpace` / `LoongArch64AddressSpace` 内部的单一 B-tree `VmaSet` 与页表 | 由用户地址空间锁串行；映射变更经带 flush 的包装器完成 | VMA 有序且全局无重叠，是区间语义唯一来源；PTE 只描述驻留/COW/硬件状态。SysV SHM/设备映射解除时只删除 PTE，不把外部页归入普通帧池。 |
 | ASID 与 TLB 使用者位图 | 每架构 `USER_ASIDS` 互斥分配器；地址空间记录 `tlb_cpus` | ASID 只能在可能缓存其翻译的 CPU 完成失效后释放；远端事务由 shootdown 锁串行 | ASID 0 保留给内核。Sv39 依据硬件 `ASIDLEN` 缩小可用空间，零位时退化为 ASID 0 和全量 fence；LoongArch 固定 10 位。 |

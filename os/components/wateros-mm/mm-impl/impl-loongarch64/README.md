@@ -108,7 +108,8 @@ vmas                    唯一 VmaSet：ELF、heap、stack、mmap、SysV SHM、d
 共享文件只登记一次，fork 与写回查询同一 VMA；设备 backing 的 lease 决定外部对象
 生命周期。
 
-`unsafe impl Send/Sync` 只因为 `MultiprocessorSafeCell` 串行 loader 和页表。不可把结构
+用户 `SpaceSlot` 和内核 `MultiprocessorSafeCell` 均通过自旋互斥串行访问页表和 loader，这是
+`unsafe impl Send/Sync` 的前提。不可把结构
 本身无锁共享给其他 CPU。
 
 ## 5. walk 与硬件 refill 路径

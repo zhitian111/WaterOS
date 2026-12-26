@@ -91,7 +91,7 @@ pub struct AddressSpace<P : PageTable> {
 }
 
 
-// SAFETY: 两个架构都只通过 MultiprocessorSafeCell 共享地址空间，
+// SAFETY: 用户空间经 SpaceSlot 共享，内核空间经 MultiprocessorSafeCell 共享。
 // 锁串行化页表、VMA 和其中非 Send 的加载器。未发布的地址空间由构造者独占。
 unsafe impl<P : PageTable> Send for AddressSpace<P> {}
 unsafe impl<P : PageTable> Sync for AddressSpace<P> {}
