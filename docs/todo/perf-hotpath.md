@@ -8,7 +8,7 @@
 
 - 代码静态链路分析（riscv64 + loongarch64 双架构）。
 - 日志佐证：`os/ltp_log/rv_ltp_glibc_local_all.log` 等中 `[syscall]`/`[trap]`/`[exit]` 高频出现；`clone`/`mount`/`ioctl` 警告 1500+ 条说明 syscall 分发与 trap 返回路径密集。
-- 关联子链路分析见 [hotpath-subagent](48f8b89e-5c0e-4728-9bd7-2c4b04f26840)。
+- 关联分析的历史会话为 `hotpath-subagent`（`48f8b89e-5c0e-4728-9bd7-2c4b04f26840`），仓库未收录会话正文。
 - 交叉参考：`docs/audits/lock-inventory.md`（调度器 / wait_queues 复杂度）、`docs/audits/resource-inventory.md`（WaitQueueId 无上限）。
 
 ## 覆盖范围
@@ -32,27 +32,22 @@
 - **架构差异**：RV 显著重于 LA；LA 在 `trap.S:85-147` 直接在内核栈建帧，无 trampoline 二次拷贝，回用户仅一次 `invtlb`（`trap.S:161-165`）。
 - **风险/依赖**：与 trampoline 用户页映射、`sscratch` 约定、GDB 断点强耦合；跨 arch + task + trap_handler。
 
-### H-2. 用户内存拷贝每页重复软件 walk，路径串逐字节拷贝 【高】
+### H-2. 用户内存访问与路径复制【部分实施】
 
-- **位置**：
-  - `os/components/wateros-mm/mm-impl/impl-sv39/src/user_access.rs:81-167`
-  - `os/components/wateros-mm/mm-impl/impl-sv39/src/pagetable.rs:604-621,950-977`
-  - `os/components/wateros-syscall/syscall-impl/impl-kernel/src/user_copy.rs:85-110`
-- **当前实现/复杂度**：`copy_from_user_in_aspace` 每 chunk 先 `translate_addr`（3 级 walk）再 `leaf_page_perm`（再 walk），每页边界约 6 次 PTE 访问；`copy_to_user` 叠加 COW 检查可达 3× walk/页。`copy_user_path_cstr` 循环内逐字节 `copy_from_user`，路径长 L 即 O(L) 次完整 walk，而 openat/stat 等路径 syscall 极热。
-- **问题**：read/write/ioctl 与所有路径类 syscall 的主导成本；LTP/busybox 大量短路径字符串放大效应。
-- **改进方案**：将 `translate + perm` 合并为单次 walk 并在拷贝循环内缓存 `(vpn → pa, perm)`；路径串改 `strnlen` 式批量读（一次读至页末或 NUL）；热路径可引入软件 VA→PA 小缓存（类 Linux `__copy_user`）。
-- **预期收益**：高，IO 与路径 syscall 主瓶颈。
-- **架构差异**：算法相同（LA `impl-loongarch64/src/user_access.rs:92-128` 同构）。
-- **风险/依赖**：合并 walk 需与 `handle_lazy_page_fault` 的 COW/懒分配语义一致。
+- 双架构共用 `os/components/wateros-mm/mm-impl/common/src/user_access.rs`。
+  普通读与原子读通过一次带权限的翻译命中驻留页。写路径仍要检查 COW，并在可能替换帧后重新翻译。
+- `os/components/wateros-syscall/syscall-impl/impl-kernel/src/user_copy/path.rs` 按不跨页的
+  64 字节块读取路径。遇到 NUL 就返回，下一页可能没有映射。
+- 后续先测量写入路径的页表遍历次数，再判断是否值得减少重复查询。任何复用都要证明
+  跨过 COW、缺页或解除映射后不会继续使用旧的物理页。
 
 ### H-3. Syscall 分发由线性比较改为函数指针表【已实施，收益高】
 
 - **位置**：
-  - `os/components/wateros-syscall/syscall-api/api-v0/src/lib.rs:162-444,1757-1899`
+  - `os/components/wateros-syscall/syscall-api/api-v0/src/number.rs`
   - `os/src/trap_handler.rs:341-353`（`restartable_syscall` 再次判断）
 - **状态**：已实施。`os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs`
-  现使用按裸调用号索引的稠密函数指针表；标准 handler 直接放入 `ARG_SYSCALL_TABLE`，
-  少数签名不一致的调用进入 `SPECIAL_SYSCALL_TABLE` 适配。
+  按裸调用号索引 `ARG_SYSCALL_TABLE`。签名不一致的调用在注册处适配，编译期检查重复占用。
 - **当前实现/复杂度**：主路径一次边界检查 + 一次函数指针加载 + 间接调用，复杂度 O(1)；未命中
   槽位返回 `ENOSYS`。
 - **改进方案（剩余）**：若后续继续收口，可将 `is_restartable_syscall_nr` 从若干 `==` 比较改为

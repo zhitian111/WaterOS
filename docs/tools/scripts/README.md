@@ -45,6 +45,7 @@ Makefile 的目标、参数传播和扩展方式见 [`../makefile.md`](../makefi
 | syscall 画像 | `os/scripts/syscall-profile/` | [`syscall-profile/README.md`](../../../os/scripts/syscall-profile/README.md) |
 | ELF 与 syscall 静态审计 | `os/scripts/analysis/` | [`../elf-syscalls.md`](../elf-syscalls.md) |
 | 工具链和测试环境安装 | `os/scripts/setup/` | [`os/scripts/README.md#setupmaintenance-与-competition`](../../../os/scripts/README.md#setupmaintenance-与-competition) |
+| 离线文档检查 | [check_offline_docs.py](../../../os/scripts/maintenance/check_offline_docs.py) | 从 `os/` 运行 `python3 scripts/maintenance/check_offline_docs.py --content-audit`，检查组件手册和离线文档，跳过 Cargo 的 `target/` 目录 |
 | 清理、统计和仓库导出 | `os/scripts/maintenance/` | 同上 |
 | 比赛平台辅助 | `os/scripts/competition/` | 同上 |
 

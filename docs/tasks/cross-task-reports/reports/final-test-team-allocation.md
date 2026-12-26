@@ -2,7 +2,7 @@
 
 ## 目标和分工原则
 
-本文把 [`final-test-readiness.md`](./final-test-readiness.md) 中的决赛任务分配给三名成员。分工依据现有模块所有权：
+本文把 `final-test-readiness.md`（历史版本 `f1565f32^:docs/todo/final-test-readiness.md`） 中的决赛任务分配给三名成员。分工依据现有模块所有权：
 
 - 成员 B 已负责 task 模块，继续主责 task、scheduler 和线程同步。
 - 成员 C 已负责 driver/network 模块，继续主责网络设备、网络协议栈和网络验证。C 不负责 block driver 或其它 driver 子系统。
@@ -254,7 +254,7 @@ pub fn tcp_connection_snapshots() -> Vec<TcpConnectionSnapshot>;
 
 ## 跨成员接口清单
 
-A 与 B 第一次协作的具体类型、文件和签名见 [`smp-a-b-first-interface-contract.md`](./smp-a-b-first-interface-contract.md)。
+A 与 B 第一次协作的具体类型、文件和签名见 [`smp-a-b-first-interface-contract.md`](../../known-issues/02-smp-loongarch-validation/history/smp-a-b-first-interface-contract.md)。
 
 | 接口 | 提供者 | 使用者 | 合入时机 |
 |---|---|---|---|

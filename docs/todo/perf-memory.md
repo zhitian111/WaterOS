@@ -7,7 +7,7 @@
 ## 事实来源
 
 - 代码静态链路分析（RV=Sv39，LA=LoongArch64 三级页表）。
-- 关联子链路分析见 [memory-subagent](09ce5359-c553-46ad-8db4-30888ce225e1)。
+- 关联分析的历史会话为 `memory-subagent`（`09ce5359-c553-46ad-8db4-30888ce225e1`），仓库未收录会话正文。
 - 交叉参考：`docs/audits/resources/physical-frames.md`、`docs/audits/resources/kernel-heap.md`、`docs/audits/locks/mm-allocators.md`、`docs/audits/resource-inventory.md`（已点名 fork COW、mmap 懒加载、MAP_SHARED 不回收等）。
 
 ## 覆盖范围

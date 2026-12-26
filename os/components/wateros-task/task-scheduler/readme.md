@@ -1,6 +1,6 @@
 # wateros-task-scheduler
 
-[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-task](../readme.md)
+[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-task](../README.md)
 
 `wateros-task-scheduler` 是 WaterOS 的多类、每 CPU 调度器。它维护 TCB、就绪队列、等待队列
 和每 CPU 调度状态，并负责把任务生命周期变化转换成安全的队列迁移、调度决策和上下文切换。

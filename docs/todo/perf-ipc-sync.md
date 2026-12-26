@@ -7,7 +7,7 @@
 ## 事实来源
 
 - 代码静态链路分析；测例缺口 `os/ltp_log/todo/epoll_poll.md`、`fcntl_file_lock.md`。
-- 关联子链路分析见 [ipc-subagent](0977065a-2981-472f-97fd-053c931ade50)。
+- 关联分析的历史会话为 `ipc-subagent`（`0977065a-2981-472f-97fd-053c931ade50`），仓库未收录会话正文。
 - 交叉参考：`docs/audits/resources/ipc-shm-futex-signal.md`、`docs/audits/locks/ipc-futex-signal-shm.md`、`docs/audits/locks/ipc-pipe.md`、`docs/audits/resource-inventory.md`（futex 队列/unix 队列无上限）。
 
 ## 覆盖范围

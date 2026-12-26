@@ -17,9 +17,9 @@
 
 任务来源：
 
-- 总体缺口：[`final-test-readiness.md`](./final-test-readiness.md)
+- 总体缺口：`final-test-readiness.md`（历史版本 `f1565f32^:docs/todo/final-test-readiness.md`）
 - 三人分工：[`final-test-team-allocation.md`](./final-test-team-allocation.md)
-- 多核位置：[`../单核设计转多核设计需要更改的位置的预记录.md`](../单核设计转多核设计需要更改的位置的预记录.md)
+- 多核位置：`单核设计转多核设计需要更改的位置的预记录.md`（历史版本 `a2c2fcee^:docs/单核设计转多核设计需要更改的位置的预记录.md`）
 
 ## 固定会议规则
 
@@ -96,8 +96,8 @@
 三人至少提前阅读：
 
 - [`final-test-team-allocation.md`](./final-test-team-allocation.md) 的“总览”“共同约定”和本人任务部分
-- [`final-test-readiness.md`](./final-test-readiness.md) 的 P0 部分
-- [`../单核设计转多核设计需要更改的位置的预记录.md`](../单核设计转多核设计需要更改的位置的预记录.md) 中与本人模块有关的章节
+- `final-test-readiness.md`（历史版本 `f1565f32^:docs/todo/final-test-readiness.md`） 的 P0 部分
+- `单核设计转多核设计需要更改的位置的预记录.md`（历史版本 `a2c2fcee^:docs/单核设计转多核设计需要更改的位置的预记录.md`） 中与本人模块有关的章节
 
 会前不要求写代码，但每人应准备一个问题列表，标出自己需要其他成员提供的接口。
 
@@ -152,7 +152,7 @@
 
 第一次会议只冻结名称和职责，具体类型允许周三前由实现者调整。
 
-A 与 B 的详细接口和数据结构以 [`smp-a-b-first-interface-contract.md`](./smp-a-b-first-interface-contract.md) 为评审底稿。
+A 与 B 的详细接口和数据结构以 [`smp-a-b-first-interface-contract.md`](../../known-issues/02-smp-loongarch-validation/history/smp-a-b-first-interface-contract.md) 为评审底稿。
 
 A 提供给 B/C：
 

@@ -7,7 +7,7 @@
 ## 事实来源
 
 - 代码静态链路分析；日志佐证退出路径高频。
-- 关联子链路分析见 [lock-resource-subagent](2dacab6d-5c9f-4263-99c2-dd4839a74bd6)。
+- 关联分析的历史会话为 `lock-resource-subagent`（`2dacab6d-5c9f-4263-99c2-dd4839a74bd6`），仓库未收录会话正文。
 - 交叉参考（重点复用）：`docs/audits/lock-inventory.md`、`docs/audits/resource-inventory.md`（「跨资源生命周期钩子」表与「初步风险热点」）、`docs/audits/resources/{task-slots,file-descriptors}.md`、`docs/audits/locks/{process-registry,per-task-registries,syscall-globals}.md`。
 
 ## 覆盖范围

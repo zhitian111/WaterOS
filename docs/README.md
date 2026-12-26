@@ -35,7 +35,7 @@
 2. 构建自有 rootfs、Nano-X 或 EXT4 镜像时，查看 [`../user/README.md`](../user/README.md)。
 3. 查找工具时，从 [`tools/README.md`](./tools/README.md) 进入。
 4. 执行可重复操作时，遵循 [`workflows/README.md`](./workflows/README.md)。
-5. 接手开发任务时，查看 [`tasks/README.md`](./tasks/README.md) 和对应交接记录。
+5. 接手内核时先读[设计与迁移记录](./tasks/kernel-design/README.md)，其他任务见[任务索引](./tasks/README.md)。
 6. 自动化 Agent 在工作前阅读 [`agents/README.md`](./agents/README.md)。
 7. 需要项目技术文稿时进入 [`technical_document/README.md`](./technical_document/README.md)。
 8. 统一审阅内核组件架构文档时，从

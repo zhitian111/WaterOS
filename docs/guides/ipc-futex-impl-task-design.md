@@ -512,6 +512,6 @@ pub(crate) fn wake_user_addr(uaddr: usize) -> usize {
 
 | 文档 | 用途 |
 |------|------|
-| [busybox-phased-plan.md](../roadmap/riscv64-busybox/busybox-phased-plan.md) | syscall 优先级与验收阶段 |
-| [wateros-ipc impl 指南](../exports/impl-guide/wateros-ipc.md) | 新增 impl 检查清单 |
+| `busybox-phased-plan.md`（历史文件，见 `f1565f32^:docs/roadmap/riscv64-busybox/busybox-phased-plan.md`） | syscall 优先级与验收阶段 |
+| [wateros-ipc 组件说明](../../os/components/wateros-ipc/README.md)（原指南见 `f1565f32^:docs/exports/impl-guide/wateros-ipc.md`） | 组件入口与历史新增 impl 检查清单 |
 | [cred-module-design.md](./cred-module-design.md) | 同类「设计方案」文档结构参考 |

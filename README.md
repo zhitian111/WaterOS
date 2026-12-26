@@ -64,6 +64,9 @@ Cargo feature 树负责在编译期选择目标平台、组件能力和具体实
 网络与控制台由事件唤醒工作任务，同步块 I/O 保留关中断和非路由 CPU 场景的兼容路径。
 具体范围和验证限制见[驱动 IRQ 说明](./os/components/wateros-driver/README.md#外部设备中断)。
 
+接手开发时，先读[内核设计与迁移记录](./docs/tasks/kernel-design/README.md)。
+[运行内核接口回归](./docs/workflows/kernel-design.md)会生成临时测试盘，不需要先取得比赛镜像。
+
 ## 赛事提交材料
 
 受赛事材料体积及 GitLab 仓库空间限制，设计文档、演示文件、系统镜像和阶段性提交产物

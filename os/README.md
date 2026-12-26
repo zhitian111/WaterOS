@@ -25,6 +25,9 @@ features 在编译期选择架构、平台与组件实现。`pre`/`final` 构建
 网络/控制台使用事件等待，同步块设备按运行上下文选择 IRQ 等待或轮询回退；
 详见[驱动 IRQ 说明](./components/wateros-driver/README.md#外部设备中断)。
 
+[接手指南](../docs/tasks/kernel-design/07-handoff.md)介绍如何定位启动、进程、文件、
+内存、系统调用和设备问题，并用独立的小程序复现。
+
 ## 快速开始
 
 下面的命令均在 `os/` 目录执行。先准备 Rust 和[用户空间工具链](../user/README.md#工具链)，
@@ -254,10 +257,11 @@ wateros-example/
 | `wateros-platform` | ISA、Trap、上下文切换、板级平台与 SMP | [`README`](./components/wateros-platform/README.md) |
 | `wateros-runtime` | 控制台、日志、堆、串口与 panic | [`README`](./components/wateros-runtime/README.md) |
 | `wateros-task` | 进程线程生命周期、调度与等待 | [`README`](./components/wateros-task/README.md) |
+| `wateros-cred` | 身份、附加组、能力与权限检查 | [`README`](./components/wateros-cred/README.md) |
 | `wateros-mm` | 地址空间、页表、物理帧与映射 | [`README`](./components/wateros-mm/README.md) |
 | `wateros-vfs` | 路径、FD、FS bridge 与页缓存 | [`README`](./components/wateros-vfs/README.md) |
 | `wateros-fs` | 根文件系统、伪文件系统与 ext4 后端 | [`README`](./components/wateros-fs/README.md) |
-| `wateros-ipc` | signal、futex、pipe、SHM 与 waitqueue | 各子模块 README |
+| `wateros-ipc` | signal、futex、pipe、SHM 与 waitqueue | [`README`](./components/wateros-ipc/README.md) |
 | `wateros-driver` | 块、网络、显示、输入与板级设备发现 | [`README`](./components/wateros-driver/README.md) |
 | `wateros-network` | Socket 接口与 smoltcp 协议栈 | [`README`](./components/wateros-network/README.md) |
 | `wateros-syscall` | Linux generic64 syscall 分发与实现 | [`README`](./components/wateros-syscall/README.md) |
@@ -266,6 +270,8 @@ wateros-example/
 
 ## 工具与验证
 
+- [用户态接口回归与用例扩展](../docs/workflows/kernel-design.md)
+- [整合验证记录与限制](../docs/tasks/kernel-design/07-validation.md)
 - 脚本分类、参数和安全边界：[`scripts/README.md`](./scripts/README.md)
 - 工具文档总览：[`docs/tools/README.md`](../docs/tools/README.md)
 - 标准操作流程：[`docs/workflows/README.md`](../docs/workflows/README.md)

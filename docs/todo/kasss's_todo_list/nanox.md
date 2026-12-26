@@ -118,7 +118,7 @@ Nano-X 客户端
 | Linux ioctl ABI | [`ioctl.rs`](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/misc/ioctl.rs) | 翻译 fbdev/evdev ioctl 和用户指针 |
 | mmap syscall | [`mmap.rs`](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/mem/mmap.rs) | 校验权限并把 VFS 设备映射交给 MM |
 | MM 公共接口 | [`mm-api/.../mmap.rs`](../../../os/components/wateros-mm/mm-api/api-v0/src/mmap.rs) | `MmapKind::Device`、`DeviceMapping`、lease |
-| Sv39 设备映射 | [`user_heap_mmap.rs`](../../../os/components/wateros-mm/mm-impl/impl-sv39/src/user_heap_mmap.rs) | 将现有 DMA 物理页映射到用户页表 |
+| Sv39 设备映射 | [`user_heap_mmap.rs`](../../../os/components/wateros-mm/mm-impl/common/src/user_heap_mmap.rs) | 将现有 DMA 物理页映射到用户页表 |
 | 启动接线 | [`os/src/main.rs`](../../../os/src/main.rs) | 初始化图形设备并启动输入 worker |
 | Nano-X 配置 | [`config/wateros`](../../../user/packages/microwindows/config/wateros) | 静态构建、FB 后端、evdev 后端、内置 nanowm |
 | WaterOS 适配补丁 | [`patches/`](../../../user/packages/microwindows/patches) | fbdev/evdev、launcher、刷新和 RV64 Doom 修复 |

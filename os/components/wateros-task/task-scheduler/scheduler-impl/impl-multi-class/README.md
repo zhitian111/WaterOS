@@ -1,6 +1,6 @@
 # Multi-class Scheduler 实现手册
 
-[调度器总览](../../README.md) · [Scheduler API](../../scheduler-api/api-v0/README.md) · [Task Core](../../../task-impl/impl-core/README.md)
+[调度器总览](../../readme.md) · [Scheduler API](../../scheduler-api/api-v0/README.md) · [Task Core](../../../task-impl/impl-core/README.md)
 
 本实现以一把全局 `MultiprocessorSafeCell<MultiClassScheduler>` 锁保护 TaskRegistry、WaitQueues 和全部 CPUState。runqueue 按 CPU 分开，但状态迁移仍在同一锁内完成；IPI 发送和真实 `__switch` 在锁外进行。
 

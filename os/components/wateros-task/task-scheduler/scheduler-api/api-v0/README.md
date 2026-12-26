@@ -1,6 +1,6 @@
 # Scheduler API v0 与基础队列手册
 
-[调度器总览](../../README.md) · [Task API](../../../task-api/api-v0/README.md)
+[调度器总览](../../readme.md) · [Task API](../../../task-api/api-v0/README.md)
 
 本 crate 不只是 trait 声明，还提供 `TaskRegistry`、`CPUState`、FIFO/RR/CFS 队列和 `WaitQueues` 的基础实现。multi-class 层负责把这些容器组成原子调度事务。
 

@@ -7,7 +7,7 @@
 ## 事实来源
 
 - 代码静态链路分析；日志佐证 `[paged_handle] detached buffer cap exceeded` 等。
-- 关联子链路分析见 [fs-vfs-subagent](fcb92735-08b2-4ca4-9db7-9f165361f9f5)。
+- 关联分析的历史会话为 `fs-vfs-subagent`（`fcb92735-08b2-4ca4-9db7-9f165361f9f5`），仓库未收录会话正文。
 - 交叉参考：`docs/audits/resources/page-cache.md`、`block-cache.md`、`docs/audits/locks/page-cache.md`、`docs/audits/locks/shared-fs-handles.md`、`docs/audits/resource-inventory.md`；测例缺口 `os/ltp_log/todo/vfs_io.md`。
 - 容量基线：页缓存 4096×4KiB≈16MiB；块缓存 64 槽（RV）。
 

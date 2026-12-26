@@ -38,4 +38,4 @@ rootfs 保存当前活动文件系统实现和已挂载根卷句柄。它负责�
 
 新增根选择策略时定义：多盘优先级、无设备、probe miss、RO-only backend、重复挂载和 alias。新增 unmount/switch-root 必须先处理 VFS mount/page cache/open handles 与写回，再改变 generation 和全局槽。
 
-最小回归：无盘时可安装内存根，直接挂载默认块卷返回 `NotMounted`；坏 superblock probe miss；正常镜像同时可读 ELF 和写文件；同盘 alias auxiliary mount 不创建第二个 RW 实例；重复启动/挂载不泄漏 handle。
+回归应覆盖成功和失败两种情况。无盘时可安装内存根，直接挂载默认块卷返回 `NotMounted`；坏 superblock probe miss；正常镜像同时可读 ELF 和写文件；同盘 alias auxiliary mount 不创建第二个 RW 实例；重复启动/挂载不泄漏 handle。

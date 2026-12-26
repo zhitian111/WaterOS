@@ -11,8 +11,10 @@ compare descriptions with source code.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -91,12 +93,18 @@ def local_readme(directory: Path) -> Path | None:
     return next((directory / name for name in README_NAMES if (directory / name).is_file()), None)
 
 
+def component_files(names: tuple[str, ...]) -> Iterator[Path]:
+    """Inspect source crates only. Cargo may unpack a second crate tree in target/package."""
+    for directory, subdirs, files in os.walk(COMPONENTS):
+        if "target" in subdirs:
+            subdirs.remove("target")
+        for filename in files:
+            if filename in names:
+                yield Path(directory) / filename
+
+
 def markdown_files() -> list[Path]:
-    paths: set[Path] = set()
-    if COMPONENTS.is_dir():
-        paths.update(COMPONENTS.rglob("README.md"))
-        paths.update(COMPONENTS.rglob("readme.md"))
-        paths.update(COMPONENTS.rglob("Readme.md"))
+    paths = set(component_files(README_NAMES))
     if OFFLINE_DOCS.is_dir():
         paths.update(OFFLINE_DOCS.rglob("*.md"))
     return sorted(paths)
@@ -153,7 +161,7 @@ def check_required_layout(issues: list[Issue], content_audit: bool) -> tuple[int
         elif local_readme(directory) is None:
             issues.append(Issue(directory, "required component overview README is missing"))
 
-    crates = sorted(COMPONENTS.rglob("Cargo.toml")) if COMPONENTS.is_dir() else []
+    crates = sorted(component_files(("Cargo.toml",)))
     documented = 0
     for manifest in crates:
         readme = local_readme(manifest.parent)
