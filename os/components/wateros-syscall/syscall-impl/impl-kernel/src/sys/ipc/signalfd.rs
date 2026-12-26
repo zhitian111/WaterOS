@@ -17,7 +17,6 @@ use vfs::{
 };
 
 use crate::{
-    sys::ipc::signal::{peek_pending_signal_source, take_pending_signal_source},
     user_copy::copy_from_user_struct,
     vfs_util::vfs_error_to_errno,
 };
@@ -166,11 +165,6 @@ impl VfsIoHandle for SignalFdHandle {
     }
 }
 
-struct ReservedSignal {
-    pending : TakenPendingSignal,
-    process_pid : usize,
-}
-
 struct SignalFdPreparedRead {
     state : Arc<SignalFdState>,
     max_records : usize,
@@ -180,18 +174,17 @@ impl VfsPreparedRead for SignalFdPreparedRead {
     fn acquire(self : Box<Self>) -> VfsResult<Box<dyn VfsReadLease>> {
         let snapshot = task::current_process_task_snapshot().ok_or(VfsError::NoTask)?;
         let task_id = snapshot.task_id;
-        let process_pid = snapshot.pid.raw();
         loop {
             let mask = self.state.mask();
             let mut records = Vec::new();
             records.try_reserve_exact(self.max_records).map_err(|_| VfsError::NoMemory)?;
             if let Some(first) = ipc::signal::take_pending_record(task_id, mask) {
-                records.push(ReservedSignal { pending : first, process_pid });
+                records.push(first);
                 while records.len() < self.max_records {
                     let Some(pending) = ipc::signal::take_pending_record(task_id, mask) else {
                         break;
                     };
-                    records.push(ReservedSignal { pending, process_pid });
+                    records.push(pending);
                 }
                 return SignalFdReadLease::new(self.state.clone(), task_id, records)
                     .map(|lease| Box::new(lease) as Box<dyn VfsReadLease>);
@@ -212,7 +205,7 @@ impl VfsPreparedRead for SignalFdPreparedRead {
 struct SignalFdReadLease {
     state : Arc<SignalFdState>,
     task_id : usize,
-    records : Vec<ReservedSignal>,
+    records : Vec<TakenPendingSignal>,
     bytes : Vec<u8>,
     finished : bool,
 }
@@ -220,35 +213,29 @@ struct SignalFdReadLease {
 impl SignalFdReadLease {
     fn new(state : Arc<SignalFdState>,
            task_id : usize,
-           records : Vec<ReservedSignal>)
+           records : Vec<TakenPendingSignal>)
            -> VfsResult<Self> {
-        let mut bytes = Vec::new();
-        // records 上限为 NSIG，因此乘法严格有界。
-        let byte_len = records.len() * SIGNALFD_SIGINFO_SIZE;
-        if bytes.try_reserve_exact(byte_len).is_err() {
-            for record in &records {
-                let _ = ipc::signal::restore_pending_record(task_id, record.pending);
-            }
-            state.wait.wake_all();
-            return Err(VfsError::NoMemory);
-        }
-        for record in &records {
-            let source = peek_pending_signal_source(task_id,
-                                                    record.process_pid,
-                                                    record.pending.scope,
-                                                    record.pending.signal);
-            let info = SignalFdSigInfo { signo : record.pending.signal as u32,
+        // 先建立回滚责任，缓冲区分配失败时由 Drop 与用户拷贝失败共用恢复路径。
+        let mut lease = Self { state, task_id, records, bytes : Vec::new(), finished : false };
+        let byte_len = lease.records.len() * SIGNALFD_SIGINFO_SIZE;
+        lease.bytes.try_reserve_exact(byte_len).map_err(|_| VfsError::NoMemory)?;
+        for record in &lease.records {
+            let source = record.source;
+            let info = SignalFdSigInfo { signo : record.signal as u32,
+                                         code : source.code,
+                                         addr : source.fault_addr as u64,
                                          pid : source.pid as u32,
                                          uid : source.uid,
                                          ..SignalFdSigInfo::default() };
-            bytes.extend_from_slice(info.as_bytes());
+            lease.bytes.extend_from_slice(info.as_bytes());
         }
-        Ok(Self { state, task_id, records, bytes, finished : false })
+        Ok(lease)
     }
 
     fn restore_from(&mut self, first : usize) {
-        for record in self.records.iter().skip(first) {
-            let _ = ipc::signal::restore_pending_record(self.task_id, record.pending);
+        // 预留批次内也可能有多个同号信号。逆序放回使最早的来源最后生效。
+        for record in self.records[first..].iter().rev() {
+            let _ = ipc::signal::restore_pending_record(self.task_id, *record);
         }
         if first < self.records.len() {
             self.state.wait.wake_all();
@@ -268,12 +255,6 @@ impl VfsReadLease for SignalFdReadLease {
         } else {
             progress.copied / SIGNALFD_SIGINFO_SIZE
         };
-        for record in self.records.iter().take(committed) {
-            let _ = take_pending_signal_source(self.task_id,
-                                               record.process_pid,
-                                               record.pending.scope,
-                                               record.pending.signal);
-        }
         self.restore_from(committed);
         self.finished = true;
         let copied = committed * SIGNALFD_SIGINFO_SIZE;

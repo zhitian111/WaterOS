@@ -117,8 +117,8 @@ fn finish_exit(exit_code : isize, group : bool) -> isize {
     let outcome = task::record_current_task_exit(exit_code);
     crate::sys::ipc::signal::deliver_parent_death_notifications(outcome.parent_death_notifications);
     if let Some(snapshot) = current {
-        crate::sys::ipc::signal::on_thread_exit(snapshot.task_id, snapshot.pid.raw(),
-                                                outcome.completed_process.is_some());
+        ipc::signal::exit_thread(snapshot.task_id, snapshot.pid.raw(),
+                                 outcome.completed_process.is_some());
     }
     // 只有完成最后一个线程的 CPU 执行进程级清理和通知。
     if let Some(pid) = outcome.completed_process {

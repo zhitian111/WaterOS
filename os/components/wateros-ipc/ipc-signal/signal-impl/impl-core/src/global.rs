@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use api_v0::{
     AlternateSignalStack, IntervalTimerSpec, PosixTimerClock, SignalAction, SignalDispatch,
-    SignalEffect, SignalResult, SignalSet, TakenPendingSignal,
+    PendingSignalSource, SignalEffect, SignalResult, SignalSet, TakenPendingSignal,
 };
 use spin::Mutex;
 
@@ -108,14 +108,38 @@ pub fn send_thread(task_id : usize, signal : usize) -> SignalResult<SignalDispat
     with_registry(|registry| registry.send_thread(task_id, signal))
 }
 
+/// 在同一把 registry 锁内写入信号及其来源。调用者须在返回后再唤醒目标。
+pub fn send_thread_with_source(task_id : usize,
+                               signal : usize,
+                               source : PendingSignalSource)
+                               -> SignalResult<SignalDispatch> {
+    with_registry(|registry| registry.send_thread_with_source(task_id, signal, source))
+}
+
 /// 强制投递当前线程同步异常产生的信号，忽略普通 mask/`SIG_IGN` 抑制规则。
 pub fn force_thread_signal(task_id : usize, signal : usize) -> SignalResult<SignalDispatch> {
     with_registry(|registry| registry.force_thread_signal(task_id, signal))
 }
 
+/// 在同一把 registry 锁内写入信号及其来源。调用者须在返回后再唤醒目标。
+pub fn force_thread_signal_with_source(task_id : usize,
+                                       signal : usize,
+                                       source : PendingSignalSource)
+                                       -> SignalResult<SignalDispatch> {
+    with_registry(|registry| registry.force_thread_signal_with_source(task_id, signal, source))
+}
+
 /// `FLOW:` 向进程投递信号；registry 选择候选线程，但不直接操作 task/scheduler。
 pub fn send_process(pid : usize, signal : usize) -> SignalResult<SignalDispatch> {
     with_registry(|registry| registry.send_process(pid, signal))
+}
+
+/// 在同一把 registry 锁内写入信号及其来源。调用者须在返回后再唤醒目标。
+pub fn send_process_with_source(pid : usize,
+                                signal : usize,
+                                source : PendingSignalSource)
+                                -> SignalResult<SignalDispatch> {
+    with_registry(|registry| registry.send_process_with_source(pid, signal, source))
 }
 
 pub fn pending(task_id : usize) -> SignalResult<SignalSet> {

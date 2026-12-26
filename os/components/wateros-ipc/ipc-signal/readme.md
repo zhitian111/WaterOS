@@ -12,7 +12,7 @@
 | 聚合层 | `src/lib.rs` | 重导出版本化 API 和 core 实现，不保存全局状态。 |
 | Signal API | `signal-api/api-v0/` | 定义信号常量、位集、action、timer、dispatch 和错误。 |
 | Signal 实现 | `signal-impl/impl-core/` | 维护 registry、进程/线程状态、投递选择和 timer。 |
-| 系统调用层 | `wateros-syscall/.../sys/ipc/signal.rs` | 处理 Linux ABI、用户内存、权限和 task 副作用。 |
+| 系统调用层 | `wateros-syscall/.../sys/ipc/signal.rs` 与 `signal/` | 处理 Linux ABI、用户内存、权限和 task 副作用。 |
 | Trap/架构层 | `wateros-platform` 与 syscall signal frame | 保存、构造和恢复用户 signal frame。 |
 
 实现文件按职责拆分如下：
@@ -21,7 +21,8 @@
 | --- | --- |
 | `signal-api/api-v0/src/lib.rs` | 稳定类型、常量、SignalSet、SignalAction 和 SignalDispatch。 |
 | `signal-impl/impl-core/src/state.rs` | 仅实现层可见的进程、线程和 timer 状态。 |
-| `signal-impl/impl-core/src/registry.rs` | SignalRegistry、生命周期、mask、pending 和投递选择。 |
+| `signal-impl/impl-core/src/registry.rs` | SignalRegistry、进程及线程注册与回收。 |
+| `signal-impl/impl-core/src/registry/{actions,delivery}.rs` | 处置表和掩码、pending 的入队与交付。 |
 | `signal-impl/impl-core/src/timer.rs` | interval、POSIX 和 CPU timer 计算。 |
 | `signal-impl/impl-core/src/global.rs` | 全局 registry 锁与模块级 facade。 |
 
@@ -130,7 +131,7 @@ task ID 是 WaterOS 内部调度标识，TID 是用户可见线程编号，PID �
 - `take_deliverable` 在安全点结合 pending、mask 和 disposition 生成 Default/Ignore/Handler 等
   SignalEffect。
 - `take_pending_record` 为 `signalfd` 等同步消费者预留一个 pending 信号，并连同它原本属于
-  thread pending 还是 process pending 一起返回；用户复制失败时必须调用
+  thread pending 还是 process pending 及其 `source` 快照一起返回。用户复制失败时必须调用
   `restore_pending_record` 恢复原作用域，避免信号丢失或错误迁移。
 - timer deadline 使用 generation 过滤 setitimer 替换后残留的旧条目。
 

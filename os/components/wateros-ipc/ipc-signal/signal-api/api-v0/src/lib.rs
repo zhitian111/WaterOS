@@ -208,6 +208,16 @@ pub enum PosixTimerClock {
     Monotonic,
 }
 
+/// 同一条 pending 记录的来源。按值传给消费者，不持有任务、进程或用户内存的引用。
+/// 默认值表示内核产生且没有附加信息。同步异常由正的 `code` 和 `fault_addr` 表示。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingSignalSource {
+    pub pid : usize,
+    pub uid : u32,
+    pub code : i32,
+    pub fault_addr : usize,
+}
+
 /// `ABI:` 待交付给 trap/syscall 层、用于构造用户态 signal frame 的信息。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingSignal {
@@ -215,6 +225,8 @@ pub struct PendingSignal {
     pub signal : usize,
     /// 信号来自线程 pending 还是进程 pending。
     pub scope : PendingSignalScope,
+    /// 取出时的来源快照，与后续同号信号互相独立。
+    pub source : PendingSignalSource,
     /// 交付时的 disposition 快照。
     pub action : SignalAction,
     /// 进入处理函数前应恢复的线程掩码。
@@ -229,6 +241,8 @@ pub struct PendingSignal {
 pub struct TakenPendingSignal {
     pub signal : usize,
     pub scope : PendingSignalScope,
+    /// 取出时的来源快照，与后续同号信号互相独立。
+    pub source : PendingSignalSource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

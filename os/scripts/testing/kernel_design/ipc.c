@@ -7,6 +7,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/select.h>
+#include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -137,10 +138,40 @@ static void check_interrupt(void) {
     CHECK(close(ep) == 0);
 }
 
+// 普通信号合并时保留第一位发送者。读取出错后来源也必须随记录恢复。
+static void check_pending_source(void) {
+    sigset_t mask, saved;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR2);
+    CHECK(sigprocmask(SIG_BLOCK, &mask, &saved) == 0);
+    int fd = signalfd(-1, &mask, SFD_NONBLOCK);
+    CHECK(fd >= 0);
+    pid_t parent = getpid();
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0)
+        _exit(kill(parent, SIGUSR2) == 0 ? 0 : 1);
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(kill(parent, SIGUSR2) == 0);
+    struct signalfd_siginfo info;
+    CHECK(syscall(SYS_read, fd, 1UL, sizeof(info)) == -1 && errno == EFAULT);
+    CHECK(read(fd, &info, sizeof(info)) == sizeof(info));
+    CHECK(info.ssi_signo == SIGUSR2 && info.ssi_pid == (unsigned)child);
+    CHECK(read(fd, &info, sizeof(info)) == -1 && errno == EAGAIN);
+    CHECK(kill(parent, SIGUSR2) == 0);
+    siginfo_t next;
+    struct timespec zero = {0};
+    CHECK(sigtimedwait(&mask, &next, &zero) == SIGUSR2 && next.si_pid == parent);
+    CHECK(close(fd) == 0);
+    CHECK(sigprocmask(SIG_SETMASK, &saved, NULL) == 0);
+}
+
 int main(void) {
     check_edges();
     check_waits();
     check_interrupt();
+    check_pending_source();
     puts("ipc PASS");
     return 0;
 }

@@ -6,7 +6,7 @@
 use alloc::collections::BTreeMap;
 
 use api_v0::{
-    AlternateSignalStack, IntervalTimerSpec, PosixTimerClock, SignalAction, SignalError,
+    AlternateSignalStack, IntervalTimerSpec, PendingSignalSource, PosixTimerClock, SignalAction, SignalError,
     SignalResult, SignalSet, ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, NSIG,
 };
 
@@ -88,14 +88,47 @@ impl PosixTimerState {
     }
 }
 
+/// 位图和来源始终在同一次 registry 操作中更新。内核信号不必分配额外记录。
+#[derive(Debug, Default)]
+pub(super) struct PendingSignals {
+    bits : SignalSet,
+    sources : BTreeMap<usize, PendingSignalSource>,
+}
+
+impl PendingSignals {
+    pub(super) fn bits(&self) -> SignalSet { self.bits }
+
+    /// 普通信号只保留第一次发送者，后续同号信号合并。
+    pub(super) fn enqueue(&mut self, sig : usize, source : PendingSignalSource) {
+        if !self.bits.contains(sig) {
+            self.replace(sig, source);
+        }
+    }
+
+    /// 强制同步异常需要当前故障地址。回滚读取则恢复先到的原记录。
+    pub(super) fn replace(&mut self, sig : usize, source : PendingSignalSource) {
+        self.bits.insert(sig);
+        if source == PendingSignalSource::default() {
+            self.sources.remove(&sig);
+        } else {
+            self.sources.insert(sig, source);
+        }
+    }
+
+    pub(super) fn take(&mut self, sig : usize) -> PendingSignalSource {
+        self.bits.remove(sig);
+        self.sources.remove(&sig).unwrap_or_default()
+    }
+}
+
 /// `DATA:` 单进程共享信号状态：disposition、pending、timer 与 CPU 时间。
 ///
 /// 线程不能各自拥有 `actions` 或 process pending；同一 PID 的所有线程经 registry 访问
 /// 这一份状态。
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct ProcessSignalState {
     pub(super) actions : alloc::sync::Arc<spin::Mutex<[SignalAction; NSIG]>>,
-    pub(super) pending : SignalSet,
+    pub(super) pending : PendingSignals,
     pub(super) real : IntervalTimerState,
     pub(super) virtual_timer : IntervalTimerState,
     pub(super) prof : IntervalTimerState,
@@ -108,7 +141,7 @@ pub(super) struct ProcessSignalState {
 impl ProcessSignalState {
     pub(super) fn new() -> Self {
         Self { actions : alloc::sync::Arc::new(spin::Mutex::new([SignalAction::default_action(); NSIG])),
-               pending : SignalSet::empty(),
+               pending : PendingSignals::default(),
                real : IntervalTimerState::default(),
                virtual_timer : IntervalTimerState::default(),
                prof : IntervalTimerState::default(),
@@ -152,12 +185,12 @@ impl ProcessSignalState {
 ///
 /// `INVARIANT:` `temporary_restore_mask` 为 `Some` 表示线程正处于 `sigsuspend`、`ppoll`
 /// 或 `pselect6` 的临时掩码范围；结束、停止或 SIGKILL 路径必须清除它。
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(super) struct ThreadSignalState {
     pub(super) pid : usize,
     pub(super) tid : usize,
     pub(super) mask : SignalSet,
-    pub(super) pending : SignalSet,
+    pub(super) pending : PendingSignals,
     /// `sigsuspend` / `ppoll` / `pselect6` 共用的临时 mask 恢复值。
     pub(super) temporary_restore_mask : Option<SignalSet>,
     pub(super) waiting_for : Option<SignalSet>,
@@ -169,7 +202,7 @@ impl ThreadSignalState {
         Self { pid,
                tid,
                mask : inherited_mask,
-               pending : SignalSet::empty(),
+               pending : PendingSignals::default(),
                temporary_restore_mask : None,
                waiting_for : None,
                alternate_stack : AlternateSignalStack::default() }

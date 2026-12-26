@@ -66,21 +66,22 @@ kill/tkill/timer/terminal/fault
 `SignalDispatch.target_task_id` 只是锁外副作用建议，不证明任务已经被唤醒。`Ignored` 不做事；
 `Pending` 通常 interrupt 并请求重调度；Stop/Continue 要对整个进程状态和成员任务应用效果。
 
-`PendingSignal` 携带交付时 action 快照、原 mask 与 thread/process scope。进入 handler 时，新
+`PendingSignal` 携带交付时 action 快照、原 mask、来源与 thread/process scope。进入 handler 时，新
 mask 通常是旧 mask ∪ action.mask ∪ 当前信号；`SA_NODEFER` 排除最后一项，`SA_RESETHAND`
 在选择交付时重置 disposition。`rt_sigreturn` 必须恢复原 mask 与用户现场。
 
 ## 6. pending 的 reservation/rollback
 
 普通交付的 `take_deliverable` 会消费 pending 并生成 effect。同步消费者如 signalfd 需要
-`take_pending_record`，它返回 `TakenPendingSignal { signal, scope }`。scope 必须保留，因为
-user-copy 失败时 `restore_pending_record` 要把位放回原 thread 或 process pending。
+`take_pending_record`，它返回 `TakenPendingSignal { signal, scope, source }`。
+`PendingSignal` 和 `TakenPendingSignal` 的 Rust 字面量都需要填写 `source`。该字段随记录返回，
+因此交付和回滚均无需按任务编号二次查询。用户空间的 `siginfo_t` 与 `signalfd_siginfo` 布局不变。
 
-正确流程：take record → 锁外 user-copy → 成功提交丢弃记录；失败或 Drop → restore。若只
-返回信号号，恢复到错误作用域会改变之后由哪个线程消费；若不恢复则永久丢信号。
+普通信号合并保留最早的来源。同步异常必须使用本次故障的地址和原因码。记录取出后，
+用户复制在锁外进行。成功时直接丢弃已交付的记录，不能清除期间到达的同号信号。
+失败时 `restore_pending_record` 把最早的记录放回原线程或进程，若已改为 `SIG_IGN` 则丢弃。
+更完整的实时信号排队仍需要独立设计。
 
-重复普通信号本来就按位合并，所以 rollback 与期间新到达的同号信号合并是允许的，但不能
-清除后到达的 pending 位。
 
 ## 7. 临时 mask 和阻塞 syscall
 

@@ -38,7 +38,7 @@ IPC 对象的可变状态由各实现 crate 持有：pipe 是字节流和端点�
 | Futex | `ipc-futex/futex-api/api-v0`、`futex-impl/impl-task` | private/shared key、等待者反查、requeue、robust 登记。 |
 | SysV SHM | `ipc-shm/shm-api/api-v0`、`shm-impl/impl-frame` | 段号/key、frame 分配、两阶段 attach 与延迟删除。 |
 | Signal | `ipc-signal/signal-api/api-v0`、`signal-impl/impl-core` | disposition、pending/mask、备用栈、interval/POSIX/CPU timer。 |
-| ABI 与生命周期接线 | `wateros-syscall/.../sys/ipc/`、`sys/task/{clone,execve,task}.rs` | 用户复制、errno、MM 映射，以及 fork/clone/exec/exit 回调。 |
+| ABI 与生命周期接线 | `wateros-syscall/.../sys/ipc/`、`sys/task/{resources,clone,execve,task}.rs` | 用户复制、errno、MM 映射，以及 fork/clone/exec/exit 回调。 |
 
 各 API crate 定义跨层类型，`impl-*` 保存机制；子模块 `src/lib.rs` 仅再导出当前实现。调用方应依赖
 `ipc::{pipe,futex,shm,signal}`，而非直接依赖实现 crate。
@@ -51,7 +51,7 @@ IPC 对象的可变状态由各实现 crate 持有：pipe 是字节流和端点�
 | `PipeEndpoint` | fd/VFS 持有的 `Arc<Pipe>`，每个 wrapper 有 `Cell<bool>`，OFD 状态为 `Arc<AtomicBool>`；见 `endpoint.rs` | `close` 与 `Drop` 通过 `closed` 至多递减一次端点引用；clone 取得底层读/写引用。 |
 | `FutexRegistry` | `global.rs` 的模块级锁保护；`registry.rs` 的 `queues`、`waiting_tasks`、`robust` | 一个 task 至多登记一个 futex wait；queue 的 `active_users` 覆盖锁外 waitqueue 操作，空队列只能在其为零且底层队列为空时回收。 |
 | `FutexQueue` | registry 条目中的 `WaitQueue`、`wake_sequence` 与使用计数 | 等待者在用户条件二次检查后，以 sequence 检查封住最终 lost wake 窗口；wake 在 registry 锁外推进 sequence 并唤醒。 |
-| `ShmRegistry` | `ipc-shm/.../registry.rs` 的全局 registry：段主表、SysV key 索引、task attachment 表 | frame 由段持有；`IPC_RMID` 先隐去 key、保留已有映射，只有 marked-for-delete 且 `nattch == 0` 才释放。attach reservation 防止持锁进入 MM。 |
+| `ShmRegistry` | `ipc-shm/.../registry.rs` 的全局 registry：段主表、SysV key 索引、按地址空间索引的 attachment 表 | frame 由段持有；`IPC_RMID` 先隐去 key、保留已有映射，只有 marked-for-delete 且 `nattch == 0` 才释放。attach reservation 防止持锁进入 MM。 |
 | `SignalRegistry` | `signal-impl/impl-core/src/global.rs` 的全局锁与 `registry.rs` | 进程保存 disposition/process pending/timer；线程保存 mask/thread pending/等待掩码/alt stack。普通信号是位集，同一信号不累计。 |
 | `EventFdState` | syscall `eventfd.rs` 的 `Arc`，内部 `Mutex<EventFdInner>` 和 `WaitQueue` | `counter <= u64::MAX - 1`；读先 reservation 后按用户复制结果提交或取消，避免用户 copy fault 偷消费计数。 |
 
@@ -86,28 +86,20 @@ sequenceDiagram
 这既避免 scheduler 锁与 registry 锁嵌套，也保证 wake/requeue 不会因 queue ID 过早复用而指向
 错误对象。errno 翻译仍在 `sys/ipc/futex.rs`。
 
-### 线程退出：robust futex、SHM 与 signal
+### 线程退出与最后一个持有者
 
-任务退出的编排在 syscall/task 层，IPC registry 只提供幂等的状态转移。`take_robust_list` 将
-登记一次性取走，随后 syscall 在 IPC 锁外遍历用户 robust list、写 `FUTEX_OWNER_DIED` 并 wake；
-`drop_task_attachments` 以旧地址空间取消 SHM 映射登记；`on_thread_exit` 更新 signal registry。
-`execve.rs` 还会处理被替换线程并撤销旧地址空间的 SHM attachment。
+[resources.rs](../wateros-syscall/syscall-impl/impl-kernel/src/sys/task/resources.rs) 中的
+`PendingChild` 统一建立和回滚资源。`ipc::signal::fork_process` 建立进程信号状态，
+`register_thread` 只增加线程。`exec_process` 移除被替换的其它线程并按契约重置处理器。
+位图与来源属于同一 [PendingSignals](ipc-signal/signal-impl/impl-core/src/state.rs)，
+线程退出或进程消亡时一起释放。同步消费者的回滚规则见[信号 API](ipc-signal/signal-api/api-v0/README.md)。
 
-```mermaid
-flowchart TD
-    A[sys/task/task.rs: thread/process exit] --> B[robust_exit_cleanup]
-    B --> C[futex::take_robust_list]
-    C --> D[锁外用户链表遍历、OWNER_DIED、wake]
-    A --> E[shm::drop_task_attachments]
-    E --> F[registry 删除 attachment；延迟删除段可回收]
-    A --> G[signal::exit_thread]
-    G --> H[SignalRegistry 删除线程；末线程处理进程状态]
-    I[sys/task/execve.rs] --> J[signal::on_exec]
-    I --> E
-```
-
-fork/clone 的信号状态通过 `on_fork` 或 `on_clone_thread` 建立，SHM attachment 由
-`fork_task_attachments` 复制登记；页表复制、失败回滚及 TLB shootdown 属于 MM/调用方。
+| 时点 | 持有者与操作 |
+| --- | --- |
+| 退出线程还能访问用户内存时 | 取走 robust list，锁外处理 `OWNER_DIED`，清理 `clear_child_tid` 并唤醒等待者 |
+| 记录退出结果后 | `ipc::signal::exit_thread` 清除线程状态，最后一个线程才清除进程状态 |
+| 解除线程的资源绑定时 | `release_undo` 只在 `SEM_UNDO` 共享组的最后一个成员离开时执行补偿 |
+| 复制或释放地址空间时 | 私有 fork 通过 `fork_attachments` 复制 SHM 登记。`CLONE_VM` 共享原登记，最后一个地址空间所有者释放时由 `release_attachments` 清理 |
 
 ### Pipe 阻塞读写
 

@@ -10,7 +10,9 @@ waitqueue 机制来自 `wateros-ipc`；signalfd/eventfd、SysV message/semaphore
 
 | 文件 | 核心状态 | 关键约束 |
 | --- | --- | --- |
-| `signal.rs` | signal frame ABI、进程/线程信号状态桥接 | 两架构 frame 布局有编译期 size/offset 断言 |
+| `signal.rs` | 注册、计时、调度副作用 | 不保存第二份来源表 |
+| `signal/send.rs` 与 `signal/control.rs` | 目标权限、发送与同步等待 | 来源同 pending 一起交付 |
+| `signal/frame.rs` | 两架构用户帧与备用栈 | 保持 size/offset 断言 |
 | `signalfd.rs` | mask、共享 OFD、pending read transaction | 用户复制失败必须回滚 pending 消费 |
 | `futex.rs` | 私有/共享 key 转换和命令解码 | waiter 真状态在 `ipc::futex`，key 必须跨进程稳定 |
 | `robust.rs` | 每 task robust-list head | exec/exit 遍历 owner-died 并 wake |
@@ -62,8 +64,9 @@ signal registry 维护 disposition、mask、pending、altstack 和 timer 状态�
 触发 SIGSEGV，而不是普通 syscall 返回。
 
 fork 复制 disposition 并建立新 pending 状态；线程 clone 建线程 mask；exec 重置规定 handler 并清理
-其它线程；exit 移除 timer/pending/线程状态。新增 signal 侧状态必须接入 `on_fork/on_clone_thread/
-on_exec/on_thread_exit/drop_thread_state`。
+其它线程；exit 移除 timer/pending/线程状态。资源继承和清理从 [resources.rs](../task/resources.rs)
+和 [task.rs](../task/task.rs) 调用 IPC。`signalfd` 将已取出的记录保留到用户复制结束，
+再按完整记录数提交。失败的尾部记录连同来源放回原作用域，见[信号契约](../../../../../../wateros-ipc/ipc-signal/signal-api/api-v0/README.md)。
 
 默认忽略信号需要区分“保留 pending”与“中断阻塞调用”。当前实现会保留 SIGCHLD、SIGURG、SIGWINCH，
 使被屏蔽的信号仍可由 `signalfd`/`sigwait` 读取；若 disposition 仍为默认值且没有同步等待者，则不会唤醒

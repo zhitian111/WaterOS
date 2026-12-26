@@ -1,7 +1,7 @@
 //! 系统调用层的跨子系统生命周期。任务注册表拥有线程与地址空间，VFS、IPC、cred 各自拥有内容。
 //! 未发布的任务由 PendingChild 持有，任何失败都先解除绑定，再撤销任务登记。
 
-use crate::sys::ipc::{robust, signal};
+use crate::sys::ipc::robust;
 use crate::user_copy::copy_to_user_struct_in_aspace;
 use api_v0::ErrNo;
 use task::{CloneFlags, TaskId};
@@ -31,7 +31,7 @@ impl PendingChild {
                           -> Result<(), ErrNo> {
         let id = self.id;
         if self.thread {
-            signal::on_clone_thread(parent, id, tid).map_err(|_| ErrNo::EAGAIN)?;
+            ipc::signal::register_thread(parent, id, tid).map_err(|_| ErrNo::EAGAIN)?;
             cred::share_cred(parent, id);
         } else {
             ipc::signal::fork_process(parent, pid, id, tid, policy).map_err(|_| ErrNo::EAGAIN)?;
@@ -82,10 +82,10 @@ impl Drop for PendingChild {
         release_bindings(self.id);
         cred::drop_task_cred(self.id);
         if self.thread {
-            signal::abort_clone_thread_signal(self.id);
+            ipc::signal::drop_thread(self.id);
             task::abort_clone_thread(self.id);
         } else if let Some(pid) = task::abort_fork_child(self.id) {
-            signal::abort_fork_signal(pid.raw(), self.id);
+            ipc::signal::drop_process(pid.raw());
         }
     }
 }
@@ -109,7 +109,7 @@ pub(super) fn exit(id : TaskId) {
 
 /// exec 已经收敛其他线程且移除了其信号状态，未走本地 exit 的绑定也在这里摘除。
 pub(super) fn exec(current : TaskId, killed : &[task::ExitedTask]) {
-    signal::on_exec(current, killed);
+    let _ = ipc::signal::exec_process(current, killed.iter().map(|thread| thread.id));
     for sibling in killed {
         release_bindings(sibling.id);
         robust::drop_robust_state(sibling.id);
@@ -124,7 +124,7 @@ pub(super) fn exec(current : TaskId, killed : &[task::ExitedTask]) {
 
 pub(super) fn reap(id : TaskId) {
     robust::drop_robust_state(id);
-    signal::drop_thread_state(id);
+    ipc::signal::drop_thread_and_empty_process(id);
     cred::drop_task_cred(id);
 }
 

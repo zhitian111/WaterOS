@@ -11,7 +11,9 @@ scheduler，不写用户 signal frame，也不实现 errno/用户 ABI。
 | 文件 | 职责 |
 |---|---|
 | `state.rs` | 进程、线程、interval/POSIX timer 和 deadline 条目 |
-| `registry.rs` | 生命周期、投递、pending 选择、mask、action、altstack |
+| `registry.rs` | 进程与线程生命周期 |
+| `registry/actions.rs` | mask、action、altstack 与同步等待设置 |
+| `registry/delivery.rs` | 选择、消费和恢复 pending 及来源 |
 | `timer.rs` | setitimer/POSIX timer/CPU timer 到期算法 |
 | `global.rs` | 唯一全局锁和无副作用 facade |
 | `lib.rs` | 再导出与 feature self-test |
@@ -54,7 +56,7 @@ task ID 若可能复用，调用方必须先完成 exit 清理，否则会留下
 `ProcessSignalState` 在同一线程组共享：
 
 - `actions: [SignalAction; 64]`：每个信号 disposition；
-- `pending: SignalSet`：进程定向普通 pending；
+- `pending: PendingSignals`：进程定向普通 pending；
 - `real/virtual_timer/prof`：三种 interval timer；
 - `posix_timers: BTreeMap<timer_id, PosixTimerState>`；
 - `next_posix_timer_id`：进程内 ID 游标，限制到 `i32::MAX`；
@@ -134,7 +136,7 @@ action：
 - default stop → 恢复 sigsuspend 前 mask，清临时状态，返回 `Stop`；
 - SIGCONT 且无 handler → 同样恢复并返回 `Continue`；
 - explicit ignore/default-ignore → 丢掉该 pending，递归选择下一个；
-- user handler → 生成 `PendingSignal { signal,scope,action,previous_mask }`。
+- user handler → 生成 `PendingSignal { signal, scope, source, action, previous_mask }`。
 
 handler mask 是当前 delivery mask ∪ action.mask；没有 SA_NODEFER 时再加入当前信号。
 SIGKILL/SIGSTOP 始终从 action.mask 移除。SA_RESETHAND 在返回 effect 前把 disposition 重置
@@ -155,7 +157,7 @@ SIGKILL/SIGSTOP。begin_sigsuspend 和 begin_poll_sigmask 都：保存旧 mask �
 的恢复语义。
 
 `begin_signal_wait` 只登记 wait_set，实际等待由 syscall waitqueue 完成。`take_pending_record`
-先查 thread pending，再查 process pending，并记录 scope；signalfd copy_to_user 失败必须
+先查 thread pending，再查 process pending，取出作用域及来源。signalfd copy_to_user 失败必须
 调用 `restore_pending_record` 放回原集合。若目标线程在此期间退出，restore 会失败，调用方
 必须定义 fd/read 取消顺序。
 
@@ -238,11 +240,11 @@ sys_rt_sigreturn
 
 ## 14. 新增 `rt_sigqueueinfo` 实例
 
-当前位图不足以保存 siginfo，端到端扩展步骤：
+`PendingSignals` 已在同一把锁内维护位图及稀疏来源表。每个信号仅一个记录。未来引入实时队列时需处理以下问题。
 
 1. API 定义内核内部 `QueuedSignal { signal, SigInfo, sequence }`，不要直接复用含指针的用户
    struct；
-2. standard signal 仍可 coalesce，但需决定首次/最后一次 siginfo；realtime signal 用每进程
+2. 普通信号继续保留最早的发送者，实时信号用每进程
    有界 FIFO 并保留顺序；
 3. thread/process 分别拥有队列，选择时保持 thread 优先及 realtime FIFO；
 4. take/restore 记录完整 item 和 scope，signalfd EFAULT 不得丢 payload/顺序；
@@ -289,5 +291,5 @@ make check ARCH=rv PROFILE=pre
 make check ARCH=la PROFILE=pre
 ```
 
-实现内 `registry.rs` 的 host 单测覆盖纯状态机；task wake、trap frame、user copy 和跨核调度
+实现内 `registry/tests.rs` 的 host 单测（`python3 scripts/testing/host_tests.py --case ipc`）覆盖纯状态机；task wake、trap frame、user copy 和跨核调度
 仍需在 syscall/目标架构集成测试中验证。
