@@ -52,7 +52,7 @@
 
 - 状态转换列出 `Ready/Running/Blocked/Exited` 的合法边，wake 必须幂等或有序号保护。
 - 创建任务时先完成外围资源，再发布 Ready；失败撤销未发布 child。
-- exit 先发布可等待状态，外围资源锁外清理；区分 exit 和 reap。
+- `resources::exit` 在 `record_current_task_exit` 前清除运行绑定。父进程 wait 通过 `reap_waited_child` 一次性消费并记账。`WNOWAIT` 只观察。详见[生命周期与锁顺序](data-structure-lifetimes.md)。
 - scheduler/process registry 锁内不做用户复制、VFS、设备 I/O 或普通睡眠。
 - 调度字段变化同步 procfs、rusage、affinity 和 fork/clone 继承。
 
@@ -66,7 +66,7 @@
 
 - 新映射类型实现 fault/fork/protect/remap/unmap/destroy/snapshot 全链。
 - 明确页面所有者：普通帧、共享引用帧、只读缓存页或外部设备/SHM 页。
-- 页表修改只通过带 flush 的包装；同时实现两套架构。
+- ELF、VMA、fault 和用户复制先改 `mm-impl/common`，ISA 特有 PTE 和 TLB 操作核对两架构。使用带 flush 的页表修改封装。
 - 用户 copy 跨页、部分进度和 COW fault 不能在调用方锁内发生。
 - 地址区间统一使用页对齐的半开区间，所有加法检查溢出。
 
@@ -78,10 +78,11 @@
 
 修改检查：
 
-- 区分 descriptor flag 和 OFD status flag；dup/fork/exec 行为不同。
+- CLOEXEC 在槽上，普通 dup/fork 共享 OFD。`CLONE_FILES` 共享表，exec 先分离。多槽安装锁外写回后一次提交。
+- 在途 I/O 持租约。epoll 注册保留原 fd 和 OFD 弱引用，Unix socket 从 OFD 查端点，不能在 fd 复用后命中新对象。
 - 新 handle 实现 read reservation、poll、duplicate、close 和错误类型。
 - 路径必须尊重 process root、dirfd、符号链接上限、final-symlink policy 和最长挂载前缀。
-- 页缓存遵守 `files -> entry -> state -> FS` 锁序；后端 I/O 在 cache state 锁外。
+- 页缓存遵守 `files -> entry -> state` 顺序。调用后端 I/O 前释放 state 锁。
 - writeback 与 fsync/FS flush 分开；unlink/rename 后打开句柄仍指向原 stable node。
 
 最小验证：dup offset/CLOEXEC、符号链接、rename/unlink-open、并发页缓存写回、fork/exit fd 清理。
@@ -106,23 +107,24 @@
 
 修改检查：
 
-- 阻塞前在状态锁内登记 waiter，释放锁后睡眠，醒来循环复查。
+- 先释放对象锁，再在调度临界区复查就绪并登记等待，醒来循环复查。唤醒方先解对象锁。
 - pipe capacity 是流控上限，不等于创建时的物理分配；写入用可失败扩容。
 - futex shared key 来自稳定物理/映射身份；COW/private key 不能混用。
-- signal/futex/SHM 新状态接入 fork/clone/exec/exit/reap。
+- `PendingSignals` 随记录处理来源和回滚。futex 用户字在调度器锁外复查。
+- SHM 按地址空间登记，`SEM_UNDO` 按撤销组累计，分别核对 `CLONE_VM` 和 `CLONE_SYSVSEM`。
 - SHM/设备外部页不能由普通地址空间 destroy 回收。
 
 最小验证：pipe 大小/非阻塞/关闭、futex timeout/requeue/robust、signal frame、SHM fork/remove。
 
 ## wateros-cred
 
-核心状态：`ProcessCredentials`、owner/refcount、uid/gid 三元组、supplementary groups。
+`ProcessCredentials` 统一保存 UID/GID 三元组与 fs ID、附加组、capability 和 keep_caps。`no_new_privs` 在任务条目。
 
 修改检查：
 
-- 线程共享进程 credential，fork 复制，reap 清 owner；不要按每线程无条件深复制。
+- 线程共享进程凭证，fork 复制，回滚、exec 收敛和回收按 TaskId 释放绑定。
 - real/effective/saved ID 一次规划后提交，避免部分更新。
-- capability 当前跨 cred/task 两处；修改时同步 setid、prctl、exec 和权限消费者。
+- `cred::apply_current` 验证并提交身份变化。`cred::on_exec` 接受最终可执行文件元数据。setid、prctl、procfs 共用同一凭证来源。
 - VFS/signal/mount 等消费者应检查具体能力而非新增 `uid==0` 特判。
 
 最小验证：set*id 组合、groups 边界、KEEP_CAPS、fork/exec 继承和文件/信号真实权限。
@@ -136,7 +138,7 @@
 - 依次更新 number、领域 handler/export、稠密 dispatch table、restartable 属性。
 - 用户长度先上限/溢出检查，再可失败分配；用户指针只能经 user_copy。
 - handler 只做 ABI 和编排，长期状态放真正组件。
-- 消费型读取 reserve/copy/commit；坏指针不改变可重试状态。
+- 固定结构校验 zerocopy 约束、显式填充和完整长度。流式读取按复制进度提交。
 - 未知 flag 报错，状态修改类未实现不能无操作成功。
 
 最小验证见 [添加系统调用](adding-a-syscall.md)。
@@ -147,7 +149,7 @@
 
 修改检查：
 
-- 设备注册在消费者启动前完成；探测失败不发布半初始化 handle。
+- `Bringup::run` 缓存首次探测结果。QEMU 通过 `qemu-virt/publish.rs` 发布，无盘是有效配置。LA 各后端共享 PCI BAR 分配器。
 - descriptor/DMA buffer 从提交到 completion 期间保持所有权，回收恰好一次。
 - MMIO 与 PCI transport、RISC-V 与 LoongArch board 选择分别检查。
 - IRQ handler 只确认/记录/唤醒，耗时工作移到 task/poll 上下文。

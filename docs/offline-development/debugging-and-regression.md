@@ -9,7 +9,9 @@ ARCH=rv|la
 PROFILE=pre|final
 MODE=auto|shell|run
 SMP=<1..8>
-SDCARD=<image>
+SDCARD=<image|none>
+INITRD=<newc|embedded>
+WRITE_DISK=0|1
 SNAPSHOT=0|1
 EXTRA_FEATURES=<...>
 kernel git diff/status
@@ -19,23 +21,27 @@ kernel git diff/status
 先执行：
 
 ```bash
+make doctor-build ARCH=rv
 make show-config ARCH=rv PROFILE=final
 make check ARCH=rv PROFILE=final
 ```
 
-`PROFILE` 决定 workload/镜像环境，`ARCH` 决定 MM、trap、platform 和 driver 实现。只写“QEMU 下失败”
-不足以复现。
+`PROFILE` 选择默认镜像和内核产物名。`ARCH` 决定 MM 后端、trap、platform 和驱动。`MODE` 由构建期确定。
+默认 `/init` 按实际镜像内容选择内存根、系统换根或评测队列。复现时记录实际脚本和启动标记。
+首次在线准备与离线依赖见[测试手册](testing-playbook.md)。
 
 ## 验证层级
 
 | 层级 | 命令/方式 | 能证明什么 | 不能证明什么 |
 | --- | --- | --- | --- |
+| 宿主测试 | `make test-host` | 组件与纯逻辑、脚本及文档契约 | 实际双架构硬件路径 |
+| 临时盘回归 | `make test-qemu ARCH=rv CASE=fd`、`make test-boot ARCH=la` | 用户接口、引导标记与退出 | 完整比赛盘负载 |
 | crate check | `cargo check --manifest-path ...` | 类型、feature 下的编译关系 | 顶层 feature 组合、运行行为 |
 | 内核 check | `make check ARCH=... PROFILE=...` | 目标架构完整依赖可编译 | 启动、资源释放、并发 |
 | build | `make build ...` | 链接脚本和最终内核可生成 | guest ABI 行为 |
 | shell 定向测试 | `make shell ...` | 单路径运行结果和现场 | 自动队列完整性 |
 | MODE=run | 指定 guest 脚本 | 可重复的小型集成测试 | 其它模块未回归 |
-| auto workload | `make run ...` | 当前 profile 队列 | 未被队列覆盖的边界 |
+| auto workload | `make run ...` | 当前镜像实际运行的队列 | 未被队列覆盖的边界 |
 | 压力/重复 | stress-ng/LTP，多轮资源比较 | 并发和生命周期趋势 | 另一架构行为 |
 
 ## 常用启动方式
@@ -101,8 +107,8 @@ cat /proc/meminfo
 - 唯一 VMA 是否已切分/删除，resident PTE 是否按该 VMA 的所有权规则解除；
 - TLB flush 是否发生在 PTE 修改之后。
 
-共享文件映射退出时，应区分 VFS `writeback()`（提交脏页）与 `flush()`（持久化/文件系统同步）。
-`munmap/exit` 不是隐式 `fsync`。
+解除共享文件映射或最后一个 owner 销毁空间时，应区分 VFS `writeback()`（提交脏页）与 `flush()`（持久化/文件系统同步）。
+`munmap` 和地址空间销毁都不保证 `fsync` 的持久性语义。
 
 ## fork/pipe 压力回归
 
@@ -158,7 +164,7 @@ cat /proc/meminfo
 
 ```bash
 git diff --check
-make check ARCH=rv PROFILE=pre
+make test-host
 make check ARCH=rv PROFILE=final
 make check ARCH=la PROFILE=final
 ```
@@ -169,6 +175,6 @@ make check ARCH=la PROFILE=final
 - MM/task/IPC：重复压力和资源基线；
 - VFS/FS：读写、rename/unlink、fsync、fork 后句柄；
 - platform/driver：双架构启动、IRQ/设备 I/O；
-- 跨组件生命周期：完整 profile 自动队列。
+- 跨组件生命周期：在包含评测程序的镜像中复跑自动队列。
 
 最终记录必须包含没有完成的回归。被手工终止的测试不能写“通过”，只能记录已覆盖到的阶段。

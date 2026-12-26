@@ -10,35 +10,29 @@
 
 ## 执行前必须参考的 prompt
 
-- `docs/prompts/general.md`
-- `docs/prompts/structure.md`
-- `docs/prompts/architecture.md`
-- `docs/prompts/coding.md`
+- [general](../prompts/general.md)
+- [structure](../prompts/structure.md)
+- [architecture](../prompts/architecture.md)
+- [coding](../prompts/coding.md)
 
-## 执行前必须参考的导出文档
+## 当前代码依据
 
-- `docs/exports/README.md`
-- `docs/exports/snapshot/current.md`
-- `docs/exports/features/wateros-syscall.md`
-- `docs/exports/public-api/wateros-syscall.md`
-- `docs/exports/impl-guide/wateros-syscall.md`
-- `docs/exports/features/wateros-abi.md`
-- 按 syscall 关联子系统按需阅读：`wateros-vfs`、`wateros-fs`、`wateros-task`、`wateros-ipc`、`wateros-mm`、`wateros-cred` 等对应 `docs/exports/features/<component>.md`
+从 [AI 维护索引](../README.md) 进入实际组件，核对[资源与锁顺序](../../offline-development/data-structure-lifetimes.md)、
+组件 README 和生效的 Cargo feature。历史导出只在存在且需要比较版本时查阅。
 
 ## 需要优先查看的源文件
 
 | 文件/目录 | 用途 |
 |-----------|------|
-| `os/components/wateros-syscall/syscall-api/api-v0/src/lib.rs` | syscall 分发入口、`dispatch_unknown`、未实现 nr 处理 |
+| `os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs` | syscall 号分发、未知编号返回 |
 | `os/components/wateros-syscall/syscall-impl/impl-kernel/src/` | 各 syscall 实现 |
-| `os/components/wateros-abi/` | syscall 号、常量、用户态契约 |
+| `os/components/wateros-syscall/syscall-api/api-v0/src/` | syscall 号、常量、用户态契约 |
 | 平台 trap 路径（`wateros-platform` 等） | 用户态进入内核的入口 |
-| `docs/exports/features/wateros-syscall.md` | 已有能力快照（对照基线，不替代代码审计） |
+| [新增 syscall](../../offline-development/adding-a-syscall.md) | 编号、参数、导出与验证清单 |
 
 ## 搜索范围
 
 - `os/components/wateros-syscall/**`
-- `os/components/wateros-abi/**`
 - 各 syscall 实现所调用的 VFS、task、IPC、mm、cred 等下游模块
 - 架构相关 syscall 分发与寄存器传参路径
 
@@ -90,7 +84,7 @@
 ## 完成后的回填要求
 
 - 将 `docs/audits/syscall-issues.md`、`docs/audits/syscall-coverage.md` 纳入版本管理
-- 若本轮已落地收敛代码，在 `docs/exports/features/wateros-syscall.md` 中同步「已收敛 / 明确拒绝」的语义（或注明由审计文档承接，避免两份事实源冲突）
+- 若本轮已落地收敛代码，在 `os/components/wateros-syscall/README.md` 中同步「已收敛 / 明确拒绝」的语义（或注明由审计文档承接，避免两份事实源冲突）
 - 高优先级项可回填 `docs/roadmap/todolist.md` 或相关 work package
 
 ---

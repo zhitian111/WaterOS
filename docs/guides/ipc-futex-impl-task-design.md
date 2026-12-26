@@ -1,5 +1,8 @@
 # ipc-futex `impl-task` 设计方案
 
+> 这是当时的实现提案。实际组件边界、等待机制和当前调用路径见
+> [futex 组件](../../os/components/wateros-ipc/ipc-futex/readme.md)与[锁和生命周期](../offline-development/data-structure-lifetimes.md)。
+
 ## 用途与范围
 
 本文档描述 **`ipc-futex`** 子组件 **`futex-impl/impl-task`** 的完整设计方案，目标是在 WaterOS 中落地基于任务等待队列的 futex 实现，并补齐 pthread / musl / BusyBox 所需的 **robust futex** 系统调用与线程退出清理语义。

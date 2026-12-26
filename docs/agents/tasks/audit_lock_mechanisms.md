@@ -10,20 +10,15 @@
 
 ## 执行前必须参考的 prompt
 
-- `docs/prompts/general.md`
-- `docs/prompts/structure.md`
-- `docs/prompts/architecture.md`
-- `docs/prompts/coding.md`
+- [general](../prompts/general.md)
+- [structure](../prompts/structure.md)
+- [architecture](../prompts/architecture.md)
+- [coding](../prompts/coding.md)
 
-## 执行前必须参考的导出文档
+## 当前代码依据
 
-- `docs/exports/README.md`
-- `docs/exports/snapshot/current.md`
-- `docs/exports/architecture/components.md`
-- `docs/exports/architecture/module-relations.md`
-- 按带锁数据结构所在子系统按需阅读对应 `docs/exports/features/<component>.md`、`docs/exports/impl-guide/<component>.md`
-
-常见关联组件：`wateros-task`、`wateros-vfs`、`wateros-ipc`、`wateros-mm`、`wateros-runtime`、`wateros-base`
+从 [AI 维护索引](../README.md) 进入实际组件，核对[资源与锁顺序](../../offline-development/data-structure-lifetimes.md)、
+组件 README 和生效的 Cargo feature。历史导出只在存在且需要比较版本时查阅。
 
 ## 需要优先查看的源文件
 
@@ -93,7 +88,7 @@
 ## 完成后的回填要求
 
 - 将 `docs/audits/lock-issues.md`、`docs/audits/lock-coverage.md` 纳入版本管理
-- 若本轮已修复或收敛，在相关组件的 `docs/exports/features/<component>.md` 或 impl-guide 中简要注明（或指向审计文档）
+- 若本轮已修复或收敛，在相关组件的 README 中简要注明（或指向审计文档）
 - 高优先级项可回填 `docs/roadmap/todolist.md`
 
 ---

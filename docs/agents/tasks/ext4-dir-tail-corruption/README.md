@@ -34,11 +34,11 @@ find 看到 \3232\032、:\t\220 等乱码目录项
 
 ## 测试镜像
 
-优先复用仓库里已经解压的镜像，避免重复解压：
+优先复用已解压的镜像，以下路径相对主仓库根目录。
 
-- `/home/zhitian/project/WaterOS_refactor/os/sdcard-rv.img`
-- `/home/zhitian/project/WaterOS_refactor/test_case/sdcard-rv.img`
-- `/home/zhitian/project/WaterOS_refactor/test_case/sdcard-la.img`
+- `os/sdcard-rv.img`
+- `test_case/sdcard-rv.img`
+- `test_case/sdcard-la.img`
 
 若需要带 apt/dpkg 的 pub 镜像，再解压：
 

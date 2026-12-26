@@ -6,7 +6,7 @@
 
 ## 工作区
 
-- 工作树：`/home/zhitian/project/WaterOS_refactor/.worktrees/syscall-chain-opt`
+- 工作树：主仓库根目录下的 `.worktrees/syscall-chain-opt`
 - 分支：`perf/syscall-chain-opt`
 - 起点：`main` 的 `e54000d9fce5f97ca1e24175945b641bb0c92680`
 - CodeGraph：已初始化，执行任务前先 `codegraph sync .`
@@ -47,7 +47,8 @@ OOM、文件系统错误或 workload 缺项。低于宿主噪声的差异只记�
 ## 每个任务的共同门禁
 
 ```bash
-cd /home/zhitian/project/WaterOS_refactor/.worktrees/syscall-chain-opt
+# 从主仓库执行
+cd .worktrees/syscall-chain-opt
 codegraph sync .
 git status --short
 cd os

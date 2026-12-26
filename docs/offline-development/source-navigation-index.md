@@ -1,6 +1,7 @@
 # 全组件源码导航与搜索索引
 
-本文不是 API 列表，而是现场排障的“第一条 `rg` 命令”。路径均相对 `os/`。先进入状态所有者，再沿调用者向上追到 syscall/bring-up；不要从日志字符串盲目全仓修改。
+路径均相对 `os/`。先定位状态所有者，再沿调用者找到 syscall 或启动入口。仓库根已有 `.codegraph/` 时，
+先用 `codegraph explore "PendingChild release_bindings"` 等符号查询检索调用链，索引缺失或未覆盖最新变动时用下列命令复核。
 
 ## 通用搜索方法
 
@@ -18,7 +19,7 @@ rg -n "spawn|create|clone|fork|exec|exit|drop|release|reap|abort" components/wat
 rg -n "map_.*err|to_errno|ErrNo::|VfsError::|DriverError::" components/wateros-<name>
 
 # 找 feature 分支
-rg -n '#\[cfg|compile_error!' components/wateros-<name> os/Cargo.toml
+rg -n '#\[cfg|compile_error!' components/wateros-<name> Cargo.toml
 ```
 
 看到 trait 方法时先找当前 feature 选择的 active impl，不要把未启用的备用实现当实际运行路径。`make show-config` 用于确认架构、profile、mode 和 feature 来源。
@@ -88,11 +89,13 @@ rg -n "global_allocator|HEAP_SPACE|with_allocator_interrupt_guard|set_logger|pan
 | --- | --- |
 | 聚合生命周期 | [`wateros-task/src`](../../os/components/wateros-task/src) |
 | TCB/process registry | [`task-impl/impl-core`](../../os/components/wateros-task/task-impl/impl-core) |
+| 进程创建、关系、退出、wait | [process.rs](../../os/components/wateros-task/task-impl/impl-core/src/process.rs) 与 [process/](../../os/components/wateros-task/task-impl/impl-core/src/process/) 下的 `creation.rs`、`relations.rs`、`exit.rs`、`wait.rs` |
+| 跨组件继承和释放 | [resources.rs](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/resources.rs) 与[资源表](data-structure-lifetimes.md) |
 | scheduler API/实现 | [`task-scheduler`](../../os/components/wateros-task/task-scheduler) |
 | syscall 编排 | [`sys/task`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task) |
 
 ```sh
-rg -n "TaskControlBlock|ProcessRecord|mark_task_exited|reap_exited|run_first_task|schedule|wait_current" components/wateros-task
+rg -n "TaskControlBlock|ProcessControlBlock|record_current_task_exit|reap_waited_child|run_first_task|schedule|wait_current" components/wateros-task
 rg -n "start_fork_child|abort_fork_child|terminate_other_threads_for_exec" components/wateros-task components/wateros-syscall
 ```
 
@@ -105,6 +108,8 @@ rg -n "start_fork_child|abort_fork_child|terminate_other_threads_for_exec" compo
 | 跨实现契约 | [`mm-api/api-v0/src`](../../os/components/wateros-mm/mm-api/api-v0/src) |
 | 物理帧 | [`mm-frame-alloctor`](../../os/components/wateros-mm/mm-frame-alloctor) |
 | 共用 MM 逻辑 | [`mm-impl/common`](../../os/components/wateros-mm/mm-impl/common) |
+| ELF、解释器与程序段 | [elf/](../../os/components/wateros-mm/mm-impl/common/src/elf/) 中 header、segments、loader、reader、interpreter、executable |
+| VMA、缺页与用户访问 | [common/src/](../../os/components/wateros-mm/mm-impl/common/src/) 的 vma、fault、user_access、user_aspace |
 | Sv39 | [`mm-impl/impl-sv39`](../../os/components/wateros-mm/mm-impl/impl-sv39) |
 | LoongArch | [`mm-impl/impl-loongarch64`](../../os/components/wateros-mm/mm-impl/impl-loongarch64) |
 
@@ -113,7 +118,7 @@ rg -n "Vma|mmap|munmap|mprotect|page_fault|lazy|Cow|writeback|drop_user_aspace|s
 rg -n "copy_(to|from)_user|UserMemoryOps|translate" components/wateros-mm components/wateros-syscall
 ```
 
-同一语义的两架构实现必须同时审查。`mm-impl/common/src/vma.rs` 的唯一、B-tree 索引
+装载器按 ELF 的 PT_INTERP 和文件首字节开始的 shebang 解析，比赛镜像装载器链接见 [mount.sh](../../user/initramfs/etc/init.d/mount.sh)。架构差异只在需要处理 ISA 行为时进入后端。`mm-impl/common/src/vma.rs` 的唯一、B-tree 索引
 `VmaSet` 是区间语义来源；先判断 bug 属于 VMA 元数据、resident PTE、frame refcount、TLB
 还是 VFS file identity。
 
@@ -123,11 +128,14 @@ rg -n "copy_(to|from)_user|UserMemoryOps|translate" components/wateros-mm compon
 | --- | --- |
 | handle/path/fd 契约 | [`vfs-api/api-v0/src`](../../os/components/wateros-vfs/vfs-api/api-v0/src) |
 | per-task fd session | [`impl-fd-session`](../../os/components/wateros-vfs/vfs-impl/impl-fd-session) |
+| OFD、槽与注册表 | [open_description.rs](../../os/components/wateros-vfs/vfs-impl/impl-fd-session/src/open_description.rs)、`fd_table.rs`、`registry.rs` |
+| 管道和 FIFO | [handles/pipe/](../../os/components/wateros-vfs/vfs-impl/impl-fd-session/src/handles/pipe/) 下的 `stream.rs` 与 `fifo.rs` |
+| 路由、变更和换根 | [mount_table/](../../os/components/wateros-vfs/vfs-impl/impl-fs-bridge/src/mount_table/) 的 `route.rs`、`operations.rs`、`switch_root.rs`、`inspect.rs` |
 | FS/mount/proc bridge | [`impl-fs-bridge`](../../os/components/wateros-vfs/vfs-impl/impl-fs-bridge) |
 | page cache | [`impl-page-cache`](../../os/components/wateros-vfs/vfs-impl/impl-page-cache) |
 
 ```sh
-rg -n "VfsIoHandle|VfsPreparedRead|duplicate|alloc_fd|close_slot|share_fd_table|copy_fd_table" components/wateros-vfs
+rg -n "VfsIoHandle|VfsPreparedRead|current_io_lease|alloc_fds_with|close_once|share_fd_table|copy_fd_table" components/wateros-vfs
 rg -n "PagedFileHandle|writeback|mount_generation|resolve|symlink" components/wateros-vfs
 ```
 
@@ -154,12 +162,13 @@ rg -n "registered_fs_impls|probe\(|mount_(ro|rw)|ROOT_(RW_)?FS|sync|flush|write_
 | 目标 | 入口 |
 | --- | --- |
 | 机器契约 | [`driver-api/api-v0/src/lib.rs`](../../os/components/wateros-driver/driver-api/api-v0/src/lib.rs) |
-| 公共 DTB 解析 | [`impl-common`](../../os/components/wateros-driver/driver-impl/impl-common) |
+| QEMU 注册与设备发布 | [qemu-virt/](../../os/components/wateros-driver/driver-impl/qemu-virt/) 的 `mod.rs`、`publish.rs`、`test.rs` |
+| Bringup、DTB 与 PCI BAR | [`impl-common`](../../os/components/wateros-driver/driver-impl/impl-common) |
 | RISC-V / LoongArch probe | [`impl-qemu-riscv64-virt`](../../os/components/wateros-driver/driver-impl/impl-qemu-riscv64-virt)、[`impl-qemu-loongarch64-virt`](../../os/components/wateros-driver/driver-impl/impl-qemu-loongarch64-virt) |
 | 设备类 | [`driver-block`](../../os/components/wateros-driver/driver-block)、[`driver-network`](../../os/components/wateros-driver/driver-network)、[`driver-character`](../../os/components/wateros-driver/driver-character)、[`driver-display`](../../os/components/wateros-driver/driver-display)、[`driver-input`](../../os/components/wateros-driver/driver-input) |
 
 ```sh
-rg -n "scan_device_info|probe_.*devices|register_.*device|supported_devices|from_mmio|from_pci" components/wateros-driver
+rg -n "Bringup|register_devices|scan_device_info|bind_virtio|bar_window|publish::" components/wateros-driver
 ```
 
 依次证明 QEMU device、DTB/PCI、claim、实例化、registry、devfs 和上层 consumer，不能跨级推断。
@@ -172,11 +181,12 @@ rg -n "scan_device_info|probe_.*devices|register_.*device|supported_devices|from
 | futex | [`ipc-futex`](../../os/components/wateros-ipc/ipc-futex) |
 | pipe | [`ipc-pipe`](../../os/components/wateros-ipc/ipc-pipe) |
 | signal | [`ipc-signal`](../../os/components/wateros-ipc/ipc-signal) |
+| 待处理位和来源、处置与投递 | [state.rs](../../os/components/wateros-ipc/ipc-signal/signal-impl/impl-core/src/state.rs) 的 `PendingSignals`、`registry.rs` 与 [registry/](../../os/components/wateros-ipc/ipc-signal/signal-impl/impl-core/src/registry/) 的 `actions.rs`、`delivery.rs` |
 | SHM | [`ipc-shm`](../../os/components/wateros-ipc/ipc-shm) |
 | event primitives | [`ipc-event`](../../os/components/wateros-ipc/ipc-event) |
 
 ```sh
-rg -n "WaitQueue|wait_current_while|wake_|reservation|cancel|close|Drop" components/wateros-ipc
+rg -n "WaitQueue|wait_interruptible_while|wake_|reservation|cancel|close|Drop" components/wateros-ipc
 rg -n "sysv|eventfd|signalfd|robust|SEM_UNDO" components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc
 ```
 
@@ -194,7 +204,7 @@ rg -n "sysv|eventfd|signalfd|robust|SEM_UNDO" components/wateros-syscall/syscall
 rg -n "Credential|Uid|Gid|cap|fork_cred|share_cred|on_exec|drop_task_cred|permission" components/wateros-cred components/wateros-syscall
 ```
 
-凭证在 zombie reap 前仍可能被退出收尾查询。setuid/setgid、saved ID、fs ID 和 capability 必须一起审查。
+`cred::apply_current` 统一提交变更，文件权限集中到 `sys/fs/permission.rs`。凭证在 zombie reap 前仍可能被退出收尾查询。setuid/setgid、saved ID、fs ID 和 capability 必须一起审查。
 
 ## syscall：Linux ABI 组合层
 
@@ -203,6 +213,9 @@ rg -n "Credential|Uid|Gid|cap|fork_cred|share_cred|on_exec|drop_task_cred|permis
 | generic64 number/type | [`syscall-api/api-v0`](../../os/components/wateros-syscall/syscall-api/api-v0) |
 | dense dispatch | [`syscall_nr_dispatch.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs) |
 | 用户复制 | [`user_copy.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/user_copy.rs) |
+| 布局、精确读写、路径 | [user_copy/](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/user_copy/) 的 `abi.rs`、`value.rs`、`path.rs` |
+| 信号 ABI、控制和发送 | `sys/ipc/signal.rs` 与 [signal/](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/signal/) 的 `frame.rs`、`control.rs`、`send.rs` |
+| 流式与定位 I/O | `sys/fs/io.rs` 与 [io/](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/fs/io/) 的 `positioned.rs`、`socket.rs` |
 | 九个 domain | [`src/sys`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys) |
 
 ```sh

@@ -246,7 +246,7 @@ TFAIL=$(grep -c TFAIL "$LOG")
 **仅当步骤 8 验收成功（TPASS 严格递增）时执行。**
 
 ```bash
-cd /home/zhitian/project/WaterOS_refactor
+cd "$(git rev-parse --show-toplevel)"
 # 核对调试文件和用户原有改动未纳入提交
 git diff --cached --stat
 git status
@@ -280,7 +280,7 @@ git status
 ### 步骤 11 — 导出到 GitLab 工作区
 
 ```bash
-cd /home/zhitian/project/WaterOS_refactor/os
+cd "$(git rev-parse --show-toplevel)/os"
 make export
 ```
 

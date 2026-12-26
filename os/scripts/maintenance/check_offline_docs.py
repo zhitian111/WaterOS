@@ -2,7 +2,7 @@
 """Validate the offline-development documentation without external packages.
 
 The checker deliberately verifies objective structure only: required manuals,
-crate-local README coverage, balanced fenced blocks, and local Markdown links.
+crate-local README coverage, fences, local links, AI source references and smoke case names.
 The optional content audit applies conservative offline-maintenance heuristics;
 it still does not claim that prose is semantically correct, so reviewers must
 compare descriptions with source code.
@@ -23,6 +23,15 @@ OS_ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY_ROOT = OS_ROOT.parent
 COMPONENTS = OS_ROOT / "components"
 OFFLINE_DOCS = REPOSITORY_ROOT / "docs" / "offline-development"
+
+GUIDES = REPOSITORY_ROOT / "docs"
+AGENT_INDEX = GUIDES / "agents/README.md"
+SMOKE_INDEX = GUIDES / "workflows/kernel-design.md"
+SMOKE_CASES = OS_ROOT / "scripts/testing/kernel_design"
+MAINTENANCE_DOCS = (
+    OS_ROOT / "AGENTS.md", AGENT_INDEX, SMOKE_INDEX, GUIDES / "decisions/README.md",
+    GUIDES / "tasks/kernel-design/maintenance.md", GUIDES / "workflows/host-tests.md",
+)
 
 README_NAMES = ("README.md", "readme.md", "Readme.md")
 REQUIRED_OFFLINE_DOCS = (
@@ -105,6 +114,9 @@ def component_files(names: tuple[str, ...]) -> Iterator[Path]:
 
 def markdown_files() -> list[Path]:
     paths = set(component_files(README_NAMES))
+    paths.update(MAINTENANCE_DOCS)
+    for section in ("prompts", "tasks"):
+        paths.update((AGENT_INDEX.parent / section).glob("*.md"))
     if OFFLINE_DOCS.is_dir():
         paths.update(OFFLINE_DOCS.rglob("*.md"))
     return sorted(paths)
@@ -117,7 +129,7 @@ def link_target(raw: str) -> str:
         return value[1 : value.index(">")]
     # Repository documentation does not use whitespace inside unescaped paths;
     # the remainder, if present, is a Markdown title.
-    return value.split(maxsplit=1)[0]
+    return value.split(maxsplit=1)[0] if value else ""
 
 
 def check_crate_content(path: Path, issues: list[Issue]) -> None:
@@ -174,6 +186,32 @@ def check_required_layout(issues: list[Issue], content_audit: bool) -> tuple[int
     return len(crates), documented
 
 
+# These two indexes use links labelled with an exact identifier. Keep ordinary
+# prose and historical documents outside this deliberately narrow convention.
+ENTRY_RE = re.compile(r"\[`([A-Za-z_]\w*)`\]\(([^)]+)\)")
+
+
+def check_index(path: Path, text: str, issues: list[Issue]) -> None:
+    entries = [(name, (path.parent / target).resolve())
+               for name, target in ENTRY_RE.findall(text)]
+    if path == SMOKE_INDEX:
+        cases = {source.stem: source.resolve() for source in SMOKE_CASES.glob("*.c")}
+        actual = [(name, target) for name, target in entries if target.suffix == ".c"]
+        if not cases or sorted(actual) != sorted(cases.items()):
+            issues.append(Issue(path, f"expected one link per smoke case: {sorted(cases)}"))
+    if path == AGENT_INDEX:
+        symbols = [(name, target) for name, target in entries if target.suffix == ".rs"]
+        if not symbols:
+            issues.append(Issue(path, "missing Rust entry points"))
+        for name, target in symbols:
+            if not target.is_file() or not target.is_relative_to(OS_ROOT):
+                issues.append(Issue(path, f"invalid Rust path for {name}: {target}"))
+                continue
+            decl = rf"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type)\s+{name}\b"
+            if not re.search(decl, target.read_text(encoding="utf-8")):
+                issues.append(Issue(path, f"missing declaration {name} in {display(target)}"))
+
+
 def check_markdown(path: Path, issues: list[Issue]) -> None:
     try:
         text = path.read_text(encoding="utf-8")
@@ -181,6 +219,8 @@ def check_markdown(path: Path, issues: list[Issue]) -> None:
         issues.append(Issue(path, f"cannot read UTF-8 Markdown: {error}"))
         return
 
+    if path in (AGENT_INDEX, SMOKE_INDEX):
+        check_index(path, text, issues)
     fences = {"```": 0, "~~~": 0}
     for line in text.splitlines():
         match = FENCE_RE.match(line)
@@ -244,7 +284,7 @@ def main() -> int:
     if not args.quiet:
         print(
             f"offline docs OK: crates={documented_count}/{crate_count} "
-            f"markdown={len(markdown)} links/fences=valid"
+            f"markdown={len(markdown)} links/fences/indexes=valid"
             + (" content-audit=valid" if args.content_audit else "")
         )
     return 0

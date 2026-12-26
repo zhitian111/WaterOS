@@ -41,5 +41,6 @@ todo.md
 
 # AGENT 辅助文件
 AGENTS.md
+!/os/AGENTS.md
 AGENT.md
 SKILL.md

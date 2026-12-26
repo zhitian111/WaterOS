@@ -48,15 +48,17 @@ console 是输出设备通道；TTY 是用户终端语义。TTY 负责 termios�
 
 ```text
 UART/host input
-  -> VFS console input worker
+  -> src/console_input.rs 的 console_input_main
+  -> vfs::fd::poll_console_input_once
   -> tty::feed_input
        -> ICRNL / canonical edit / raw enqueue
        -> ECHO bytes
        -> 可选 TtyControlEvent(pgid, signal)
   -> 锁外写 echo
-  -> 锁外向进程组投递 signal
-  -> wake input waitqueue
+  -> 将控制事件交给 syscall::send_kernel_signal_to_process_group
 ```
+
+输入任务每轮最多取 64 个字节。达到预算则主动让出 CPU 后继续，FIFO 空且 UART IRQ 可用时按代次等待，否则睡一个 tick。
 
 `Ctrl-C` 失效应分别检查：原始字节是否到达、TTY 是否启用 `ISIG`、`VINTR` 是否匹配、foreground pgid 是否正确、事件是否被 [串口输入任务](../../os/src/console_input.rs) 投递、signal 是否在 trap 返回时送达。直接往 UART 写 `^C` 文本不能替代这条链。
 
@@ -70,8 +72,11 @@ PTY pair 由共享 terminal 对象连接 master/slave：
 - master 写入进入 slave 行规程，slave 输出/echo 进入 master 队列。
 - 两侧各有 read reservation 和数据/空间 waitqueue。
 - 端点 clone/dup 增加共享引用，不复制 terminal 状态。
-- 最后一个 master/slave descriptor 关闭产生 hangup 并唤醒对端。
+- 最后一份对应端点引用释放时才判断 hangup 并唤醒对端。槽关闭后，在途 I/O 可能仍持有租约。
 - 最后一个 `Arc` 释放才从 registry 删除 pair 和会话映射。
+
+`close`、`close_range`、替换槽、exec 和退出使用摘除时取得的终端 ID，在 FD 注册表锁外调用
+[dispatch_terminal_events](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/fs/close.rs)。数字 fd 可能已被复用，不能再次据此查询终端。
 
 新增 PTY ioctl 时先判断它修改 terminal 共享状态、端点 OFD 状态还是 fd slot flag；放错层会在 dup/fork 后不一致。
 

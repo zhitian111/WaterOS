@@ -7,8 +7,10 @@
 | 原先的维护障碍 | 当前责任位置 | 如何发现回退 |
 | --- | --- | --- |
 | Rust 版本随机器变化，老安装器在调用目录清理 Cargo 文件 | [版本清单](../../../os/rust-toolchain.toml)与[环境检查](../../../os/scripts/setup/environment.py) | 从空缓存预取，再离线执行 `test-host` |
-| 原 crate 无法直接在宿主编译，组件依赖版本各自解析 | [临时宿主测试工程](../../workflows/host-tests.md) | CI 只读已跟踪源码，检查宿主测试及 feature 树 |
+| 裸机 crate 难以直接在宿主编译，组件依赖版本各自解析 | [临时宿主测试工程](../../workflows/host-tests.md) | [CI 配置](../../../.github/workflows/host-tests.yml)执行离线宿主测试、feature 和文档检查，最后比对已跟踪文件 |
 | 进程索引维护重复、调度恢复点沿用旧 CPU、高优先级父进程抢占退出者 | [任务组件](../../../os/components/wateros-task/README.md)和 [wait](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/wait.rs) | `process`、`lifecycle`，双核及八核 |
+| 观察者拿到编号后任务已回收，查询调度属性时崩溃 | [调度器](../../../os/components/wateros-task/task-scheduler/scheduler-impl/impl-multi-class/README.md) | [任务自检](../../../os/components/wateros-task/src/lib.rs)覆盖失效编号的快照、四项属性和策略变更 |
+| SHM 登记失败路径在持锁期间撤销映射或再次取锁 | [共享内存](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/shm.rs) | `lifecycle` 覆盖无效地址后的挂接计数，登记末尾错误仍需单独注入 |
 | VFS 自检在根尚未挂载时跳过、锁表提前回收、挂载局部发布 | [VFS](../../../os/components/wateros-vfs/README.md) | 带 `self_test` 启动，另跑磁盘换根 |
 | 已打开文件按编号多次查询、网络轮询散落多份 | [文件 I/O](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/fs/README.md)和 [网络](../../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/net/README.md) | `fd net ipc` |
 | 信号来源与 pending 分表，读取时发生二次查找 | [IPC 信号状态](../../../os/components/wateros-ipc/ipc-signal/readme.md) | 宿主及 QEMU `ipc`，包括用户拷贝失败后重读 |
@@ -29,3 +31,49 @@
 
 线程组非主线程 exec、实时信号多实例队列等属于尚未实现的语义，见[任务边界](03-lifecycle.md)
 和[信号限制](../../../os/components/wateros-ipc/ipc-signal/signal-impl/impl-core/README.md)。这些不计作本轮维护已完成的能力。
+
+## 本轮验证记录
+
+内核代码截至 `b7b8ed84`。环境为 Rust `nightly-2026-03-17`（`3645249d7`）、Python 3.14.10、
+QEMU 11.1.4。下列命令从 `os/` 运行，首次准备见[构建说明](../../tools/makefile.md)。
+
+| 范围 | 实测结果 |
+| --- | --- |
+| 宿主 | 29 组共 224 项 Rust 测试、73 项脚本测试和 10 项配置测试通过。文档审计覆盖 126 个 crate、182 份 Markdown |
+| 仅检出 Git 中的文件 | 空 Cargo 缓存，沿用已安装的 Rust 和 RV 交叉编译器。运行 `make setup ARCH=rv` 后关闭 Cargo 网络，`make test ARCH=rv SMP=2 CASE='fd ipc lifecycle net'` 通过，`git diff --exit-code` 干净 |
+| 两架构 QEMU | 各自双核自检、双核和八核普通内核均通过[全部八组接口回归](../../workflows/kernel-design.md)。双核无盘交互和救援终端通过 |
+| 启动与产物 | 两架构双核、八核分别通过外部无盘归档、内置归档换根、自定义队列、初赛和决赛五个场景。同架构 pre、final 逐字节一致。ELF 入口 RV 为 `0x80200000`，LA 为 `0x90000000` |
+
+可复现的失败包括普通信号重复发送后来源被覆盖、`waitid(WNOHANG)` 留下旧 PID 和失效任务查询触发
+`task must exist`。前两项保留在 `ipc`、`lifecycle` 用户用例中，最后一项需要开启 `self_test`。
+
+```sh
+set -e
+export WOS_QEMU_HOSTFWD=''
+CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 make test-host
+cargo check --locked --offline --target riscv64gc-unknown-none-elf
+cargo check --offline --locked --target loongarch64-unknown-none --no-default-features --features qemu-loongarch64-virt,heap-tlsf
+make jh7110_check
+make la2k_check
+for a in rv la; do
+    make "${a}_check"
+    make "${a}_check" EXTRA_FEATURES=self_test,user-graphics
+    make "${a}_check" HEAP_ALLOCATOR_FEATURE=heap-linked-list EXTRA_FEATURES=self_test
+    make "${a}_check" EXTRA_FEATURES=gui,stall-debug
+    make build ARCH="$a" PROFILE=pre MODE=auto EXTRA_FEATURES=self_test
+    python3 scripts/testing/kernel_design_smoke.py --arch "$a" --smp 2 --no-build
+    make test-qemu ARCH="$a" SMP=2
+    python3 scripts/testing/kernel_design_smoke.py --arch "$a" --smp 8 --no-build
+    for n in 2 8; do
+        make test-boot ARCH="$a" SMP="$n"
+    done
+    python3 scripts/testing/operator_smoke.py --arch "$a" --sdcard none --smp 2 --no-build --log "target/$a-serial.log"
+    make "kernel-$a-final"
+    readelf -h -l "kernel-$a-final"
+    cmp "kernel-$a-pre" "kernel-$a-final"
+done
+```
+
+两种板卡仅做编译检查。`la2k_check` 仍报告 `ual` 和第三方库警告，尤其是
+[ixgbe.rs](../../../os/vendor/isomorphic_drivers/src/net/ethernet/intel/ixgbe.rs) 中的未初始化引用。
+本轮未改第三方实现，未跑真机、官方比赛盘或远端 GitHub Actions。启动场景使用临时盘和快照。

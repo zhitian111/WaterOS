@@ -1,26 +1,15 @@
-# 文档体系续写 Prompt
+# 更新现行文档
 
-当需要继续扩展、调整或重组本套文档体系时，应使用本文件作为续写上下文。
+从[文档总览](../../README.md)确定页面归属，遵循[文档与注释约定](documentation.md)。优先更新已有页面，保留历史实验的输入和结论。
 
-## 续写原则
+## 按改动选择同步点
 
-- 先尊重现有目录结构和命名，不轻易推翻已有分类。
-- 优先做增量修改，避免无必要的大规模搬迁。
-- 新需求应先判断属于 `prompts`、`tasks`、`exports`、`guides`、`roadmap` 还是 `architecture`。
-- 若新增文档会影响 Agent 的默认行为，应同步更新 `prompts/README.md` 和 `prompts/general.md`。
+- 组件职责、导出或调用链变化，核对组件 README、[源码导航](../../offline-development/source-navigation-index.md)、架构图和直接引用。
+- 资源归属、锁顺序或失败回滚变化，核对[生命周期表](../../offline-development/data-structure-lifetimes.md)及 [AI 维护入口](../README.md)中的源码符号与回归。
+- 构建、运行、调试或测试参数变化，核对 `make help`、[工具文档](../../tools/README.md)、[标准流程](../../workflows/README.md)和实际脚本。
+- 新增维护规则时更新直接使用该规则的页面，其他入口保留相对链接。导出结果写明来源和再生成方式。
 
-## 续写时必须检查的文件
+## 验证与交付
 
-- `docs/README.md`
-- `docs/prompts/README.md`
-- `docs/tasks/README.md`
-- `docs/guides/workflow.md`
-- `docs/roadmap/todolist.md`
-- `docs/architecture/snapshot.md`
-
-## 续写输出要求
-
-- 说明新增或修改的分类。
-- 说明为什么该文档应放在该位置。
-- 若新增导出结果目录，说明其来源任务和维护方式。
-- 若修改规范，说明会影响哪些后续任务。
+在 `os/` 执行 `python3 -B scripts/maintenance/check_offline_docs.py --content-audit` 和 `git diff --check`。
+另核对改动页面及索引的本地链接，并运行涉及的帮助命令或最小安全示例。说明更新范围、事实来源和未验证项。

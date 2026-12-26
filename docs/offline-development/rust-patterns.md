@@ -81,11 +81,11 @@ match operation() {
 
 ### `Box<dyn Trait>`：把不同句柄放入同一 fd 表
 
-VFS fd 表保存实现 `VfsIoHandle` 的不同对象。创建 eventfd 时把具体类型擦除为 trait object：
+FD 表的槽持有 OFD 的强引用，OFD 独占实际的 `Box<dyn VfsIoHandle>`。创建 eventfd 时把具体类型擦除为 trait object：
 
 ```rust
 let handle = EventFdHandle::new(initial, nonblocking, semaphore);
-let event_fd = fd::alloc_fd(Box::new(handle))?;
+crate::vfs_util::install_fd(Box::new(handle), cloexec)
 ```
 
 trait object 适用于运行时需要在 file、pipe、socket、eventfd 等实现之间分派的边界。跨组件稳定能力应
@@ -98,7 +98,7 @@ trait object 适用于运行时需要在 file、pipe、socket、eventfd 等实�
 ```rust
 struct EventFdState {
     inner: Mutex<EventFdInner>,
-    wait: task::wait_queue::WaitQueue,
+    wait: ipc::waitqueue::WaitQueue,
 }
 
 struct EventFdHandle {
@@ -141,7 +141,7 @@ loop {
         }
     } // 在这里释放锁
 
-    if wait.wait_current_while(|| should_keep_waiting())
+    if wait.wait_interruptible_while(None, || should_keep_waiting())
         == task::TaskWaitResult::Interrupted
     {
         return Err(VfsError::Interrupted);
@@ -149,7 +149,7 @@ loop {
 }
 ```
 
-闭包会在入队和唤醒边界再次检查条件，用于避免 lost wakeup；因此闭包必须短小，不能产生永久副作用。
+调度临界区内先复查条件，再决定是否入队。唤醒后由外层循环复查。闭包必须短小，不能重入调度或访问用户页。
 
 ## 5. RAII 与事务式提交
 
@@ -172,8 +172,8 @@ impl Drop for EventFdReadLease {
 相关完整实现见
 [`eventfd.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/eventfd.rs)。
 
-创建资源时同样要明确 commit 点：fd 返回用户之前发生错误，应关闭已分配 fd；任务进入 Ready 之前
-失败，应撤销所有 side table 和地址空间。
+创建多个 fd 先预留再写回，失败由原预留撤销。未发布子任务由 `PendingChild::drop` 解绑并回滚。
+已被 PCB 接管的共享地址空间由最后一份 `AddressSpaceOwner` 引用释放，避免手工重复销毁。
 
 ## 6. ABI 结构：`repr(C)`、宽度和字节序
 
@@ -181,19 +181,21 @@ impl Drop for EventFdReadLease {
 
 ```rust
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserTimespec {
     sec: isize,
     nsec: isize,
 }
 
-const _: () = assert!(core::mem::size_of::<UserSigInfo>() == 128);
+const _: () = assert!(core::mem::size_of::<UserTimespec>() == 16);
+const _: () = assert!(core::mem::offset_of!(UserTimespec, nsec) == 8);
 ```
 
 注意：
 
 - `usize/isize` 只在 ABI 明确等于目标指针宽度时使用；`socklen_t`、UID、flag 等通常是 `u32/i32`。
-- 固定结构使用 `copy_from_user_struct`/`copy_to_user_struct`，不能把用户地址强转成 Rust 引用。
+- 复用 [user_copy/abi.rs](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/user_copy/abi.rs) 中的时间、向量和信号布局。非负时长才调用 `duration_ns`，特殊时间值按 syscall 校验。
+- [value.rs](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/user_copy/value.rs) 对固定结构强制完整复制。`copy_from_user_struct` 需要 `FromBytes + IntoBytes`，`copy_to_user_struct` 需要 `IntoBytes + Immutable`。显式补齐并清零保留字节。
 - 数值字节流按 ABI 使用 `to_ne_bytes/from_ne_bytes`；网络报文字段才通常使用大端。
 - `repr(C)` 只保证布局规则，不会自动验证保留字段、对齐指针或语义范围。
 
@@ -273,15 +275,10 @@ trait 方法若要用于 `dyn Trait`，必须满足 object safety。新增泛型
 
 ## 11. `unsafe` 的使用边界
 
-内核不可避免地需要汇编、MMIO、页表和 ABI 字节转换，但 `unsafe` 应集中在可审计的小函数内：
-
-```rust
-// SAFETY: destination points into the fixed payload array; size was checked
-// against payload.len(), and source is a fully initialized repr(C) value.
-unsafe {
-    core::ptr::copy_nonoverlapping(src, dst, len);
-}
-```
+汇编、MMIO 和页表操作中的 `unsafe` 应集中在可审计的小函数中。以
+[外部引导归档](../../os/src/boot_initrd.rs) 为例，`publish` 创建只读切片前，
+`probe` 已经校验物理范围、长度与重叠，MM 已永久保留相应页并建立恒等映射。
+如果将来解包后归还页面，必须先移除 `&'static [u8]` 的生命周期承诺。
 
 每个 `unsafe` 块至少说明：
 
@@ -295,7 +292,7 @@ unsafe {
 
 ## 12. feature、模块可见性与条件编译
 
-本项目通过 Cargo feature 选择架构、profile 和组件实现。常见写法：
+Cargo feature 选择平台、组件实现与诊断功能。Make 的 `PROFILE=pre/final` 只影响镜像和产物名。
 
 ```rust
 #[cfg(feature = "self_test")]
@@ -306,7 +303,7 @@ pub(crate) use wait::{sys_waitid, sys_waitpid};
 
 - `pub` 是跨 crate API；`pub(crate)` 只在当前 crate 可见，应优先使用最小可见性。
 - `mod foo` 声明模块，`pub(crate) use foo::bar` 才把 handler 暴露给领域聚合层。
-- `cfg` 关闭的代码不会参与类型检查，因此至少执行 RISC-V、LoongArch 和相关 profile 的构建检查。
+- `cfg` 关闭的代码不会参与类型检查，应检查两种架构和实际受影响的 feature 开关，特别是 `self_test` 的声明和再导出。
 - 通用代码中不要到处散落架构 `cfg`；优先把差异封装进 platform/MM/driver 的 API 与实现 crate。
 
 ## 13. 日志、断言和测试代码

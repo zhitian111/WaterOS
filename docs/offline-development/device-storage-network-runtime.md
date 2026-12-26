@@ -12,12 +12,12 @@ main::init_when_boot
 
 main::init_services_after_boot
   -> driver::machine().init_after_boot
-       -> 列出 supported-device catalog
-       -> enumerate::scan_device_info(DTB)
-       -> probe_character_devices
-       -> probe_virtio_devices
-       -> 注册 block/network/display/input 子系统对象
-       -> devfs::sync(unsupported)
+       -> Bringup::run
+       -> register::register_devices（RV DTB/MMIO，LA PCI）
+       -> 发布 block/network/display/input 等设备
+       -> register_builtin_character_devices
+       -> devfs::set_dt_unsupported_paths 和 refresh
+  -> IRQ enable + 等待钩子，RTC 校时
   -> network::stack::init
   -> fs::init_when_boot
   -> fs::init_after_boot（探测 FS impl，不挂载）
@@ -34,7 +34,7 @@ user_bringup_bus::run
 
 ## 2. 设备模型与注册表
 
-驱动聚合层入口是 [`components/wateros-driver/src/lib.rs`](../../os/components/wateros-driver/src/lib.rs)。各子系统使用统一模式：
+驱动聚合层入口是 [`components/wateros-driver/src/lib.rs`](../../os/components/wateros-driver/src/lib.rs)。两种 QEMU 平台共用 [qemu-virt/mod.rs](../../os/components/wateros-driver/driver-impl/qemu-virt/mod.rs) 和 [publish.rs](../../os/components/wateros-driver/driver-impl/qemu-virt/publish.rs)。以 RV 的 MMIO 绑定为例。
 
 ```text
 静态 SupportedDeviceEntry
@@ -60,8 +60,8 @@ user_bringup_bus::run
 
 RISC-V 平台的 [`enumerate.rs`](../../os/components/wateros-driver/driver-impl/impl-qemu-riscv64-virt/src/enumerate.rs) 遍历全部带 `compatible` 的节点，并解析首个 MMIO region 和 IRQ。VirtIO-MMIO 额外读取：
 
-- offset 0：magic `0x74726976`；
-- offset 2：device id，当前识别 net=1、block=2、display=16、input=18。
+- 字节偏移 0 读取 magic `0x74726976`。
+- 字节偏移 8 即 `mmio_read32` 的 u32 索引 2 读取 device id，可识别 net=1、block=2、display=16、input=18。
 
 出现设备缺失时按顺序检查：
 
@@ -77,7 +77,13 @@ RISC-V 平台的 [`enumerate.rs`](../../os/components/wateros-driver/driver-impl
 
 ## 4. 重复初始化与并发
 
-平台 driver 用 `INIT_AFTER_BOOT_DONE.swap` 防止重复 bring-up；初始化失败会清回标志以允许重试。设备扫描先构造快照，再在不持有 `DEVICE_INFOS` 锁时进行复杂的设备注册。
+[Bringup::run](../../os/components/wateros-driver/driver-impl/impl-common/src/bringup.rs)
+在锁内推进 `Cold → Probing → Finished(result)`。实际探测在锁外执行。探测时重入返回 `IoError`，
+结束后始终复用首次结果，包括失败。已发布的设备和 IRQ 路由没有通用撤销路径，失败后重放可能重复注册。
+
+LA 各类设备共用 [virtio_pci.rs](../../os/components/wateros-driver/driver-impl/impl-common/src/virtio_pci.rs)
+的 BAR 分配器。完整布局校验失败不推进窗口，已写入硬件的地址即使后续初始化失败也不再复用。
+RV 的 DTB 信息保留用于设备识别和 RTC 查询。没有块设备时仍可从 initramfs 启动。
 
 修改时遵守：
 
@@ -85,7 +91,7 @@ RISC-V 平台的 [`enumerate.rs`](../../os/components/wateros-driver/driver-impl
 - MMIO 寄存器使用 volatile 访问，不能用普通引用缓存。
 - 设备对象跨 CPU 共享必须经过其 `Arc<Mutex<...>>`，不能保存裸 `&mut`。
 - probe 成功后再提交 registry；失败对象由局部 RAII 回收。
-- 重试前应清理上一次已提交的部分状态，或明确把初始化设计成幂等。
+- 用 `python3 scripts/testing/host_tests.py --case driver` 检查探测重入、结果复用和 BAR 分配，用双架构 `make test-boot` 检查真实引导。
 
 ## 5. 块设备到根文件系统
 
@@ -96,7 +102,7 @@ block registry
   -> devfs::refresh
   -> default_root_block_path
   -> lookup_block_device
-  -> 遍历 registered_fs_impls().probe(device)
+  -> probe_root_device 遍历注册项，整盘未命中时顺序检查分区
   -> 选择支持识别 kind 与 RW/RO mode 的 FsImpl
   -> rootfs::set_active_fs_impl（尚未挂载）
   -> initramfs::mount（安装已解包的 ramfs）
@@ -127,10 +133,10 @@ block registry
 
 ```text
 sys_read(fd, user_buf, len)
-  -> fd table 查 VfsIoHandle
-  -> prepare_read / acquire lease
-  -> copy_to_user
-  -> finish(copied, complete)
+  -> current_io_lease 确定 OFD 并退出 FD 注册表锁
+  -> prepare_read / acquire 读取租约
+  -> copy_to_user_progress
+  -> finish(VfsCopyProgress)
   -> 只提交实际复制字节并推进 OFD offset
 ```
 
@@ -139,13 +145,15 @@ sys_read(fd, user_buf, len)
 file-backed shared mmap 的 dirty 页写回链通常是：
 
 ```text
-PTE/VMA dirty 信息
-  -> VFS page cache entry
-  -> paged handle writeback(offset, bytes)
-  -> FS handle write_at / sync
-  -> block cache flush
-  -> BlockDevice::flush
+共享文件映射的驻留脏页
+  -> MM 根据 VMA 文件偏移调用映射的写回接口
+  -> VFS 文件或页缓存写回到 FS 后端
+  -> 请求同步时由 FS 与块层继续处理 flush
 ```
+
+`munmap` 和最后 owner 销毁地址空间时的写回不承诺整卷同步。
+页缓存 `files`、单文件锁、`state` 依序获取。读盘或提交脏页前释放 `state`，返回后复查身份与版本。
+详见[页缓存](../../os/components/wateros-vfs/vfs-impl/impl-page-cache/README.md)。
 
 写回失败日志必须带 aspace/VMA 范围、文件标识、offset/length 与原始错误。销毁地址空间时不应因第一处可报告的写回错误就跳过所有剩余安全清理。
 
@@ -176,14 +184,14 @@ procfs 通过函数指针查询 task、VFS、IPC 和 timer 状态。注册回调
 网络链路：
 
 ```text
-virtio-net DeviceInfo
-  -> VirtioNetDevice::from_mmio
+virtio-net 设备
+  -> RV MMIO / LA PCI transport
   -> driver network registry
   -> first_network_device
   -> SmoltcpAdapter
   -> Interface + IP/routes + NetworkStack
   -> install_stack
-  -> network_poller_task 周期 poll
+  -> network_poller_task 根据 IRQ、socket 活动和协议超时 poll
 ```
 
 无网卡时 [`stack::init`](../../os/components/wateros-network/network-impl/impl-smoltcp/src/stack/init.rs) 会建立 loopback-only adapter，127.0.0.1 测试仍应工作。外网不通但 loopback 正常时，优先检查设备、QEMU user-net、地址/网关和 poller；loopback 也不通则检查 stack/socket 状态机。
@@ -196,10 +204,12 @@ virtio-net DeviceInfo
 
 - 底层 `StackSocketHandle` 由 mutex 串行化；
 - status flags 是打开文件描述级共享状态；
-- `dup`/fork fd 与在途 syscall 都持有 Arc；
+- `dup` 和普通 fork 复制 OFD 强引用，在途调用用租约或 SocketRef 固定对象身份；
 - 只有最后一个引用 Drop 时才调用一次 `socket_close`。
 
-VFS handle 的 `close()` 本身不关闭底层 socket。若在每个 fd close 时关闭，dup 后关闭其中一个 fd 会破坏另一个；若在 task exit 只删辅助索引而不释放 fd 引用，则底层 socket 泄漏。
+`close` 和 `dup3` 替换槽后在注册表锁外释放旧引用。即使数字立即复用，在途 I/O 仍操作原对象。
+AF_UNIX 端点由 [UnixSocketHandle](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/unix_sock.rs) 持有，地址绑定另有索引。
+epoll 通过原 fd 与对象弱引用区分注册项。详见[资源生命周期](data-structure-lifetimes.md)。
 
 监听 socket 的 accept 会原子地取得 established handle 并用 replacement 替换 listener handle，从而串行化同一 fd 的并发 accept。
 

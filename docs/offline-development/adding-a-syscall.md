@@ -21,7 +21,7 @@ syscall_nr_dispatch.rs 的稠密表
 self_test / 用户态 smoke / QEMU workload
 ```
 
-## 第一步：确认 ABI，而不是猜参数
+## 第一步　确认 ABI 和参数
 
 记录以下信息：
 
@@ -33,7 +33,7 @@ self_test / 用户态 smoke / QEMU workload
 
 调用号定义在
 [`number.rs`](../../os/components/wateros-syscall/syscall-api/api-v0/src/number.rs)。若常量已存在，不要
-重复定义。`SELECT = usize::MAX` 这类值表示 generic64 没有独立编号，不能放进稠密分发表。
+重复定义。对照两架构工具链头文件时核对规范名和调用约定，如 `UNSHARE=97`、`SETRLIMIT=164`、`SETTIMEOFDAY=170`。架构专用调用按平台选择 handler。`SELECT = usize::MAX` 这类值表示 generic64 没有独立编号，不能放进稠密分发表。
 
 ## 第二步：选择领域和状态所有者
 
@@ -98,7 +98,8 @@ struct UserExample {
 调用 `copy_from_user_struct::<UserExample>(ptr)` 时，`FromBytes` 要求任意输入位模式都能形成合法值。
 `IntoBytes` 排除隐式填充，`Immutable` 允许借用共享字节视图。将布尔、枚举和用户指针编码为
 定宽整数，在拷贝完成后再校验。显式初始化所有保留字段，并对 ABI 的大小和关键偏移添加常量断言。
-共享时间、iovec 和信号结构见 `user_copy/abi.rs`。
+共享时间、iovec 和信号结构见 [user_copy/abi.rs](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/user_copy/abi.rs)。
+[value.rs](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/user_copy/value.rs) 对输入要求 `FromBytes + IntoBytes`，对输出要求 `IntoBytes + Immutable`，并检查完整长度。
 
 拷贝后检查以下条件。
 
@@ -121,8 +122,8 @@ struct UserExample {
 
 ### 输出和部分结果
 
-先构造完整内核值，再 `copy_to_user`。如果 ABI 允许部分结果，要明确“返回已复制个数”还是整体
-`EFAULT`。消费型对象使用 reserve/finish：复制失败时 rollback，使 pipe/socket/eventfd 等数据仍可重试。
+固定结构先构造完整内核值，再 `copy_to_user_struct`。流式读取用 `copy_to_user_progress` 区分已复制前缀和错误，
+仅消费成功部分。用户内存写入本身没有事务保证。wait 等先提交后拷贝的调用需单独注明失败语义。
 
 ## 第四步：领域错误只转换一次
 
@@ -142,7 +143,7 @@ struct UserExample {
    [`syscall_nr_dispatch.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs)
    的 `arg_syscalls!` 中加入 `api_v0::NUMBER => sys::sys_example`。
 3. 若 handler 没有标准签名，在注册处适配成 `fn(SyscallArgs) -> UserRet`。编译期检查禁止不同 handler 占用同一调用号。
-4. 如果 syscall 可在 `EINTR` 后自动重启，更新同文件的 restartable 表并验证信号语义。
+4. 如果 syscall 可在 `EINTR` 后自动重启，更新同文件的 `is_restartable_syscall_nr`并验证信号语义。
 
 分发表大小当前是 `EPOLL_PWAIT2 + 1`。添加更大的合法调用号时，必须同步扩大上界，否则数组常量
 初始化会越界或运行时永远落入 `ENOSYS`。
@@ -186,8 +187,8 @@ flowchart TD
     B -->|是| C[修改状态并返回]
     B -->|否| D{NONBLOCK?}
     D -->|是| E[EAGAIN]
-    D -->|否| F[登记 waiter/序号]
-    F --> G[释放状态锁]
+    D -->|否| F[获取序号并释放状态锁]
+    F --> G[在调度临界区复查并登记等待]
     G --> H[task sleep / timeout]
     H --> I[唤醒后重新检查条件]
     I --> A
@@ -198,11 +199,11 @@ lost wakeup；持对象锁进入 scheduler 则可能死锁。
 
 ## 生命周期型 syscall 的额外清单
 
-修改 clone/exec/exit 时画出资源表，逐项标注：创建、共享、复制、替换、退出、reap。当前主要 side
-table 包括 fd/cwd、signal、credential、futex robust、timer、pidfd/epoll、地址空间和各类 IPC。
-
-特别注意 exit 与 reap 不总是同一时刻：退出必须让等待者看到稳定的 exit 状态，但某些外围资源只有
-父进程 reap 后才最终释放。不要在两处重复释放同一地址空间或句柄。
+沿 [sys/task/resources.rs](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/resources.rs)
+检查 `PendingChild::inherit`、发布前回滚、`exec`、`exit` 与 `reap`。先填[资源归属表](data-structure-lifetimes.md)，
+再决定新增状态依附任务、进程、共享表、地址空间还是 OFD。epoll 和 Unix socket 随 OFD 持有，
+不能为 fd 号再建任务索引。SHM 登记归地址空间，`SEM_UNDO` 归撤销组。
+退出时解绑运行资源，wait 消费时释放剩余退出状态。
 
 ## 验证清单
 
@@ -210,7 +211,7 @@ table 包括 fd/cwd、signal、credential、futex robust、timer、pidfd/epoll�
 
 ```bash
 make check ARCH=rv PROFILE=pre
-make check ARCH=rv PROFILE=final
+python3 scripts/testing/host_tests.py --case abi --case syscall
 make check ARCH=la PROFILE=final
 git diff --check
 ```
@@ -227,7 +228,7 @@ git diff --check
 - fork/exec/exit 后状态与资源计数。
 
 不要只依赖 libc wrapper。必要时用内联汇编或 `syscall(2)` 直接发出编号，打印原始返回值和 errno。
-项目现有入口是 `user/packages/operator-tools/src/syscall-transfer-smoke.c`。
+先参考 [abi.c](../../os/scripts/testing/kernel_design/abi.c)。从 `os/` 运行 `make test-qemu ARCH=rv SMP=2 CASE=abi` 和对应的 `ARCH=la`。
 
 ### QEMU 回归层级
 
@@ -235,7 +236,7 @@ git diff --check
 2. 对资源型 syscall 连续运行两轮并比较 `/proc/meminfo`、fd/任务计数；
 3. 运行相关 LTP case；
 4. 运行所在测试组；
-5. 最后运行 `make run ARCH=<arch> PROFILE=<profile>` 自动队列。
+5. 最后运行 `make run ARCH=<arch> PROFILE=<profile>`，用包含该用例的评测镜像核对自动队列。
 
 任何层级出现 panic、OOM、地址空间销毁告警或资源单调下降，都不能用“用例退出码 0”判定通过。
 

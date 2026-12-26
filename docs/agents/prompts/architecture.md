@@ -1,49 +1,19 @@
-# 项目架构 Prompt
+# 组件边界与架构审查
 
-WaterOS 的核心设计不是单体 crate，而是基于组件、API、实现和 feature 的分层组织。
+先沿[运行时调用链](../../offline-development/architecture-and-call-chains.md)定位状态，再对照
+[设计决策](../../decisions/README.md)和[组件检查表](../../offline-development/component-change-checklists.md)确认改动层次。
 
-## 总体组织思路
+## 契约与实现
 
-- 根 crate `wateros` 聚合一级组件。
-- 一级组件再继续拆分 API 子包、功能子组件、impl 子包。
-- 对外稳定接口由聚合 crate 导出，而不是由具体 impl 直接对外暴露。
+- `api-v0` 维护跨实现契约、数据类型和错误语义。先验证现有接口能否表达改动。变更时核对所有实现和调用者。
+- 语义模块维护状态机、锁、资源和失败恢复。聚合 crate 选择实现并导出稳定名称。跨层需要反向通知时优先使用窄回调或 trait。
+- 核对根清单、组件清单和 `cfg` 的实际选择。共享策略放公共实现，例如 MM 的 ELF、VMA 与 fault。ISA 细节放 arch 或对应页表实现，板级发现和接线放 platform 与 driver。
+- 内核安装初始 ramfs 并发布 PID 1。换根、动态装载器兼容链接和评测队列留在[用户态启动脚本](../../../user/initramfs/)。
 
-## API 与 impl 设计范式
+## 共享与并发
 
-典型结构如下：
+先查[资源归属、生命周期和锁顺序](../../offline-development/data-structure-lifetimes.md)，写明状态键、共享条件、发布点和最后释放者。
+区分 TaskId、TID、PID、地址空间、FD 槽和打开文件描述。跟踪未发布回滚、exec、exit 和 wait 各自的职责。
 
-- `component/src/lib.rs`：聚合层，导出最终接口。
-- `component/component-api/api-v0/`：API 契约层。
-- `component/component-impl/impl-xxx/`：具体实现层。
-
-设计要求：
-
-- `api-v0` 用于定义稳定契约。
-- `impl-*` 用于承载平台、算法或策略差异。
-- 聚合层通过 feature 绑定实现并给出统一导出名。
-
-## feature 选择模式
-
-- 根 crate feature 决定一级组件使用哪个实现。
-- 一级组件 feature 继续向下传递到子组件。
-- 子组件再决定具体 impl crate。
-- `os/feature-tree.txt` 是理解整条 feature 链的关键来源。
-
-## 模块拆分原则
-
-- 优先按能力边界拆分，而不是按实现细节拆分。
-- API 层与 impl 层应保持一对多关系。
-- 平台相关代码优先放在 platform、arch、firmware 与驱动实现中。
-- 面向内核最终可见的接口，应汇聚到聚合 crate。
-
-## 当前项目的明显特征
-
-- `wateros-platform`、`wateros-driver`、`wateros-mm` 已经明显体现 API/impl/聚合范式。
-- `wateros-fs`、`wateros-ipc`、`wateros-task` 等仍有部分骨架或占位实现。
-- 根 `os/src/main.rs` 当前仍承担 bring-up、自检和启动流程编排职责。
-
-## 编写或修改文档时的架构原则
-
-- 描述 API 时，优先基于聚合层导出的实际接口。
-- 描述新增 impl 的方法时，必须覆盖 `Cargo.toml`、feature、依赖、实现类型、导出链。
-- 描述架构图时，至少区分根 crate、一级组件、API 契约层和 impl 层。
+记录实际锁顺序，包括错误分支和最后一次引用析构。区分允许的嵌套与先取快照再换锁。
+阻塞、用户拷贝、设备 I/O 和调度唤醒要核对各自的解锁点。改动后用失败、并发和编号复用路径验证。

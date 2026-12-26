@@ -1,34 +1,44 @@
-# Agent 文档索引
+# AI 维护入口
 
-[项目首页](../../README.md) · [文档总览](../README.md) · [任务索引](../tasks/README.md)
+[内核工作约定](../../os/AGENTS.md) · [设计决策及代价](../decisions/README.md) · [锁与生命周期](../offline-development/data-structure-lifetimes.md) · [尚未收敛的工作](../tasks/kernel-design/maintenance.md)
 
-本目录集中存放供 Agent 复用的上下文、任务提示词与技能说明。按任务组合所需资料，
-不要只提供单一文件。
+先核对 `os/Cargo.toml`、`os/Makefile` 和 `make show-config ARCH=rv PROFILE=pre`。
+按问题选择下表一行，沿调用者找到实际生效的实现，再看该组件手册。涉及共享资源时同时追踪
+创建失败、复制或共享、解除绑定、最后释放四条路径。历史任务和日志只说明记录时发生过什么。
 
-## 目录
+## 从代码开始
 
-- [`prompts/`](./prompts/)：长期上下文与通用规则。
-  - `general.md`：总则、交付形式与默认工作流。
-  - `structure.md`：项目结构、关键目录与同步文件。
-  - `coding.md`、`documentation.md`、`architecture.md`：编码、文档和架构约束。
-  - `debug_workflow.md`、`update_docs_task.md`：专项调试与文档维护上下文。
-- [`tasks/`](./tasks/README.md)：可直接下发的通用任务提示词，包括审计、导出、日志分析、
-  LTP、QEMU 测试，以及任务交接的生成、接管、更新提示词和标准模板。
-- [`skills/`](./skills/README.md)：可按需装载的专项能力说明与使用索引。
-  - `humanizer.md`：用于文字编辑与审校，不应替代项目技术规范；
-  - `CODEX_VERIFIED_HANDOFF_SKILL.md`：用于跨对话、工作树、主机或 Agent 保存并核验任务现场。
+| 改动 | 首先读的定义 | 需要维持的行为 | 最小回归 |
+| --- | --- | --- | --- |
+| 内核入口、换根、比赛队列 | [`wateros_kernel_main`](../../os/src/main.rs)、[init.sh](../../user/initramfs/etc/init.sh)、[competition.sh](../../user/initramfs/lib/wateros/competition.sh) | PID 1 处理磁盘布局，内核只装载初始根 | `test-boot`、`compat` |
+| 进程创建和回滚 | [`PendingChild`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/resources.rs)、[`AddressSpaceOwner`](../../os/components/wateros-task/task-impl/impl-core/src/address_space.rs) | 成功继承后才能发布。共享地址空间的线程退出不应提前销毁映射 | `lifecycle`、宿主 `process` |
+| 退出与等待 | [`select_child_event`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/wait.rs)、[`reap_waited_child`](../../os/components/wateros-task/src/process.rs)、[`wait_for_task_exit`](../../os/components/wateros-task/task-scheduler/scheduler-impl/impl-multi-class/src/wait.rs) | 区分进程退出通知与线程完成切换，普通 wait 只消费一次，WNOWAIT 不消费 | `lifecycle abi` |
+| SMP 调度 | [`publish_deferred`](../../os/components/wateros-task/task-scheduler/scheduler-impl/impl-multi-class/src/dispatch.rs)、[`finish_switch`](../../os/components/wateros-task/task-scheduler/scheduler-impl/impl-multi-class/src/scheduler/runqueue.rs) | 切栈后重新确认当前 CPU，原 CPU 上的局部变量可能已失效 | `lifecycle`，至少两核 |
+| 普通文件、管道、socket | [`OpenFileDescription`](../../os/components/wateros-vfs/vfs-impl/impl-fd-session/src/open_description.rs)、[`acquire_write_lease`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/fs/io.rs) | dup 共享偏移。校验、等待、写入与通知指向同一对象 | `fd ipc` |
+| 文件锁与挂载 | [`finish_access`](../../os/components/wateros-vfs/vfs-impl/impl-fd-session/src/file_lock.rs)、[`publish`](../../os/components/wateros-vfs/vfs-impl/impl-fs-bridge/src/mount_table.rs) | 仍有访问者时保留锁表。挂载快照过期时不能覆盖新状态 | `self_test` 启动、`test-boot` |
+| 信号与 signalfd | [`PendingSignals`](../../os/components/wateros-ipc/ipc-signal/signal-impl/impl-core/src/state.rs)、[`restore_pending_record`](../../os/components/wateros-ipc/ipc-signal/signal-impl/impl-core/src/registry/delivery.rs) | 位图和来源一起消费。失败尾部回滚，保留最早的来源 | `ipc`、宿主 `ipc` |
+| SysV 资源 | [`release_attachments`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/shm.rs)、[`release_undo`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/sysv_sem.rs) | SHM 随地址空间释放，SEM_UNDO 在共享组最后一个成员离开时补偿 | `lifecycle` |
+| 系统调用和权限 | [`dispatch_syscall_by_nr`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs)、[`may_access_inode`](../../os/components/wateros-cred/cred-impl/impl-root/src/access.rs) | 审查编号、布局、errno 及真实和有效身份，见[新增 syscall](../offline-development/adding-a-syscall.md) | `abi credentials` |
+| 虚拟内存与装载 | [`fill_page`](../../os/components/wateros-mm/mm-impl/common/src/elf.rs)、[共用地址空间](../../os/components/wateros-mm/mm-impl/common/src/user_aspace.rs) | 共同策略在 common，架构实现负责页表细节。检查跨段页面和 COW | `mm compat`、宿主 `elf` |
+| 网络与 poll | [`drive_network_stack`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/socket_block.rs)、[`EpollInterest`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/epoll_fd.rs) | 推进协议栈时释放对象锁，epoll 观察者不延长目标寿命 | `net fd ipc` |
 
-## 使用建议
+表中的 Rust 符号链接由 [文档检查](../../os/scripts/maintenance/check_offline_docs.py) 核对。
+重命名定义时同步链接文字和路径。检查只证明文件里存在同名声明，跨层调用和行为仍要读源码并跑回归。
 
-向 Agent 提供本目录的任务提示词即可（如 `@docs/agents/tasks/commenting.md`）；任务文件内已列出须阅读的上下文与完整路径。下表仅为速查。
+## 选择验证范围
 
-- 编码任务：至少阅读 `general.md`、`structure.md`、`coding.md`、`architecture.md`；再按任务定位相关源码和当前任务记录。
-- 文档任务：至少阅读 `general.md`、`structure.md`、`documentation.md`、`architecture.md`。
-- 代码注释专项（`docs/agents/tasks/commenting.md`）：除上述外，严格按该任务文件的**搜索范围**执行——覆盖 **`os/components/**` 全子树**、**`os/src/`**、**`user/**`** 等，**不得**仅处理一级聚合 crate 或默认 feature 路径；细则见 `documentation.md` 中「覆盖范围」。
-- 规划任务：至少阅读 `general.md`、`structure.md`、`architecture.md`。
-- **编译 / QEMU 运行 / 测例回归**：阅读 `general.md`「构建与运行」、`coding.md` §6，以及 `docs/agents/tasks/run_testsuits_qemu.md`。
-- **日志分析**（`docs/agents/tasks/analyze_kernel_log.md`）：阅读 `general.md`、`structure.md`、`architecture.md`，并按失败子系统选读相关源码。
-- 对文档体系本身做修改：额外阅读 `update_docs_task.md`。
-- **任务交接**：阅读 `skills/CODEX_VERIFIED_HANDOFF_SKILL.md`，并按交接方向使用
-  `tasks/CODEX_HANDOFF_{EXPORT,IMPORT,UPDATE}_PROMPT.md`；交接文件结构以
-  `tasks/CODEX_HANDOFF_TEMPLATE.md` 为准。
+所有命令在 `os/` 执行。按 [宿主测试](../workflows/host-tests.md) 的 `--list` 选组。
+QEMU 的 `CASE` 为以空格分隔的[用例名](../workflows/kernel-design.md)，留空运行全部。
+共享逻辑在 `rv` 和 `la` 都跑一遍。调整调度或资源回收时同时覆盖 `SMP=2` 和 `SMP=8`。
+
+```sh
+python3 scripts/testing/host_tests.py --case process --case ipc
+make test-qemu ARCH=rv SMP=2 CASE='fd ipc'
+make test-qemu ARCH=la SMP=2 CASE='fd ipc'
+make test-qemu ARCH=rv SMP=2 EXTRA_FEATURES=self_test
+```
+
+遇到故障记录首个失败断言、架构、核数和构建配置。修改代码后重新构建。
+构建及调试参数见 [Makefile](../tools/makefile.md)。完整路径索引见[离线指南](../offline-development/README.md)。
+[提示词](prompts/)、[专项任务](tasks/README.md)和[技能](skills/README.md)仅在对应任务需要时读取。
+早期模板里引用的旧目录、比赛 feature 和内核测试队列可能已撤销。

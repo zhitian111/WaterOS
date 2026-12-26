@@ -1,13 +1,19 @@
 # WaterOS 线下开发手册
 
-本文档集面向无法使用 Agent、只能阅读源码和手工调试的比赛现场。目标不是替代各组件
-README，而是回答三个更实际的问题：
+面向接手内核的开发者和代码助手。每节列出源码入口、状态所有者和最小回归，便于在离线环境中核对三个问题。
 
 1. 故障属于哪个组件，第一处断点或日志应放在哪里；
 2. 修改一个功能必须同时维护哪些状态、生命周期钩子和错误边界；
 3. 怎样用最小测试证明局部正确，再扩大到双架构和完整 workload。
 
 所有描述以当前源码为准。组件 README 解释内部机制；本手册解释跨组件修改方法。
+
+## 离线使用前
+
+以下命令在 `os/` 运行。首次联网准备见[测试执行手册](testing-playbook.md)。
+有缓存时用 `make test-host` 检查宿主逻辑，用 `make doctor-build ARCH=rv` 核对目标环境。
+`make test-qemu ARCH=rv SMP=2 CASE='fd lifecycle'` 在临时盘验证接口，`make test-boot ARCH=la SMP=2` 验证引导。
+测试范围和依赖分别见[宿主流程](../workflows/host-tests.md)、[接口回归](../workflows/kernel-design.md)和[引导流程](../workflows/initramfs.md)。
 
 ## 阅读顺序
 
@@ -46,7 +52,9 @@ wateros-foo/
 - fd 表、打开文件描述、路径解析、页缓存：属于 `wateros-vfs`。
 - inode、目录项、磁盘格式和文件系统同步：属于 `wateros-fs`。
 - 线程、进程、调度实体、等待/回收：属于 `wateros-task`。
-- pipe/futex/signal/SHM 等机制状态：属于 `wateros-ipc`。
+- pipe、futex、signal 和 SHM 机制归 `wateros-ipc`。共享或删除的时机查[资源归属与锁顺序](data-structure-lifetimes.md)。
+- UID/GID、能力、keep_caps 和线程的 no_new_privs 归 `wateros-cred`。
+- 用户脚本、换根和评测队列归 [user/initramfs](../../user/initramfs/)。内核负责安装 ramfs 并发布 PID 1。
 - IRQ、定时器、上下文切换、ISA trap 帧：属于 `wateros-platform`。
 - VirtIO 队列和设备发现：属于 `wateros-driver`。
 
@@ -62,11 +70,11 @@ wateros-foo/
 | platform | trap、SMP、IPI、时钟、上下文、板级初始化 | `platform-arch/arch-impl/*` | [README](../../os/components/wateros-platform/README.md) |
 | runtime | 堆、panic、console、logging、serial | `runtime-*/` | [README](../../os/components/wateros-runtime/README.md) |
 | task | TCB、进程组、调度器、睡眠与回收 | `task-impl/impl-core` | [README](../../os/components/wateros-task/README.md) |
-| mm | 帧、页表、VMA、COW、用户拷贝、TLB | `mm-impl/impl-{sv39,loongarch64}` | [README](../../os/components/wateros-mm/README.md) |
+| mm | 帧、页表、VMA、COW、用户拷贝、TLB | `mm-impl/common`、`impl-{sv39,loongarch64}` | [README](../../os/components/wateros-mm/README.md) |
 | vfs | fd/cwd、路径、打开句柄、挂载路由、页缓存 | `vfs-impl/*` | [README](../../os/components/wateros-vfs/README.md) |
 | fs | rootfs、devfs/procfs、ext4/ramfs 后端 | `fs-impl/*` | [README](../../os/components/wateros-fs/README.md) |
-| ipc | pipe、futex、signal、waitqueue、SHM、eventfd | `ipc-*/` | [README](../../os/components/wateros-ipc/README.md) |
-| cred | 每任务 credential 与 fork/clone 生命周期 | `cred-impl/impl-root` | [README](../../os/components/wateros-cred/README.md) |
+| ipc | pipe、futex、signal、waitqueue、SHM | `ipc-*/` | [README](../../os/components/wateros-ipc/README.md) |
+| cred | 线程绑定、进程凭证、能力及身份变更 | `cred-impl/impl-root` | [README](../../os/components/wateros-cred/README.md) |
 | syscall | generic64 ABI、分发表、用户拷贝、errno | `syscall-impl/impl-kernel/src/sys` | [README](../../os/components/wateros-syscall/README.md) |
 | driver | DTB/PCI 探测、VirtIO、设备注册 | `driver-impl/*`、各类 driver | [README](../../os/components/wateros-driver/README.md) |
 | network | socket 状态与 smoltcp 协议栈 | `network-impl/impl-smoltcp` | [README](../../os/components/wateros-network/README.md) |
@@ -93,7 +101,7 @@ wateros-foo/
 
 ## 修改前的五项记录
 
-动手前在纸上写清楚以下内容，能显著减少“修一处坏三处”：
+动手前核对以下五项。
 
 1. **状态所有者**：哪个结构保存真相，是否存在重复 side table。
 2. **创建和销毁**：boot/open/fork/clone/exec/exit/reap 中哪些事件会触及它。

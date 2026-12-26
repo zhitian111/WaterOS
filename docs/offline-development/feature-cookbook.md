@@ -27,7 +27,7 @@
 6. 在 dense dispatch 对应编号槽注册，并检查没有覆盖已有槽。
 7. 写用户态测试：两个输出、分别为 NULL、指向跨页尾部、只读映射和无效地址。
 
-查询两个输出时存在部分可见性：第一个写回成功、第二个 `EFAULT` 时，第一个值已经可见。这通常符合逐字段 copy 语义；若 ABI 要求原子可见，必须先验证全部范围或用单结构体一次写回。
+查询两个输出时存在部分可见性：第一个写回成功、第二个 `EFAULT` 时，第一个值已经可见。这通常符合逐字段 copy 语义；预校验和一次结构写回都无法保证跨页原子性，资源提交点应另外设计。
 
 ### 对应代码
 
@@ -122,7 +122,8 @@ EventFdState
   Arc 共享对象 + WaitQueue
 
 EventFdHandle
-  Box<dyn VfsIoHandle> 放进 per-task fd table
+  Box<dyn VfsIoHandle> 由 OpenFileDescription 独占
+  FD 槽与在途租约持有 SharedIoHandle 强引用
 ```
 
 ### 必须实现的句柄语义
@@ -132,7 +133,7 @@ EventFdHandle
 | `read` 或 `prepare_read` | 返回数据；有消费语义时优先 lease |
 | `write` | 解析固定 ABI 字节并原子更新状态 |
 | `metadata` | 提供稳定 node type/mode/inode |
-| `duplicate` | dup/fork 时共享正确的底层对象 |
+| `duplicate` | 供 detached I/O 等确需临时句柄的操作使用。常规 dup/fork 复制 OFD 引用 |
 | `poll_revents` | 无副作用地报告 readiness |
 | `poll_wait_for_ticks` | 在无锁状态睡眠并重新验证条件 |
 | `open_status_flags` / setter | 支持 `fcntl(O_NONBLOCK)` 等 OFD flags |
@@ -167,6 +168,7 @@ loop {
                 id: inner.next_read_id,
                 value: if semaphore { 1 } else { inner.counter },
             };
+            inner.next_read_id = inner.next_read_id.wrapping_add(1);
             inner.read_reservation = Some(reservation);
             return Ok(reservation);
         }
@@ -174,7 +176,7 @@ loop {
             return Err(VfsError::WouldBlock);
         }
     }
-    if self.wait.wait_current_while(|| {
+    if self.wait.wait_interruptible_while(None, || {
         let inner = self.inner.lock();
         inner.read_reservation.is_some() || inner.counter == 0
     }) == task::TaskWaitResult::Interrupted {
@@ -186,35 +188,22 @@ loop {
 花括号刻意缩短 `inner` guard 的生命周期；进入 waitqueue 前已经释放自旋锁。完整实现还会递增
 reservation ID，并在 commit 时核对 ID 与 value。
 
-### 创建 syscall 的回滚
-
-```text
-校验 flags
-  -> 构造 handle
-  -> fd::alloc_fd
-  -> 若 CLOEXEC: set_fd_flags
-       -> 失败则 close_fd 回滚
-  -> 返回 fd
-```
-
-一旦 fd 返回用户，所有权已提交。返回前的任何失败都不能把匿名 fd 留在表内。
+### 创建时一次发布编号和标志
 
 [`sys_eventfd2`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/eventfd.rs)
-中的 CLOEXEC 失败回滚是最小参考：
+先拒绝未知位，再把句柄和 CLOEXEC 一次交给 [install_fd](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/vfs_util.rs)。
 
 ```rust
-let event_fd = match fd::alloc_fd(Box::new(handle)) {
-    Ok(fd) => fd,
-    Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
-};
-if flags & EFD_CLOEXEC != 0 {
-    if let Err(error) = fd::set_fd_flags(event_fd, FD_CLOEXEC) {
-        let _ = fd::close_fd(event_fd);
-        return UserRet::from_error(vfs_error_to_errno(error));
-    }
-}
-UserRet::from_success(event_fd)
+let handle = EventFdHandle::new(initial,
+                                flags & EFD_NONBLOCK != 0,
+                                flags & EFD_SEMAPHORE != 0);
+crate::vfs_util::install_fd(Box::new(handle), flags & EFD_CLOEXEC != 0)
 ```
+
+[`fd::alloc_fd_with_flags`](../../os/components/wateros-vfs/src/fd.rs) 在发布前构造 OFD，出错时在注册表锁外释放句柄。
+pipe 和 socketpair 走 `install_fd_pair`、`alloc_fd_pair_with`，在同一张表预留两个编号，解锁后写回用户内存，
+再用原预留一次提交或撤销。先发布后设置 CLOEXEC 会让共享表的其他线程看见中间状态，
+失败后按裸 fd 关闭还有误关复用槽的风险。
 
 ### 回归
 
@@ -225,7 +214,7 @@ UserRet::from_success(event_fd)
 - dup 后共享 counter，关闭一个 fd 不影响另一个；
 - fork 继承与 CLOEXEC；
 - 无效用户缓冲不消费 counter；
-- 最后 fd 关闭时 waiter 被唤醒且对象释放。
+- 最后一个 fd 与在途 I/O 租约释放后对象销毁，检查等待者的独立唤醒条件。
 
 ## 实例四：给已有 fd 增加 ioctl/fcntl/option
 
@@ -241,14 +230,14 @@ UserRet::from_success(event_fd)
 ```text
 syscall handler
   -> 校验 command/level/name 与 ABI 参数
-  -> fd lookup + resource kind/downcast
+  -> current_io_lease 固定对象身份，按 resource kind 选择操作
   -> 小输入 copy_from_user 到固定结构
-  -> handle 方法更新状态
+  -> 同一租约访问句柄并更新状态，解锁后再做用户写回
   -> 必要输出 copy_to_user
   -> 映射 VFS/network/driver error
 ```
 
-不要在 syscall 文件按 fd 数字另建一份“option map”，否则 dup、fork、close、fd 重用都会产生状态漂移。若确实需要 syscall 辅助索引（如 epoll/unix socket），必须在 copy/share/drop/rollback 全生命周期同步。
+不要在 syscall 文件按 fd 数字另建一份“option map”，否则 dup、fork、close、fd 重用都会产生状态漂移。epoll 与 Unix socket 从 OFD 持有的具体句柄取得状态。epoll 的注册键含原 fd 和原对象身份，旧的弱引用过期后不能按 fd 重新定位。Unix 地址绑定索引只负责按地址找到端点。
 
 ### 对应代码
 
@@ -284,8 +273,8 @@ timer slack 的实现位于 [`task.rs`](../../os/components/wateros-syscall/sysc
 1. registry key 必须用真实内部 `TaskId`。
 2. 每次访问的锁临界区保持短小，不在锁内 user copy、日志或等待。
 3. clone 创建回滚也要删除 child 状态。
-4. exit cleanup 应幂等，因为 reap 路径可能再次兜底。
-5. 若 zombie 查询需要它，则延迟到 reap；否则 exit 立即释放。
+4. 在 `resources::release_bindings` 处理普通退出、未发布回滚和 exec 消失的兄弟线程。
+5. 需要保留到僵尸回收的状态接入 `resources::reap`。该路径不会再次执行 `drop_timer_slack`。
 6. 添加压力测试确认表项数随任务数回落。
 
 ### 对应代码
@@ -414,7 +403,7 @@ loop {
     锁内检查条件；满足则提交并返回
     nonblocking 则返回 EAGAIN
     解锁
-    wait_current_while(|| 再次锁内检查条件)
+    wait_interruptible_while(None, || 再次锁内检查条件)
     被 signal/exit interrupt 则返回 EINTR 或进入退出路径
 }
 ```
@@ -437,7 +426,7 @@ loop {
         return Err(VfsError::WouldBlock);
     }
     ipc::signal::begin_signal_wait(task_id, mask).map_err(|_| VfsError::NoTask)?;
-    let result = self.state.wait.wait_current_while(|| !self.state.pending_for(task_id));
+    let result = self.state.wait.wait_interruptible_while(None, || !self.state.pending_for(task_id));
     let _ = ipc::signal::end_signal_wait(task_id);
     if result == task::TaskWaitResult::Interrupted && !self.state.pending_for(task_id) {
         return Err(VfsError::Interrupted);
@@ -446,7 +435,7 @@ loop {
 ```
 
 片段中的 `build_lease` 是为突出控制流而写的缩写；真实代码还使用 `try_reserve_exact`，并在构造
-缓冲失败时把已经取出的 pending signal 放回队列。
+缓冲失败时用 `restore_pending_record` 恢复 `TakenPendingSignal`。来源随记录一起恢复，不能另建按信号号索引的来源表。
 
 ## 实例九：给 file-backed mmap 增加能力
 
@@ -459,7 +448,7 @@ mmap 参数/flags/errno
   -> fault 时按页从 handle/page cache 填充
   -> private write: COW
   -> shared write: dirty tracking
-  -> msync/munmap/exec/exit: writeback
+  -> msync/munmap/最后 owner 销毁地址空间时处理写回
   -> TLB shootdown + VMA/PTE/frame 释放
 ```
 
@@ -501,7 +490,7 @@ mm::user_aspace::with_user_aspace_mut_and_flush_if_changed(handle, |aspace| {
 
 - ABI 类型、对齐、NULL、短 buffer、溢出和未知 flag 已测试。
 - 状态放在正确所有者，没有以 syscall map 绕过底层模型。
-- 创建以 publish/返回 fd 为 commit，commit 前失败完整回滚。
+- 创建以任务发布或提交 FD 槽为 commit，commit 前失败完整回滚。
 - 阻塞前释放 spin lock，唤醒后重新检查条件。
 - copy-to-user 失败不会错误消费数据或推进 offset。
 - dup/fork/clone/exec/exit/reap 行为均已定义。

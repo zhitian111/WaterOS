@@ -8,25 +8,16 @@
 
 ## 执行前必须参考的 prompt
 
-- `docs/prompts/general.md`
-- `docs/prompts/structure.md`
-- `docs/prompts/coding.md`
-- `docs/prompts/documentation.md`
-- `docs/prompts/architecture.md`
+- [general](../prompts/general.md)
+- [structure](../prompts/structure.md)
+- [coding](../prompts/coding.md)
+- [documentation](../prompts/documentation.md)
+- [architecture](../prompts/architecture.md)
 
-## 执行前必须参考的导出文档
+## 当前代码依据
 
-先读全局索引，再按当前注释范围选读对应一级组件文件：
-
-- `docs/exports/README.md`
-- `docs/exports/snapshot/current.md`
-- `docs/exports/architecture/components.md`
-- `docs/exports/architecture/module-relations.md`
-- `docs/exports/features/<component>.md`（按组件，如 `wateros-syscall`）
-- `docs/exports/public-api/<component>.md`
-- `docs/exports/impl-guide/<component>.md`
-
-一级组件名列表见 `docs/tasks/README.md`「一级组件导出路径模式」。
+从 [AI 维护索引](../README.md) 进入实际组件，核对[资源与锁顺序](../../offline-development/data-structure-lifetimes.md)、
+组件 README 和生效的 Cargo feature。历史导出只在存在且需要比较版本时查阅。
 
 ## 需要优先查看的源文件（用于理解接线，不表示注释只写在这些文件）
 
@@ -53,7 +44,7 @@
 
 ## 输出目录
 
-`docs/exports/features/` 与必要时更新 `docs/guides/documentation.md`。
+源码注释和相应组件 README。修改文档规范时同步 `docs/guides/documentation.md`。
 
 ## 并行拆分策略
 

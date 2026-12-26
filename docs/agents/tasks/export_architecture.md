@@ -6,10 +6,10 @@
 
 ## 执行前必须参考的 prompt
 
-- `docs/prompts/general.md`
-- `docs/prompts/structure.md`
-- `docs/prompts/documentation.md`
-- `docs/prompts/architecture.md`
+- [general](../prompts/general.md)
+- [structure](../prompts/structure.md)
+- [documentation](../prompts/documentation.md)
+- [architecture](../prompts/architecture.md)
 
 本任务为导出类，输出写入 `docs/exports/architecture/`，**不需要**预先阅读现有导出结果（除非做增量对比）。
 

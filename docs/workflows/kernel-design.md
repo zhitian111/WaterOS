@@ -14,18 +14,25 @@ python3 scripts/testing/kernel_design_smoke.py --arch la --case fd --smp 2
 临时盘始终使用快照，运行后清理。`--timeout` 指定从启动到关机的秒数，默认 60。
 只有在内核与内嵌归档均已更新时才使用 `--no-build`。
 
-在用例目录放置独立的 `.c` 文件即可增加检查。用 `--case` 选择一个文件名去掉扩展名后的用例，可重复传入。
-不指定时按文件名运行所有用例。`fd` 覆盖文件别名、Unix socket、epoll 和执行时关闭。
+也可直接运行 `make test-qemu ARCH=rv SMP=2 CASE='fd ipc'`。省略 `CASE` 会运行全部。
+在用例目录放置独立的 `.c` 文件，并在下表补一行。文档检查会对照文件名检查用例覆盖。
+保留能复现旧问题的断言，优先同时验证出错时的返回值及下一次操作。
 
-`lifecycle` 验证失败回滚、线程创建和 join、私有 fork、共享 VM 和信号处理器、unshare、SysV SHM 和 SEM_UNDO。
-`credentials` 在子进程中验证身份变更、附加组、能力裁剪、信号量访问和资源上限。
-`mm` 检查静态 ELF、跨页复制、COW、共享映射、页保护、驻留和丢弃。
-`compat` 额外使用工具链动态库，RISC-V 使用 musl 的 `libc.so`，LoongArch 使用 GNU 的 `libc.so.6` 和
-`ld-linux-loongarch-lp64d.so.1`。它检查解释器链接、直接调用调度接口、脚本参数和真实测试输入。
+## 按旧故障选择回归
 
-`abi` 验证编号分发、时间结构、页末路径、向量 I/O、地址截断、waitid 和 WaterOS 私有调用限制。
-`ipc` 验证可打断等待、超时、通知与边沿交付。定位异常可查阅
-[等待与唤醒](../tasks/kernel-design/07-ipc.md) 和 [系统调用 ABI](../tasks/kernel-design/07-abi.md)。
+| 用例 | 旧症状或容易遗漏的边界 | 核心断言与定位入口 |
+| --- | --- | --- |
+| [`abi`](../../os/scripts/testing/kernel_design/abi.c) | syscall 参数跨页、向量偏移拆分、waitid 结构布局 | 返回正确 errno 和实际字节数，见[编号与 ABI](../tasks/kernel-design/07-abi.md) |
+| [`compat`](../../os/scripts/testing/kernel_design/compat.c) | 解释器缺失却通过内核路径特判继续运行 | 检查脚本参数、真实输入、正常与缺失解释器，见[用户空间兼容](../tasks/kernel-design/06-compatibility.md) |
+| [`credentials`](../../os/scripts/testing/kernel_design/credentials.c) | 改身份后仍能使用已经丢弃的权限 | 子进程核对身份、附加组、能力及 IPC 访问，见[凭证](../tasks/kernel-design/04-credentials.md) |
+| [`fd`](../../os/scripts/testing/kernel_design/fd.c) | fd 复用后旧 epoll 观察项指向新对象，dup 后偏移分裂 | 验证旧别名、定位写、截断、执行时关闭、Unix 端点与错误回滚，见[文件对象](../tasks/kernel-design/02-vfs.md) |
+| [`ipc`](../../os/scripts/testing/kernel_design/ipc.c) | 重复信号覆盖首个发送者，signalfd 坏指针读取丢失来源 | EFAULT 后重读首个 PID，下一条独立交付。另查超时、信号与边沿通知，见[等待规则](../tasks/kernel-design/07-ipc.md) |
+| [`lifecycle`](../../os/scripts/testing/kernel_design/lifecycle.c) | 跨 CPU 恢复沿用旧 CPU，高优先级父进程等待时子进程无法完成退出 | 验证 FIFO 迁移、竞争回收、WNOHANG 清空旧 PID、fork 失败、共享 VM、SHM 和 SEM_UNDO，见[进程管理](../tasks/kernel-design/03-lifecycle.md) |
+| [`mm`](../../os/scripts/testing/kernel_design/mm.c) | 跨页拷贝部分成功、COW 或共享映射可见性异常 | 检查 ELF、页保护、驻留、丢弃与共享可见性，见[内存管理](../tasks/kernel-design/05-mm.md) |
+| [`net`](../../os/scripts/testing/kernel_design/net.c) | 设备探测成功却无实际收发 | 比较 UDP 回显、对端地址和端口，再用已连接 socket 验证 write/read，见[设备发布](../tasks/kernel-design/07-drivers.md) |
+
+`lifecycle` 的迁移分支需要至少两个可用 CPU。`compat` 额外使用工具链动态库，
+RISC-V 使用 musl 的 `libc.so`，LoongArch 使用 GNU 的 `libc.so.6` 和 `ld-linux-loongarch-lp64d.so.1`。
 
 `net` 通过 QEMU user 网络访问宿主回环地址。测试时在 `127.0.0.1` 绑定一个动态 UDP 端口，
 只响应这次生成的校验串。guest 向 `10.0.2.2` 发送该串并验证来源、长度和内容。

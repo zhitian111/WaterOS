@@ -21,8 +21,8 @@
 请执行 WaterOS 定向导出。完整遵循
 docs/agents/tasks/export_to_gitlab.md。
 
-源仓库：/home/zhitian/project/WaterOS_refactor
-目标仓库：/home/zhitian/project/WaterOS_gitlab
+源仓库：<SOURCE_REPO，WaterOS 源工作树根目录>
+目标仓库：<TARGET_REPO，GitLab 交付工作树根目录>
 源提交：<main | 完整或短 SHA>
 同步范围：docs/、os/ 和第 2 节列出的 user/ 下的 initramfs 构建输入
 保留目标目录：docs/agents/、docs/build/、os/.cargo/、os/cargo-vendor/

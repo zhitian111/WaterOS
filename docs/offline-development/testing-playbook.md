@@ -19,6 +19,8 @@
 date/time:
 git revision + git status/diff:
 ARCH / PROFILE / MODE / SMP:
+INITRD source + checksum:
+rustc -Vv / cross compiler version:
 kernel features:
 QEMU version / host OS:
 WOS_QEMU_MEM:
@@ -35,43 +37,54 @@ timeout and stop reason:
 
 ## 3. 回归阶梯
 
-### 第 0 层：格式与 host 工具
+### 第 0 层　环境、宿主和文档
+
+以下命令都在 `os/` 下执行。按 [rust-toolchain.toml](../../os/rust-toolchain.toml) 安装工具链。
+当前为 `nightly-2026-03-17`、`riscv64gc-unknown-none-elf` 和 `loongarch64-unknown-none`，
+使用 Python 3.11 或以上版本。宿主需有系统链接器和 e2fsprogs 的 `mke2fs`。
+
+首次联网准备时，`make setup-rust` 只安装 Rust 及两个目标。完整环境按要运行的架构执行
+`make setup ARCH=rv` 或 `make setup ARCH=la`，缺少可自动安装的交叉工具链时调用用户空间 setup，
+检查 QEMU 与 `mke2fs`，成功后预取内核和宿主测试依赖。只有宿主测试需求时可只准备 Rust 并运行
+`python3 scripts/testing/host_tests.py --fetch`。若还要执行完整 `make test-host`，需在联网时额外运行
+`cargo fetch --locked`，供内核 feature 检查读取完整依赖图。
 
 ```sh
 git diff --check
-python3 -m unittest discover -s scripts/tests -p 'test_*.py'
-python3 scripts/maintenance/check_offline_docs.py
+python3 scripts/testing/host_tests.py --list
+python3 scripts/testing/host_tests.py --case process --case abi --case elf
+make test-host
 ```
 
-host 测试可能依赖操作系统路径规范。macOS 的临时目录真实路径常带 `/private/var`，断言若直接拿 `/var` 比较会出现平台差异；先判断是测试可移植性还是产品逻辑错误。任何失败都要记录测试名和 traceback，不能只报告总数。
-
-组件 crate 的 Rust host 单测优先从它所属的最小 workspace/manifest 启动。例如 block cache：
-
-```sh
-cargo test \
-  --manifest-path components/wateros-driver/driver-block/block-impl/impl-block-cache/Cargo.toml \
-  --no-default-features
-```
-
-不要默认认为顶层的 `cargo test -p <package>` 等价。顶层 workspace 使用的 feature resolver 和
-默认 WaterOS feature 可能把 platform/RISC-V 实现合入依赖图；在 x86_64/macOS host 上会先因
-`sbi-rt` 的 `a0..a7` 寄存器报错，测试函数根本尚未编译。判断方法：看第一条错误属于被测 crate
-还是架构依赖，并用 `cargo tree` 检查 feature 来源。切到子 manifest、关闭非必要默认 feature
-后才能把“host 不支持目标汇编”与真实单元测试失败分开记录。
-
-独立 manifest 可能在子 workspace 生成被 `.gitignore` 忽略的 `Cargo.lock`/`target`；提交前仍用
-`git status --ignored` 确认没有误纳入产物。host 单测通过也不替代 RV/LA target check。
+`make test-host` 依次执行离线 Rust 组件与模块测试、Python 脚本测试、feature 契约检查和
+`python3 scripts/maintenance/check_offline_docs.py --content-audit`。
+模板编译仓库原源码，锁文件使用 `os/Cargo.lock` 的临时副本。手工从子 workspace 启动 Cargo
+可能产生另一套依赖解析结果。缓存、分组、失败复现见[宿主测试说明](../workflows/host-tests.md)。
 
 ### 第 1 层：完整目标 check
 
 ```sh
-make check ARCH=rv PROFILE=pre
-make check ARCH=rv PROFILE=final
-make check ARCH=la PROFILE=pre
-make check ARCH=la PROFILE=final
+make doctor-build ARCH=rv
+make doctor-build ARCH=la
+make check ARCH=rv
+make check ARCH=la
 ```
 
-check 证明 feature 组合可编译，不证明启动和运行语义。warning 应保留数量/类别；本次改动新增 warning 才是回归重点。
+`doctor-build` 检查工具链和回归工具，`doctor` 用于调试工具检查。`check` 只验证所选目标和 feature 可编译。
+`pre` 和 `final` 选择默认镜像和产物名，不能用两个 PROFILE 的通过替代两种架构或 feature 开关。
+
+### 临时盘接口和启动回归
+
+```sh
+make test-qemu ARCH=rv SMP=2 CASE='fd lifecycle ipc'
+make test-qemu ARCH=la SMP=2 CASE='abi mm credentials compat net'
+make test-boot ARCH=rv SMP=2
+make test ARCH=la SMP=2
+```
+
+- [接口回归](../workflows/kernel-design.md) 把用户程序交叉编译后写入临时 ext4 盘，检查串口标记、退出状态和关机。省略 `CASE` 运行全部用例。按改动在两架构重复同一组。
+- [引导回归](../workflows/initramfs.md) 包含外部无盘归档、内嵌初始根、换根、自定义队列和默认队列。负例中的退出码属于预期断言，以脚本逐项核对结果为准。
+- `make test` 顺序执行 test-host、所选架构的 test-qemu 和 test-boot。不要并行运行两个会产生同名内核的测试。它们不依赖比赛盘，正式比赛镜像仍需单独验证。
 
 ### 第 2 层：单核定向 shell
 
@@ -83,11 +96,11 @@ make shell ARCH=rv PROFILE=final SMP=1
 
 ### 第 3 层：SMP 定向脚本
 
-将 guest 验证写入镜像中的绝对路径，然后：
+在评测镜像副本中准备 `/root/regression.sh`，确保脚本在初始根的 bind 路径可见。若使用含完整 init 的系统盘，手动 `MODE=run` 时要按 `/newroot` 下的实际路径定位。
 
 ```sh
 make run ARCH=rv PROFILE=final SMP=8 \
-  MODE=run SCRIPT=/root/regression.sh
+  MODE=run SDCARD=/tmp/competition-copy.img SCRIPT=/root/regression.sh
 ```
 
 脚本应打印唯一 BEGIN/CASE/RESULT/END marker，每个 case 独立记录 rc。不要只依靠最后一个 shell `$?`。

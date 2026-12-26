@@ -16,29 +16,15 @@
 
 ## 执行前必须参考的 prompt
 
-- `docs/prompts/general.md`
-- `docs/prompts/structure.md`
-- `docs/prompts/architecture.md`
-- `docs/prompts/coding.md`
+- [general](../prompts/general.md)
+- [structure](../prompts/structure.md)
+- [architecture](../prompts/architecture.md)
+- [coding](../prompts/coding.md)
 
-## 执行前必须参考的导出文档
+## 当前代码依据
 
-- `docs/exports/README.md`
-- `docs/exports/snapshot/current.md`
-- `docs/exports/architecture/components.md`
-- `docs/exports/architecture/module-relations.md`
-- 按资源所在子系统按需阅读：
-  - `docs/exports/features/wateros-mm.md`、`docs/exports/impl-guide/wateros-mm.md`
-  - `docs/exports/features/wateros-task.md`、`docs/exports/impl-guide/wateros-task.md`
-  - `docs/exports/features/wateros-vfs.md`、`docs/exports/impl-guide/wateros-vfs.md`
-  - `docs/exports/features/wateros-fs.md`
-  - `docs/exports/features/wateros-ipc.md`
-  - `docs/exports/features/wateros-runtime.md`
-  - `docs/exports/features/wateros-driver.md`
-  - `docs/exports/features/wateros-syscall.md`
-- 若已有相关审计产出，对照避免重复劳动：
-  - `docs/audits/syscall-issues.md`、`docs/audits/syscall-coverage.md`
-  - `docs/audits/lock-issues.md`、`docs/audits/lock-coverage.md`、`docs/audits/lock-inventory.md`
+从 [AI 维护索引](../README.md) 进入实际组件，核对[资源与锁顺序](../../offline-development/data-structure-lifetimes.md)、
+组件 README 和生效的 Cargo feature。历史导出只在存在且需要比较版本时查阅。
 
 ## 需要优先查看的源文件
 
@@ -145,7 +131,7 @@
 
 - 将 `docs/audits/resource-issues.md`、`docs/audits/resource-lifecycle.md`、`docs/audits/resource-fix-queue.md` 纳入版本管理
 - 高优先级修复项回填 `docs/roadmap/todolist.md` 或相关 work package
-- 若本轮已落地收敛/修复，在对应 `docs/exports/features/<component>.md` 中简要注明资源限额或已知泄漏修复（或指向审计文档，避免双源冲突）
+- 若本轮已落地收敛/修复，在对应组件 README 中简要注明资源限额或已知泄漏修复（或指向审计文档，避免双源冲突）
 - 与 syscall/锁审计交叉项（如同一 fd 路径）在文档 A 中交叉引用，避免重复开修
 
 ---

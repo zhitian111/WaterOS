@@ -120,20 +120,19 @@ MM 的 `UserMemoryOps` 跨页校验、处理合法缺页/COW 并复制。
 
 ```text
 sys_xxx
-  -> copy_from_user / copy_to_user / copy_c_string_from_user
-     -> current_user_memory()
-        -> task::current_task_user_aspace_ptr()
-        -> mm::kernel_mm::with_user_memory(...)
-           -> 每页权限检查 / fault / translate
-           -> 复制已验证的物理映射区间
+  -> user_copy/value.rs 的结构与数组，或 copy_user_path_cstr，或字节读写
+     -> user_aspace_required() / 显式捕获的地址空间句柄
+        -> ActiveUserMemoryOps::new(handle)
+           -> MM 公共 user_access 逐页校验、fault 与 translate
+           -> 只复制通过校验的区间
 ```
 
 正确性规则：
 
 - 长度先做上限和乘法/加法溢出检查，再分配临时缓冲。
 - 零长度按具体 Linux ABI 决定是否允许空指针，不能统一提前报 `EFAULT`。
-- 输出结构必须先在内核栈/堆完整构造，最后一次性复制到用户空间。
-- 消费型输入（pipe/socket/eventfd/signal）必须先 reserve，复制成功再 commit；否则坏指针会吞数据。
+- 输出结构必须先完整构造并初始化显式填充，通过 `copy_to_user_struct` 检查完整长度。失败可能已写入一部分用户页。
+- pipe/socket 等流式读取先预留，按 `copy_to_user_progress` 返回的已复制前缀提交。wait 消费退出记录的时机另见[生命周期](data-structure-lifetimes.md)。
 - 不在自旋锁、页缓存全局锁或设备队列锁内做可能 fault 的用户复制。
 
 ## `openat/read/write/close` 链
@@ -150,12 +149,12 @@ flowchart TD
     F --> I[PerTaskFdRegistry 安装 fd]
     G --> I
     H --> I
-    I --> J[sys_read/write: prepare + user copy + finish]
+    I --> J[持有 OFD 租约，锁外复制用户缓冲区]
     J --> K[sys_close: 移除槽位]
     K --> L[最后引用 close/writeback/release]
 ```
 
-`fd` 是进程表中的小整数；真正的打开文件描述包含共享 offset/status flags/句柄状态。
+`fd` 是当前描述符表中的槽号。打开文件描述持有实际句柄及共享的 offset 和 status flags。
 `dup` 和 fork 应共享打开描述，但 `FD_CLOEXEC` 是 descriptor flag，必须按槽位独立。路径路由属于
 VFS，inode/磁盘写入属于 FS，Linux open flag 和 errno 属于 syscall。
 
@@ -180,16 +179,22 @@ sequenceDiagram
     M->>A: 分配零页/页表页，或取得共享只读页引用
     M->>V: loader.load_page(file_offset)
     M-->>P: 安装 PTE 并 flush TLB
-    Note over M,V: munmap/exit 时 MAP_SHARED resident 页 write_page
+    Note over M,V: munmap 或空间销毁时写回 MAP_SHARED 脏页
     M->>V: writeback，不隐式执行全文件系统 fsync
     M->>A: 按页面所有权/引用计数释放
 ```
+
+[公共 ELF 装载器](../../os/components/wateros-mm/mm-impl/common/src/elf/) 同时服务初始进程和 exec。
+`executable.rs` 检查文件头，脚本首字节必须是 `#!`，解释器后剩余文本按一个可选参数传入。
+`interpreter.rs` 按 `PT_INTERP` 请求的路径处理动态装载器，找不到时先检查初始根上的链接和所选卷。
+`segments.rs` 和 `loader.rs` 处理 `PT_LOAD`，同页多段需要核对每段的文件偏移、有效字节、BSS 和合并权限。
+回归同时选择 `mm` 和 `compat`，不能靠修改内核中的比赛程序路径绕过缺失文件。
 
 地址空间使用一个由 `BTreeMap` 索引、有序且无重叠的 `VmaSet` 统一描述匿名、文件、堆、栈、
 SysV SHM 和设备区间；PTE 只表示页面是否驻留及硬件/COW 状态。该结构是 Maple Tree 思路的轻量范围索引，
 不是完整 Linux Maple Tree 或经典线段树。SHM/设备页不属于普通帧分配器；private/shared 的 fork/destroy
 引用规则不同。新增 VMA 属性或 backing 必须同时审计 fault、fork、mprotect、munmap、mremap、
-地址空间 destroy、用户访问与 `/proc/maps` 快照，禁止再增加平行区间表。
+地址空间 destroy、用户访问与 `/proc/<pid>/maps` 快照，禁止再增加平行区间表。
 
 ## fork、clone、exec、exit、reap 生命周期
 
@@ -198,30 +203,22 @@ SysV SHM 和设备区间；PTE 只表示页面是否驻留及硬件/COW 状态�
 [`execve.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/execve.rs) 和
 [`wait.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/wait.rs)。
 
-| 资源 | fork 进程 | `CLONE_THREAD` | exec 成功 | exit/reap |
-| --- | --- | --- | --- | --- |
-| 地址空间 | `fork_user_aspace`，私有可写页 COW | 共享同一地址空间 | 建新空间后原子替换，释放旧空间 | 最后所有者/回收路径销毁 |
-| fd 表 | 表 COW，打开描述共享 | 依 clone flag 决定共享 | 关闭 `FD_CLOEXEC` | 关闭槽位/释放引用 |
-| cwd/root | 复制或 `CLONE_FS` 共享 | 通常进程内共享 | 保留 | registry 清理 |
-| credential | `cred::fork_cred` 复制进程身份 | 线程共享 owner | `cred::on_exec` | 最后 owner 清理 |
-| signal | `on_fork` 复制 disposition、清 pending | `on_clone_thread` 建线程状态 | `on_exec` 重置规定状态 | robust/timer/pending 清理 |
-| futex robust/clear_tid | 子线程独立登记 | 按 clone 参数设置 | exec 清旧线程状态 | 写 clear_tid、wake、robust cleanup |
-| task/进程记录 | 新 child/线程 | 加入线程组 | 杀死其它线程并替换 image | 先 publish exited，再由 wait/reap 释放外围资源 |
-
-失败回滚必须按创建的逆序执行。clone 中任何后半段失败，都要撤销已创建的 task、地址空间、fd、
-signal、credential 等状态；只释放 TCB 会留下 side table。
+- `create_child` 通过 [PendingChild](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/resources.rs) 管理继承、失败回滚和发布。普通 fork 复制 FD 槽，共享打开对象。`CLONE_FILES` 共享整个表。
+- `execve_current` 更新映像。PCB 的 `AddressSpaceOwner` 最后释放时清 SHM attachment、销毁地址空间。共享旧空间的进程可以继续运行。
+- `finish_exit` 先清运行绑定再登记退出，最后一个线程通知父进程。`wait4` 和 `waitid` 通过 `reap_waited_child` 消费退出记录，`WNOWAIT` 只观察。
+- 资源身份、`CLONE_*`、凭证、信号、`SEM_UNDO` 和锁顺序统一查[资源归属表](data-structure-lifetimes.md)。
 
 ## SMP 和锁的通用规则
 
 - 修改 PTE/VMA 后使用 MM 提供的 `with_user_aspace_mut_and_flush*`，不要手写本地 fence 代替远端 shootdown。
 - 中断上下文不能等待普通任务事件；会睡眠的操作必须确认当前在 task 上下文。
-- 阻塞协议通常是“持状态锁检查条件 → 登记 waiter → 释放锁 → 睡眠 → 唤醒后重新检查”。
+- 对象锁内检查状态后先解锁，再通过等待接口在调度临界区复查并登记，醒后重新检查。唤醒方同样先解对象锁。
 - 不要在全局 registry 锁内调用未知后端、用户复制、块 I/O 或调度睡眠。
 - 每个组件 README 中记录的锁序优先于凭直觉调整；新增跨组件锁嵌套时必须写入文档。
 
 ## 架构相关修改清单
 
-以下改动通常必须同时检查 `impl-sv39` 和 `impl-loongarch64`：
+优先查 [MM 公共机制](../../os/components/wateros-mm/mm-impl/common/src/)。ELF、VMA、fault、用户复制和地址空间生命周期共享实现，页表编码和硬件失效由 `impl-sv39` 与 `impl-loongarch64` 提供。跨架构核对以下操作。
 
 - 页表遍历、PTE flag、VMA resident 页面回收；
 - ASID 分配和 TLB shootdown；
