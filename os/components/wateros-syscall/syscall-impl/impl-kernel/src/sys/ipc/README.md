@@ -26,7 +26,9 @@ waitqueue 机制来自 `wateros-ipc`；signalfd/eventfd、SysV message/semaphore
 
 eventfd、signalfd 与 futex 通过 `ipc::waitqueue::WaitQueue::wait_interruptible_while` 登记。
 等待条件由对象提供，进入调度临界区后再检查一次，再按信号投递规则决定是否睡眠。
-SysV 消息、信号量暂无可订阅队列，采用同策略的单 tick 有界重试。
+SysV 消息队列和信号量各用一个 [ChangeEvent](../../../../../../wateros-ipc/ipc-waitqueue/waitqueue-impl/impl-task/src/change.rs)。
+每轮在取对象锁前观察序号，锁内尝试操作，锁外等待。若扫描期间已有变化，登记前的复查
+会避免睡过这次通知。一个对象的变化可能唤醒同类对象的等待者，返回后必须重查原对象与条件。
 eventfd 在计数从零变为正数和从上限降低时分别推进读、写通知序号。
 
 ## futex wait/wake 链
@@ -79,26 +81,33 @@ fork 复制 disposition 并建立新 pending 状态；线程 clone 建线程 mas
 payload 和 `reserved_by`：接收者在锁内选择并预留，锁外复制给用户，成功后按 sequence 删除；复制失败
 撤销预留。因此两个 CPU 不会拿走同一消息，`EFAULT` 也不会丢消息。
 
-队列满/空时实现按 tick 睡眠并重新检查，支持 `IPC_NOWAIT`、删除后的 `EIDRM`、类型选择及
-`MSG_NOERROR/MSG_EXCEPT/MSG_COPY` 的当前子集。修改容量时同时检查 `MSGMAX`、`MSGMNB`、全局分配失败
-和用户可控 payload 的可失败分配。
+队列已满或找不到匹配类型时，阻塞调用等待队列变化。发送提交、接收释放容量、撤销接收预留、
+修改容量或权限、删除队列都在解锁后通知。查询和失败探测不会触发通知。`IPC_NOWAIT` 跳过等待，
+发送空间不足返回 `EAGAIN`，接收无匹配项返回 `ENOMSG`。等待中的队列被删除后返回 `EIDRM`。
+接收支持类型选择、`MSG_NOERROR` 与 `MSG_EXCEPT`，目前拒绝 `MSG_COPY`。
 
 ## SysV semaphore
 
-`SemaphoreRegistry` 保存 set、值、最后操作 PID、等待计数和 `(task,set,num) -> adjustment` 的
-`SEM_UNDO`。一次 `semop` 在同一把锁内复制 values 进行整组模拟，全部可行才提交，避免部分更新。
-阻塞前增加对应 wait counter，释放锁后睡眠；醒来重新取锁验证。`IPC_RMID` 让等待者返回 `EIDRM`。
+`SemaphoreRegistry` 保存 set、值、最后操作 PID、等待登记和 `(group,set,num) -> adjustment` 的
+`SEM_UNDO`。一次 `semop` 在同一把锁内模拟整组操作，全部可行才提交。值或权限变化、删除集合、
+最后一个共享成员离开时的补偿都可能让其他操作结束等待。只在释放锁后通知，查询和等待登记
+本身不触发通知。`semtimedop` 只计算一次单调时钟截止时间，每次阻塞前从剩余时长向上取整到
+调度 tick，超时返回 `EAGAIN`，信号打断返回 `EINTR`，等待时集合被删除返回 `EIDRM`。
 
-task 退出路径必须调用 `sysv_sem::task_exit` 回放 undo；这已由 task `wait.rs` 的统一资源清理调用。
-新增退出路径不得绕开该函数。
+每条执行流只登记首个不能执行的操作。`GETNCNT` 与 `GETZCNT` 从按 TaskId 索引的登记表统计。
+唤醒后在同一临界区注销旧登记、重新模拟并按需改登记。退出或 exec 终止同组线程时，
+[resources.rs](../task/resources.rs) 调用 `release_undo` 清掉未恢复执行的等待者，再处理共享调整。
+[unshare.rs](../task/unshare.rs) 分离 `CLONE_SYSVSEM` 时也会释放一次绑定。
 
 ## SHM 页面所有权
 
 SHM segment 拥有物理 frame；`shmat` 在地址空间登记外部映射，普通 MM unmap/destroy 不得把 frame
 交回通用分配器。`shm.rs` 按地址空间登记映射。`CLONE_VM` 共用一份登记，
 私有 fork 在快照保护下复制登记。最后一个地址空间所有者离开后解除绑定。
-`shmat` 先在锁内预留，锁外安装页表，再在锁内提交。提交结果先保存到局部变量，
-释放 registry 锁后再判断是否需要撤销页表并重新加锁取消预留。
+`shmat` 先在 registry 锁内预留，释放锁后进入 MM。`prepare_external` 保持旧映射完整。
+在地址空间独占期间短暂取得 registry 锁完成登记，释放该锁后才提交页表。若登记失败，
+丢弃预留的映射，退出 MM 后取消挂接预留。任何路径都不得持 registry 锁进入 MM。
+`self_test` 使用已失效令牌触发最后登记失败，核对原 PPN、权限、段引用和 attachment，再重试并分离。
 
 ## 阻塞和锁规则
 
@@ -126,3 +135,8 @@ registry、阻塞和删除语义，但仍不包含 Linux 的全部 namespace、�
 
 最小回归应覆盖 futex pthread 压力、robust owner death、signal mask/frame/return、signalfd bad-pointer
 回滚、eventfd counter 边界、SHM fork/detach/remove、msg queue 双接收者和 semaphore 原子组操作。
+
+从 `os/` 运行 `make test-qemu ARCH=rv SMP=2 CASE=lifecycle`，再用 `ARCH=la` 复测。
+[lifecycle.c](../../../../../../../scripts/testing/kernel_design/lifecycle.c) 用同核 FIFO 任务验证队列满、
+扩容、接收、坏指针撤销和删除。信号量部分检查阻塞原因迁移、`SETVAL`、`SETALL`、超时、信号、
+删除和 `SEM_UNDO` 归零唤醒。

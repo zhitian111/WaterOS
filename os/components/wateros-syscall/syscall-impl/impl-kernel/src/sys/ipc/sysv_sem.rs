@@ -1,7 +1,7 @@
 //! SysV 信号量组。
 //!
 //! 一次 `semop` 的整组操作在同一把短锁内先模拟、后提交，因此不会留下
-//! 部分更新。阻塞时释放 registry 锁并按 tick 休眠；`IPC_RMID` 后等待者返回
+//! 部分更新。阻塞时释放 registry 锁，等待值或权限变化。`IPC_RMID` 后等待者返回
 //! `EIDRM`。`SEM_UNDO` 由 CLONE_SYSVSEM 共享，最后一个成员退出或分离时回放。
 
 use alloc::collections::BTreeMap;
@@ -92,8 +92,6 @@ struct SemaphoreSet {
     mode : u32,
     values : Vec<i32>,
     last_pid : Vec<i32>,
-    wait_nonzero : Vec<u32>,
-    wait_zero : Vec<u32>,
     otime : i64,
     ctime : i64,
 }
@@ -102,6 +100,8 @@ struct SemaphoreRegistry {
     next_id : i32,
     by_id : BTreeMap<i32, SemaphoreSet>,
     by_key : BTreeMap<i32, i32>,
+    // 每条执行流至多有一个阻塞中的 semop。计数查询和 exec 强制清理共用此登记。
+    waiters : BTreeMap<usize, (i32, BlockedOn)>,
     // 组 ID 独立于任务编号，创建者可以先退出。
     next_group : usize,
     groups : BTreeMap<usize, usize>,
@@ -113,9 +113,14 @@ impl SemaphoreRegistry {
         Self { next_id : 1,
                by_id : BTreeMap::new(),
                by_key : BTreeMap::new(),
+               waiters : BTreeMap::new(),
                next_group : 1,
                groups : BTreeMap::new(),
                undo : BTreeMap::new() }
+    }
+
+    fn waiter_count(&self, id : i32, reason : BlockedOn) -> usize {
+        self.waiters.values().filter(|entry| **entry == (id, reason)).count()
     }
 
     fn group(&mut self, task : usize) -> usize {
@@ -146,6 +151,7 @@ impl SemaphoreRegistry {
 }
 
 static SEMAPHORES : Mutex<SemaphoreRegistry> = Mutex::new(SemaphoreRegistry::new());
+static CHANGES : ipc::waitqueue::ChangeEvent = ipc::waitqueue::ChangeEvent::new("sysv-sem");
 
 fn process_id() -> i32 {
     task::current_process_snapshot().map(|process| {
@@ -253,14 +259,6 @@ fn create_set(registry : &mut SemaphoreRegistry,
     last_pid.try_reserve_exact(nsems)
             .map_err(|_| ErrNo::ENOMEM)?;
     last_pid.resize(nsems, 0);
-    let mut wait_nonzero = Vec::new();
-    wait_nonzero.try_reserve_exact(nsems)
-                .map_err(|_| ErrNo::ENOMEM)?;
-    wait_nonzero.resize(nsems, 0);
-    let mut wait_zero = Vec::new();
-    wait_zero.try_reserve_exact(nsems)
-             .map_err(|_| ErrNo::ENOMEM)?;
-    wait_zero.resize(nsems, 0);
     registry.by_id
             .insert(id, SemaphoreSet { key,
                                        uid,
@@ -271,8 +269,6 @@ fn create_set(registry : &mut SemaphoreRegistry,
                                               as u32,
                                        values,
                                        last_pid,
-                                       wait_nonzero,
-                                       wait_zero,
                                        otime : 0,
                                        ctime : timestamp });
     if key != IPC_PRIVATE {
@@ -309,10 +305,10 @@ fn import_ops(pointer : usize, count : usize) -> Result<Vec<UserSemBuf>, ErrNo> 
     Ok(operations)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum BlockedOn {
-    NonZero { index : usize, nowait : bool },
-    Zero { index : usize, nowait : bool },
+    NonZero(usize),
+    Zero(usize),
 }
 
 fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
@@ -321,7 +317,7 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
         Ok(operations) => operations,
         Err(error) => return UserRet::from_error(error),
     };
-    let deadline = if timed {
+    let deadline = if timed && args.arg(3) != 0 {
         match PollDeadline::from_timespec_ptr(args.arg(3)) {
             Ok(deadline) => Some(deadline),
             Err(error) => return UserRet::from_error(error),
@@ -335,22 +331,28 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
     };
     let pid = process_id();
     let caller = cred::current_credentials();
-    let mut observed = false;
+    let mut seen_set = false;
 
     loop {
+        let observed = CHANGES.observe();
         let timestamp = now_seconds();
         let outcome = {
             let mut registry = SEMAPHORES.lock();
+            // 旧登记保留到取得锁之后。唤醒后若仍然阻塞，在同一临界区改登记，
+            // 其它线程不会观察到一次虚假的 GETNCNT/GETZCNT 归零。
+            if seen_set {
+                registry.waiters.remove(&task_id);
+            }
             let Some(set) = registry.by_id
                                     .get(&id)
             else {
-                return UserRet::from_error(if observed {
+                return UserRet::from_error(if seen_set {
                                                ErrNo::EIDRM
                                            } else {
                                                ErrNo::EINVAL
                                            });
             };
-            observed = true;
+            seen_set = true;
             if !permissions(set).allows(&caller, 2) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
@@ -371,38 +373,21 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
                 } else if operation.op < 0 {
                     let need = -(operation.op as i32);
                     if scratch[index] < need {
-                        blocked = Some(BlockedOn::NonZero { index,
-                                                            nowait : operation.flags &
-                                                                     IPC_NOWAIT !=
-                                                                     0 });
+                        blocked = Some((BlockedOn::NonZero(index), operation.flags));
                         break;
                     }
                     scratch[index] -= need;
                 } else if scratch[index] != 0 {
-                    blocked = Some(BlockedOn::Zero { index,
-                                                     nowait : operation.flags & IPC_NOWAIT != 0 });
+                    blocked = Some((BlockedOn::Zero(index), operation.flags));
                     break;
                 }
             }
-            if let Some(blocked) = blocked {
-                let nowait = match blocked {
-                    BlockedOn::NonZero { nowait, .. } | BlockedOn::Zero { nowait, .. } => nowait,
-                };
-                if nowait {
+            if let Some((reason, flags)) = blocked {
+                if flags & IPC_NOWAIT != 0 {
                     return UserRet::from_error(ErrNo::EAGAIN);
                 }
-                let set = registry.by_id
-                                  .get_mut(&id)
-                                  .expect("set checked above");
-                match blocked {
-                    BlockedOn::NonZero { index, .. } => {
-                        set.wait_nonzero[index] = set.wait_nonzero[index].saturating_add(1);
-                    }
-                    BlockedOn::Zero { index, .. } => {
-                        set.wait_zero[index] = set.wait_zero[index].saturating_add(1);
-                    }
-                }
-                Err(blocked)
+                registry.waiters.insert(task_id, (id, reason));
+                None
             } else {
                 // SEM_UNDO 也是事务的一部分：先聚合同一 semnum 的调整并验证，
                 // 所有检查通过后才修改 semval 和 undo registry。
@@ -438,6 +423,7 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
                                   .get_mut(&id)
                                   .expect("set checked above");
                 let value_count = set.values.len();
+                let changed = set.values[..] != scratch[..value_count];
                 set.values
                    .copy_from_slice(&scratch[..value_count]);
                 for operation in &operations {
@@ -465,47 +451,27 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
                                 .insert(key, next);
                     }
                 }
-                Ok(())
+                Some(changed)
             }
         };
+        if let Some(changed) = outcome {
+            if changed {
+                CHANGES.notify();
+            }
+            return UserRet::from_success(0);
+        }
 
-        let blocked = match outcome {
-            Ok(()) => return UserRet::from_success(0),
-            Err(blocked) => blocked,
-        };
-        if deadline.as_ref()
-                   .is_some_and(PollDeadline::expired)
-        {
-            decrement_waiter(id, blocked);
+        // semtimedop 的相对时间只在入口解析一次。无关唤醒和提前到来的
+        // scheduler 超时都要重新计算剩余时间，不能从原始时长重新计时。
+        let timeout = deadline.as_ref().map(PollDeadline::remaining_ticks);
+        if timeout == Some(0) {
+            SEMAPHORES.lock().waiters.remove(&task_id);
             return UserRet::from_error(ErrNo::EAGAIN);
         }
-        let wait_result = ipc::waitqueue::sleep_interruptible_for_ticks(task_id, 1);
-        decrement_waiter(id, blocked);
-        if wait_result == task::TaskWaitResult::Interrupted {
+        if observed.wait(timeout) == task::TaskWaitResult::Interrupted {
+            SEMAPHORES.lock().waiters.remove(&task_id);
             return UserRet::from_error(ErrNo::EINTR);
         }
-    }
-}
-
-fn decrement_waiter(id : i32, blocked : BlockedOn) {
-    let mut registry = SEMAPHORES.lock();
-    let Some(set) = registry.by_id
-                            .get_mut(&id)
-    else {
-        return;
-    };
-    match blocked {
-        BlockedOn::NonZero { index, .. }
-            if index <
-               set.wait_nonzero
-                  .len() =>
-        {
-            set.wait_nonzero[index] = set.wait_nonzero[index].saturating_sub(1);
-        }
-        BlockedOn::Zero { index, .. } if index < set.wait_zero.len() => {
-            set.wait_zero[index] = set.wait_zero[index].saturating_sub(1);
-        }
-        _ => {}
     }
 }
 
@@ -576,6 +542,9 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
             }
             registry.undo
                     .retain(|(_, semid, _), _| *semid != id);
+            registry.waiters.retain(|_, (semid, _)| *semid != id);
+            drop(registry);
+            CHANGES.notify();
             UserRet::from_success(0)
         }
         IPC_STAT | SEM_STAT | SEM_STAT_ANY => {
@@ -620,10 +589,17 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
             if !permissions(set).administer(&caller) {
                 return UserRet::from_error(ErrNo::EPERM);
             }
+            let mode = (set.mode & !0o777) | (update.perm.mode & 0o777);
+            let changed = set.uid != update.perm.uid || set.gid != update.perm.gid ||
+                          set.mode != mode;
             set.uid = update.perm.uid;
             set.gid = update.perm.gid;
-            set.mode = (set.mode & !0o777) | (update.perm.mode & 0o777);
+            set.mode = mode;
             set.ctime = timestamp;
+            drop(registry);
+            if changed {
+                CHANGES.notify();
+            }
             UserRet::from_success(0)
         }
         GETVAL | GETPID | GETNCNT | GETZCNT => {
@@ -643,8 +619,8 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
             let value = match command {
                 GETVAL => set.values[semnum] as usize,
                 GETPID => set.last_pid[semnum].max(0) as usize,
-                GETNCNT => set.wait_nonzero[semnum] as usize,
-                GETZCNT => set.wait_zero[semnum] as usize,
+                GETNCNT => registry.waiter_count(id, BlockedOn::NonZero(semnum)),
+                GETZCNT => registry.waiter_count(id, BlockedOn::Zero(semnum)),
                 _ => unreachable!(),
             };
             UserRet::from_success(value)
@@ -668,11 +644,16 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
             if semnum >= set.values.len() {
                 return UserRet::from_error(ErrNo::EINVAL);
             }
+            let changed = set.values[semnum] != argument as i32;
             set.values[semnum] = argument as i32;
             set.last_pid[semnum] = pid;
             set.ctime = timestamp;
             registry.undo
                     .retain(|(_, semid, number), _| *semid != id || *number as usize != semnum);
+            drop(registry);
+            if changed {
+                CHANGES.notify();
+            }
             UserRet::from_success(0)
         }
         GETALL => {
@@ -751,6 +732,7 @@ fn set_all(id : i32, pointer : usize, caller : cred::ProcessCredentials) -> User
         Some(_) => return UserRet::from_error(ErrNo::EINVAL),
         None => return UserRet::from_error(ErrNo::EIDRM),
     };
+    let changed = set.values != values;
     set.values
        .copy_from_slice(&values);
     set.last_pid
@@ -758,6 +740,10 @@ fn set_all(id : i32, pointer : usize, caller : cred::ProcessCredentials) -> User
     set.ctime = timestamp;
     registry.undo
             .retain(|(_, semid, _), _| *semid != id);
+    drop(registry);
+    if changed {
+        CHANGES.notify();
+    }
     UserRet::from_success(0)
 }
 
@@ -793,8 +779,11 @@ pub(crate) fn release_undo(task_id : usize) {
                                                   .unwrap_or(0);
     let timestamp = now_seconds();
     let mut registry = SEMAPHORES.lock();
+    // exec 终止的同组线程不会从 wait 返回，也可能从未建立 SEM_UNDO 分组。
+    registry.waiters.remove(&task_id);
     let Some(group) = registry.groups.remove(&task_id) else { return; };
     if registry.groups.values().any(|other| *other == group) { return; }
+    let mut changed = false;
     let undo = core::mem::take(&mut registry.undo);
     for ((owner, semid, number), adjustment) in undo {
         if owner != group {
@@ -808,11 +797,16 @@ pub(crate) fn release_undo(task_id : usize) {
             if let Some(value) = set.values
                                     .get_mut(number as usize)
             {
-                *value = value.saturating_add(adjustment)
-                              .clamp(0, SEMVMX);
+                let next = value.saturating_add(adjustment).clamp(0, SEMVMX);
+                changed |= next != *value;
+                *value = next;
                 set.last_pid[number as usize] = pid;
                 set.otime = timestamp;
             }
         }
+    }
+    drop(registry);
+    if changed {
+        CHANGES.notify();
     }
 }

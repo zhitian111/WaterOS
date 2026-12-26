@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <pthread.h>
+#include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/resource.h>
 #include <signal.h>
@@ -13,6 +14,7 @@
 #include <sys/syscall.h>
 #include <sys/times.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef CLONE_PIDFD
@@ -326,6 +328,116 @@ static void check_threads(void) {
     }
 }
 
+/* Keep both tasks on one CPU. The FIFO peer runs until its next blocking
+ * call, so removing the queue really does wake an existing receiver. */
+static void check_sysv_messages(void) {
+    pid_t driver = fork();
+    CHECK(driver >= 0);
+    if (driver) {
+        reap(driver);
+        return;
+    }
+    uint64_t allowed = 0;
+    CHECK(syscall(SYS_sched_getaffinity, 0, sizeof allowed, &allowed) > 0 && allowed);
+    uint64_t cpu = allowed & -allowed;
+    pin_cpu(0, cpu);
+    int id = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
+    CHECK(id >= 0);
+    struct msqid_ds ds;
+    CHECK(msgctl(id, IPC_STAT, &ds) == 0);
+    ds.msg_qbytes = 1;
+    CHECK(msgctl(id, IPC_SET, &ds) == 0);
+    struct { long type; char byte; } msg = { 1, 'a' };
+    CHECK(msgrcv(id, &msg, 1, 0, IPC_NOWAIT) == -1 && errno == ENOMSG);
+    int ready[2];
+    CHECK(pipe(ready) == 0);
+    pid_t peer = fork();
+    CHECK(peer >= 0);
+    if (!peer) {
+        pin_cpu(0, cpu);
+        set_fifo(1);
+        CHECK(msgsnd(id, &msg, 1, 0) == 0);
+        CHECK(write(ready[1], "r", 1) == 1);
+        msg.type = 2;
+        CHECK(msgsnd(id, &msg, 1, 0) == 0); /* IPC_SET expands capacity. */
+        msg.type = 3;
+        CHECK(msgsnd(id, &msg, 1, 0) == 0); /* A receive frees space. */
+        CHECK(msgrcv(id, &msg, 1, 4, 0) == 1 && msg.byte == 'b');
+        msg.type = 5;
+        CHECK(msgsnd(id, &msg, 1, 0) == 0);
+        CHECK(msgrcv(id, &msg, 1, 6, 0) == -1 && errno == EIDRM);
+        _exit(0);
+    }
+    char byte;
+    CHECK(read(ready[0], &byte, 1) == 1);
+    CHECK(msgsnd(id, &msg, 1, IPC_NOWAIT) == -1 && errno == EAGAIN);
+    ds.msg_qbytes = 2;
+    CHECK(msgctl(id, IPC_SET, &ds) == 0);
+    CHECK(msgrcv(id, &msg, 1, 2, 0) == 1 && msg.type == 2);
+    CHECK(msgrcv(id, &msg, 1, 3, 0) == 1 && msg.type == 3);
+    CHECK(syscall(SYS_msgrcv, id, (void *)4096, 1, 1, 0) == -1 && errno == EFAULT);
+    CHECK(msgrcv(id, &msg, 1, 1, IPC_NOWAIT) == 1 && msg.type == 1 && msg.byte == 'a');
+    msg.type = 4;
+    msg.byte = 'b';
+    CHECK(msgsnd(id, &msg, 1, 0) == 0);
+    CHECK(msgrcv(id, &msg, 1, 5, 0) == 1 && msg.byte == 'b');
+    CHECK(msgctl(id, IPC_RMID, NULL) == 0);
+    reap(peer);
+    _exit(0);
+}
+
+static void await_sem_waiter(int id, int number, int command) {
+    for (int i = 0; i < 100; ++i) {
+        int count = semctl(id, number, command);
+        if (count == 1) return;
+        CHECK(count == 0);
+        usleep(1000);
+    }
+    CHECK(0 && "semaphore waiter never registered");
+}
+
+static void interrupt_semop(int signo) { (void)signo; }
+
+static void check_sysv_semaphores(void) {
+    int id = semget(IPC_PRIVATE, 2, IPC_CREAT | 0600);
+    CHECK(id >= 0);
+    struct sembuf both[] = {{0, -1, 0}, {1, -1, 0}};
+    struct timespec timeout = { .tv_nsec = 20000000 };
+    CHECK(semtimedop(id, both, 2, &timeout) == -1 && errno == EAGAIN);
+    CHECK(semctl(id, 0, GETNCNT) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        CHECK(semop(id, both, 2) == 0);
+        _exit(0);
+    }
+    await_sem_waiter(id, 0, GETNCNT);
+    CHECK(syscall(SYS_semctl, id, 0, SETVAL, 1) == 0);
+    await_sem_waiter(id, 1, GETNCNT);
+    CHECK(semctl(id, 0, GETNCNT) == 0 && semctl(id, 0, GETVAL) == 1);
+    unsigned short values[] = {1, 1};
+    CHECK(syscall(SYS_semctl, id, 0, SETALL, values) == 0);
+    reap(child);
+    CHECK(semctl(id, 0, GETVAL) == 0 && semctl(id, 1, GETVAL) == 0);
+    CHECK(semctl(id, 1, GETNCNT) == 0);
+
+    child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        struct sigaction sa = { .sa_handler = interrupt_semop };
+        CHECK(sigemptyset(&sa.sa_mask) == 0 && sigaction(SIGUSR1, &sa, NULL) == 0);
+        CHECK(semop(id, both, 2) == -1 && errno == EINTR);
+        CHECK(semctl(id, 0, GETNCNT) == 0);
+        CHECK(semop(id, &both[1], 1) == -1 && errno == EIDRM);
+        _exit(0);
+    }
+    await_sem_waiter(id, 0, GETNCNT);
+    CHECK(kill(child, SIGUSR1) == 0);
+    await_sem_waiter(id, 1, GETNCNT);
+    CHECK(semctl(id, 0, IPC_RMID) == 0);
+    reap(child);
+}
+
 static int adjust(void *arg) {
     struct sembuf operation = { .sem_num = 0, .sem_op = 1, .sem_flg = SEM_UNDO };
     CHECK(semop(*(int *)arg, &operation, 1) == 0);
@@ -339,7 +451,17 @@ static void check_undo(void) {
     CHECK(semctl(id, 0, GETVAL) == 0);
     reap(clone(adjust, stack + sizeof stack, CLONE_SYSVSEM | SIGCHLD, &id));
     CHECK(semctl(id, 0, GETVAL) == 1);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        struct sembuf zero = { .sem_num = 0, .sem_op = 0 };
+        CHECK(semop(id, &zero, 1) == 0);
+        _exit(0);
+    }
+    await_sem_waiter(id, 0, GETZCNT);
     CHECK(unshare(CLONE_SYSVSEM) == 0);
+    reap(child);
+    CHECK(semctl(id, 0, GETZCNT) == 0);
     CHECK(semctl(id, 0, GETVAL) == 0);
     CHECK(semctl(id, 0, IPC_RMID) == 0);
 }
@@ -521,6 +643,8 @@ int main(void) {
     check_pidfd();
     check_wait_faults();
     check_nested_wait();
+    check_sysv_messages();
+    check_sysv_semaphores();
     check_undo();
     check_threads();
     check_shared(0);

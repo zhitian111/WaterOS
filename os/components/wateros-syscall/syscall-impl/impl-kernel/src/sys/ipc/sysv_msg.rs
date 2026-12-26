@@ -2,7 +2,8 @@
 //!
 //! 队列元数据由一个短全局锁保护；用户复制和阻塞等待始终在锁外完成。
 //! 接收者先用 task ID 预留消息，复制失败会撤销预留，因此两个 CPU 不会取走
-//! 同一条消息，也不会因 `EFAULT` 丢消息。
+//! 同一条消息，也不会因 `EFAULT` 丢消息。收发双方在扫描前观察变化序号，
+//! 条件不满足时才登记等待。通知只要求重新检查容量、类型、权限和删除状态。
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
@@ -136,6 +137,7 @@ impl MessageRegistry {
 }
 
 static MESSAGE_REGISTRY : Mutex<MessageRegistry> = Mutex::new(MessageRegistry::new());
+static CHANGES : ipc::waitqueue::ChangeEvent = ipc::waitqueue::ChangeEvent::new("sysv-msg");
 
 fn now_seconds() -> i64 {
     platform::wall_clock::realtime_ns().map(|ns| (ns / 1_000_000_000).min(i64::MAX as u128) as i64)
@@ -158,13 +160,6 @@ fn permissions(object : &MessageQueue) -> super::permission::IpcPermission {
     super::permission::IpcPermission {
         uid : object.uid, gid : object.gid, cuid : object.cuid, cgid : object.cgid,
         mode : object.mode as usize,
-    }
-}
-
-fn pause_for_ipc() -> Result<(), ErrNo> {
-    match ipc::waitqueue::sleep_interruptible_for_ticks(task_id()?, 1) {
-        task::TaskWaitResult::Interrupted => Err(ErrNo::EINTR),
-        _ => Ok(()),
     }
 }
 
@@ -289,23 +284,24 @@ pub(crate) fn sys_msgsnd(args : SyscallArgs) -> UserRet {
         }
     }
     let mut data = Some(data);
-    let mut observed = false;
+    let mut seen_queue = false;
     let caller = cred::current_credentials();
     let sender_pid = process_id();
     loop {
+        let observed = CHANGES.observe();
         let timestamp = now_seconds();
         let attempt = {
             let mut registry = MESSAGE_REGISTRY.lock();
             let Some(queue) = registry.by_id
                                       .get(&id)
             else {
-                return UserRet::from_error(if observed {
+                return UserRet::from_error(if seen_queue {
                                                ErrNo::EIDRM
                                            } else {
                                                ErrNo::EINVAL
                                            });
             };
-            observed = true;
+            seen_queue = true;
             if !permissions(queue).allows(&caller, 2) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
@@ -335,13 +331,14 @@ pub(crate) fn sys_msgsnd(args : SyscallArgs) -> UserRet {
             }
         };
         if attempt.is_some() {
+            CHANGES.notify();
             return UserRet::from_success(0);
         }
         if flags & IPC_NOWAIT != 0 {
             return UserRet::from_error(ErrNo::EAGAIN);
         }
-        if let Err(error) = pause_for_ipc() {
-            return UserRet::from_error(error);
+        if observed.wait(None) == task::TaskWaitResult::Interrupted {
+            return UserRet::from_error(ErrNo::EINTR);
         }
     }
 }
@@ -404,20 +401,21 @@ pub(crate) fn sys_msgrcv(args : SyscallArgs) -> UserRet {
     };
     let caller = cred::current_credentials();
     let receiver_pid = process_id();
-    let mut observed = false;
+    let mut seen_queue = false;
     loop {
+        let observed = CHANGES.observe();
         let reserved = {
             let mut registry = MESSAGE_REGISTRY.lock();
             let Some(queue) = registry.by_id
                                       .get_mut(&id)
             else {
-                return UserRet::from_error(if observed {
+                return UserRet::from_error(if seen_queue {
                                                ErrNo::EIDRM
                                            } else {
                                                ErrNo::EINVAL
                                            });
             };
-            observed = true;
+            seen_queue = true;
             if !permissions(queue).allows(&caller, 4) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
@@ -426,8 +424,8 @@ pub(crate) fn sys_msgrcv(args : SyscallArgs) -> UserRet {
                     return UserRet::from_error(ErrNo::ENOMSG);
                 }
                 drop(registry);
-                if let Err(error) = pause_for_ipc() {
-                    return UserRet::from_error(error);
+                if observed.wait(None) == task::TaskWaitResult::Interrupted {
+                    return UserRet::from_error(ErrNo::EINTR);
                 }
                 continue;
             };
@@ -488,24 +486,24 @@ pub(crate) fn sys_msgrcv(args : SyscallArgs) -> UserRet {
             queue.lrpid = receiver_pid;
             reserved.2.len()
         };
+        CHANGES.notify();
         return UserRet::from_success(removed);
     }
 }
 
 fn unreserve_message(id : i32, sequence : u64, receiver : usize) {
-    if let Some(message) = MESSAGE_REGISTRY.lock()
-                                           .by_id
-                                           .get_mut(&id)
-                                           .and_then(|queue| {
-                                               queue.messages
-                                                    .iter_mut()
-                                                    .find(|message| message.sequence == sequence)
-                                           })
-    {
-        if message.reserved_by == Some(receiver) {
-            message.reserved_by = None;
-        }
-    }
+    let mut registry = MESSAGE_REGISTRY.lock();
+    let Some(message) = registry.by_id.get_mut(&id).and_then(|queue| {
+        queue.messages.iter_mut().find(|message| {
+            message.sequence == sequence && message.reserved_by == Some(receiver)
+        })
+    }) else {
+        return;
+    };
+    message.reserved_by = None;
+    drop(registry);
+    // 另一接收者可能只匹配这条消息，在用户复制期间已经阻塞。
+    CHANGES.notify();
 }
 
 pub(crate) fn sys_msgctl(args : SyscallArgs) -> UserRet {
@@ -565,6 +563,8 @@ pub(crate) fn sys_msgctl(args : SyscallArgs) -> UserRet {
                 registry.by_key
                         .remove(&queue.key);
             }
+            drop(registry);
+            CHANGES.notify();
             Ok(0)
         }
         IPC_STAT | MSG_STAT | MSG_STAT_ANY => {
@@ -613,11 +613,18 @@ pub(crate) fn sys_msgctl(args : SyscallArgs) -> UserRet {
             {
                 return UserRet::from_error(ErrNo::EPERM);
             }
+            let mode = (queue.mode & !0o777) | (update.perm.mode & 0o777);
+            let changed = queue.uid != update.perm.uid || queue.gid != update.perm.gid ||
+                          queue.mode != mode || queue.qbytes != update.qbytes as usize;
             queue.uid = update.perm.uid;
             queue.gid = update.perm.gid;
-            queue.mode = (queue.mode & !0o777) | (update.perm.mode & 0o777);
+            queue.mode = mode;
             queue.qbytes = update.qbytes as usize;
             queue.ctime = timestamp;
+            drop(registry);
+            if changed {
+                CHANGES.notify();
+            }
             Ok(0)
         }
         _ => Err(ErrNo::EINVAL),
