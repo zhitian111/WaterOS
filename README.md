@@ -334,14 +334,10 @@ make run   ARCH=la PROFILE=pre
 make shell ARCH=rv PROFILE=pre SMP=8 SDCARD=/path/to/rootfs.img
 ```
 
-双架构决赛内核可通过 `make all` 一次构建。主要产物位于 `os/`：
-
-```text
-kernel-rv-pre      kernel-rv-final      kernel-rv
-kernel-la-pre      kernel-la-final      kernel-la
-```
-
-其中 `kernel-rv` 与 `kernel-la` 是各架构当前 `final` 构建的副本。
+比赛交付时，准备好两种架构的工具链后执行 `make all`。**构建开始前会删除 `os/` 顶层所有
+匹配 `kernel-*` 的普通文件和符号链接**，请先将需要保留的产物移到其他目录。
+成功后该目录只留下两个内核文件 `kernel-rv` 和 `kernel-la`。
+从仓库根目录执行 `make all` 还会将两者复制到根目录。根目录直接执行 `make` 只显示帮助。
 
 ### 构建自有用户镜像
 
@@ -453,16 +449,15 @@ make run ARCH=rv PROFILE=pre EXTRA_FEATURES=display-demo
 | `make run` | 先执行 `build`，再启动 QEMU，由用户态 `/init` 接管 |
 | `make boot` | 直接运行已有产物，可更换 `INITRD` 和 `SDCARD`。修改 `MODE` 或 `SCRIPT` 后需重新构建 |
 | `make shell` | 以 `MODE=shell` 调用 `run`，进入交互式 guest shell |
-| `make all` | 构建两种架构的 `final` 内核，并生成 `kernel-rv` 与 `kernel-la` 副本 |
+| `make all` | 清理 `os/` 顶层的 `kernel-*` 产物，构建并校验两架构交付内核 |
 | `make clean` | 清理顶层和组件 workspace 的 Cargo 产物，保留配置和清单备份 |
 | `make configure` | 刷新 `feature-tree.txt`，只在缺失时创建 `config.conf` |
 | `make fmt` | 使用 Taplo 和 rustfmt 格式化 Cargo manifest 与 Rust 源码 |
 | `make version` | 打印由版本号、提交数量、分支和日期组成的开发版本信息 |
 | `make stat [DIR=.]` | 默认统计整个仓库的开发历史贡献度（有效新增字符占比），排除导出历史、文档和 vendor；带进度条与结果条形图，DETAILS=1 查看明细，详见 [统计口径](os/scripts/README.md#历史改动统计) |
 
-构建结果使用 `kernel-{架构}-{阶段}` 命名，例如 `kernel-rv-pre` 和
-`kernel-la-final`。`make all` 额外生成的 `kernel-rv`、`kernel-la` 指向当前两架构的
-决赛构建。
+`make build` 按 `ARCH` 和 `PROFILE` 生成单个开发内核，例如 `kernel-rv-pre` 或
+`kernel-la-final`。交付构建的固定配置见[构建产物](docs/tools/makefile.md#构建产物)。
 
 `MODE=run` 用于执行镜像内的指定脚本。`SCRIPT` 和可选的 `GUEST_SHELL` 都是 guest
 文件系统中的绝对路径：

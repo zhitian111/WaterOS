@@ -103,8 +103,14 @@ kernel-rv-pre       kernel-rv-final
 kernel-la-pre       kernel-la-final
 ```
 
-`make all` 构建两个 `final` 目标，并额外生成 `kernel-rv` 与 `kernel-la` 兼容副本。Cargo
-中间产物仍位于 `target/<target-triple>/<profile>/`，不应直接作为比赛提交文件。
+**执行 `make all` 前先移走需要保留的 `os/kernel-*` 文件。** 交付目标会在编译前删除
+`os/` 顶层所有匹配该模式的普通文件和符号链接，包括手动保存的副本。即使编译失败也不会恢复。
+
+[交付目标](../../os/Makefile)直接用 release 配置分别构建两种 QEMU 平台，固定使用
+`heap-tlsf`，不经过 `kernel-*-final` 目标。`MODE`、`EXTRA_FEATURES`、`GDB_BUILD` 和
+`HEAP_ALLOCATOR_FEATURE` 仅用于开发构建。成功时会校验 ELF 架构、文件内容和交付文件名，
+确保 `os/` 顶层匹配 `kernel-*` 的文件只有 `kernel-rv` 与 `kernel-la`。
+在[仓库根目录](../../Makefile)执行 `make all` 还会将这两个文件复制到根目录。
 
 ### Loongson 2K1000LA 真机
 
