@@ -76,25 +76,35 @@ const TIMER_SLICE_TICKS : u64 = 10_000_000;
 /// 基础浮点状态仍由现有信号上下文路径管理。
 const LOONGARCH_EUEN_FPE_SXE : usize = (1 << 0) | (1 << 1);
 
+/// 在共用入口（ECFG.VS=0）上，Ecode=0 表示中断。IS 反映当前电平，
+/// 从 CPU 接受中断到汇编保存 ESTAT 之间，设备可以撤销请求。
+#[inline]
+fn withdrawn_interrupt(estat : usize, prmd : usize) -> bool {
+    estat == 0 && prmd & LOONGARCH_PRMD_PIE != 0
+}
+
 #[inline]
 fn decode_loongarch64_trap_cause(estat : usize) -> TrapCause {
     let ecode = (estat >> 16) & 0x3F;
-    if ecode == 0 && (estat & IPI_INTERRUPT_PENDING) != 0 {
-        return TrapCause::Interrupt(Interrupt::SupervisiorSoft);
-    }
-    if ecode == 0 && (estat & TIMER_INTERRUPT_PENDING) != 0 {
-        return TrapCause::Interrupt(Interrupt::SupervisiorTimer);
-    }
-    if (estat & EXTERNAL_INTERRUPT_PENDING) != 0 {
-        return TrapCause::Interrupt(Interrupt::SupervisiorExternel);
+    // 同步异常也可能同时观察到挂起的 HWI，此时必须先按 Ecode 处理异常。
+    if ecode == 0 {
+        let interrupt = if estat & IPI_INTERRUPT_PENDING != 0 {
+            Interrupt::SupervisiorSoft
+        } else if estat & TIMER_INTERRUPT_PENDING != 0 {
+            Interrupt::SupervisiorTimer
+        } else if estat & EXTERNAL_INTERRUPT_PENDING != 0 {
+            Interrupt::SupervisiorExternel
+        } else {
+            Interrupt::Unsupported(estat)
+        };
+        return TrapCause::Interrupt(interrupt);
     }
     match ecode {
         1 | 7 | 8 => TrapCause::Exception(Exception::LoadPageFault),
         // ecode 2 = PIS (store invalid), ecode 4 = PME (page modified).
         2 | 4 => TrapCause::Exception(Exception::StorePageFault),
         3 | 6 => TrapCause::Exception(Exception::InstructionPageFault),
-        // ADEM: data address error (not a software breakpoint).  LA264 raises
-        // this for non-aligned loads/stores when UAL is disabled.
+        // ALE: LA264 raises this for unaligned loads/stores when UAL is disabled.
         9 => TrapCause::Exception(Exception::AddressError),
         11 => TrapCause::Exception(Exception::UserEnvCall),
         12 => TrapCause::Exception(Exception::Breakpoint),
@@ -312,8 +322,17 @@ pub const fn timer_slice_ticks() -> u64 { TIMER_SLICE_TICKS }
 
 /// 汇编 `bl trap_entry_rust` 转入：在权威 trap 帧指针上完成 syscall / 定时器 /
 /// 其它异常的组合层分发；本层只负责保持帧布局和解码语义。
+///
+/// # Safety
+/// 仅由 `__alltraps` 传入本次异常已完整保存的、可独占访问的 trap 帧。
 #[unsafe(no_mangle)]
-pub extern "C" fn trap_entry_rust(cx_ptr : *mut TrapContext) {
+pub unsafe extern "C" fn trap_entry_rust(cx_ptr : *mut TrapContext) {
+    // SAFETY: 汇编已按 TrapContext 布局写入 ESTAT 和 PRMD，仅读取本次快照。
+    let cx = unsafe { &*cx_ptr };
+    if withdrawn_interrupt(cx.estat, cx.prmd) {
+        // 没有待确认的中断源。由汇编按原 ERA 和 PRMD 恢复，被重新置位的请求会再次进入。
+        return;
+    }
     kernel_trap::invoke_kernel_trap_handler(cx_ptr.cast());
 }
 
@@ -436,5 +455,34 @@ impl SignalFrameCodec for TrapContext {
                             .wrapping_sub(instruction_bytes);
         context.gprs[4..10].copy_from_slice(&args);
         context.gprs[11] = syscall_nr;
+    }
+}
+
+#[cfg(test)]
+mod cause_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_empty_snapshot_with_interrupts_enabled_can_return_early() {
+        assert!(withdrawn_interrupt(0, LOONGARCH_PRMD_PIE));
+        assert!(!withdrawn_interrupt(0, 0));
+        for bit in 0..usize::BITS {
+            assert!(!withdrawn_interrupt(1 << bit, LOONGARCH_PRMD_PIE));
+        }
+        assert!(matches!(decode_loongarch64_trap_cause(1 << 10),
+                         TrapCause::Interrupt(Interrupt::Unsupported(_))));
+    }
+
+    #[test]
+    fn pending_external_interrupt_cannot_hide_a_synchronous_exception() {
+        let hwi = 1 << 2;
+        assert!(matches!(decode_loongarch64_trap_cause(hwi),
+                         TrapCause::Interrupt(Interrupt::SupervisiorExternel)));
+        assert!(matches!(decode_loongarch64_trap_cause((11 << 16) | hwi),
+                         TrapCause::Exception(Exception::UserEnvCall)));
+        assert!(matches!(decode_loongarch64_trap_cause((2 << 16) | hwi),
+                         TrapCause::Exception(Exception::StorePageFault)));
+        assert!(matches!(decode_loongarch64_trap_cause((63 << 16) | hwi),
+                         TrapCause::Exception(Exception::Unsupported(63))));
     }
 }

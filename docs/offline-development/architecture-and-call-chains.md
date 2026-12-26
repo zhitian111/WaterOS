@@ -35,11 +35,11 @@ flowchart TD
 
 1. 架构和串口足以输出早期日志；
 2. runtime heap 建立后才允许普通 `alloc`；
-3. `mm::init_after_boot` 建立物理帧池和内核页表；
-4. task/scheduler、trap、定时器和 IPI 具备运行条件；
-5. driver 探测产生块设备等注册对象；
-6. FS 选择根设备和后端，VFS 才能打开根卷文件；
-7. bringup/operator 装载 ELF 并创建首个用户任务。
+3. 初始化调度状态，安装 trap 处理函数，探测外部归档；
+4. `mm::init_after_boot` 建立内核页表与物理帧池，排除 DTB 与外部归档占用的页；
+5. AP 上线后，驱动探测并注册设备；
+6. FS 探测可用后端，内核安装解包完成的 ramfs；
+7. `user_init` 启动 PID 1，让 [`/init`](../../user/initramfs/init) 处理磁盘和后续程序。
 
 ```mermaid
 sequenceDiagram
@@ -50,17 +50,21 @@ sequenceDiagram
     participant Platform as platform
     participant Driver as driver
     participant FS as fs/rootfs
-    participant User as bringup/operator
+    participant User as user_init
+    participant Init as PID 1 /init
 
     Entry->>Runtime: console/logging/heap
-    Entry->>MM: DTB 地址与 RAM 上界
-    MM->>Platform: 激活内核地址空间
     Entry->>Task: 初始化调度状态
-    Entry->>Platform: trap/timer/IPI/SMP
+    Entry->>Platform: 注册 trap 处理函数
+    Entry->>MM: DTB、RAM 上界与可选外部归档区间
+    MM->>Platform: 激活内核地址空间
+    Entry->>Platform: 启动 AP
     Entry->>Driver: DTB/MMIO/PCI 探测
-    Entry->>FS: 选择块设备、挂载根卷
-    Entry->>User: 读取 ELF、构造用户地址空间和栈
-    User->>Task: spawn 用户任务
+    Entry->>FS: 探测后端，解包并安装 ramfs
+    Entry->>User: 安排初始用户进程
+    User->>Task: 准备 ELF、用户栈和进程状态
+    Task->>Init: 调度首个用户任务
+    Init->>FS: 经 mount 挂载伪文件系统与可选磁盘
 ```
 
 修改初始化顺序时，不要只检查函数能否调用；还要检查其中是否分配堆、申请物理页、睡眠、访问

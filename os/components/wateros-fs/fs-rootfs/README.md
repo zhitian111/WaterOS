@@ -6,44 +6,30 @@ rootfs 保存当前活动文件系统实现和已挂载根卷句柄。它负责�
 
 ## 状态
 
-[`registry.rs`](rootfs-impl/impl-kernel/src/registry.rs) 中四个独立 mutex 保存：
+[`registry.rs`](rootfs-impl/impl-kernel/src/registry.rs) 中分别保存探测结果和根卷快照。
 
 | 状态 | 含义 |
 | --- | --- |
 | `ACTIVE_FS_IMPL` | 聚合层 probe 后选择的 `'static dyn FsImpl` |
-| `ROOT_FS` | 根卷只读共享句柄，供 ELF loader/内核读取 |
-| `ROOT_RW_FS` | 根卷读写共享句柄，供 VFS 修改路径 |
-| `ROOT_DEV_PATH` | 最近成功挂载使用的 devfs 路径 |
+| `ROOT` | 一个 `Mutex<Option<RootVolume>>`，整组发布只读句柄、可选读写句柄和可选设备路径 |
 
-[`state.rs`](rootfs-impl/impl-kernel/src/state.rs) 的 `MOUNT_GENERATION` 在成功挂载或 mount view 变化后递增，VFS 可用它识别需要失效的缓存视图。
+[`state.rs`](rootfs-impl/impl-kernel/src/state.rs) 的 `MOUNT_GENERATION` 在根卷发布、清除或挂载视图变化后递增，VFS 用它识别旧缓存。
 
 ## 启动调用链
 
-```text
-fs::init_after_boot
-  -> devfs default root
-  -> registered FsImpl probe
-  -> rootfs::set_active_fs_impl
+1. `fs::init_after_boot` 刷新 devfs 并探测块设备。选中的实现留给后续挂载，未探测到设备也能启动内存根。
+2. `fs::install_ramfs_root` 在初始根为空时安装已完整解包的 ramfs。内存根没有块设备路径，`is_ramfs_root()` 为真。
+3. PID 1 挂载块卷后可通过 [VFS](../../wateros-vfs/vfs-impl/impl-fs-bridge/README.md) 发起一次换根。VFS 验证并同步后调用 `fs::replace_ramfs_root`，传入源挂载的 RW 句柄及真实设备路径。
+4. 两次发布都通过 [ReadView](../src/root.rs) 在同一 RW 实例上提供 RO 视图，避免再次打开块卷。调用方在挂载表锁外放下旧内存根的引用，仍被持有的句柄按 `Arc` 生命周期释放。
 
-user_bringup_bus
-  -> mount_default_root_rw
-  -> devfs::lookup_block_device
-  -> active impl mount_ro(device.clone)
-  -> active impl mount_rw(device)
-  -> 提交 ROOT_FS + ROOT_RW_FS + ROOT_DEV_PATH
-  -> bump_mount_generation
-```
-
-RO 与 RW handle 都必须建立。只安装 RW 会让依赖 `root_fs()` 的 ELF load 返回 Unsupported；只安装 RO 则所有修改失败。
-
-当前 `mount_root_rw_from_block_path` 顺序创建 RO、RW 后逐项写全局槽。修改时要考虑第二次 mount 失败与重复 mount：理想事务是先把所有可失败对象构造在局部变量中，再一次性提交全局状态；不能先清旧根再发现新根挂载失败。
+直接从块设备创建 RW 根的 `mount_root_rw_from_block_path` 仍保留，两个视图都挂载成功后才整体发布。
 
 ## 辅助挂载
 
 `mount_aux_ro_from_block_path` 与 `mount_aux_rw_from_block_path` 创建独立卷句柄，不替换根槽。若 path alias 最终指向与根相同的 `Arc` block device：
 
-- RO 可复用已有 `ROOT_FS`；
-- RW 可复用已有 `ROOT_RW_FS`；
+- RO 可复用已有 `RootVolume.ro`；
+- RW 可复用已有 `RootVolume.rw`；
 - 避免对同一设备建立互不知情的多份 RW backend/cache。
 
 比较设备身份应使用 `Arc::ptr_eq` 或稳定 device identity，不能只比较路径字符串，因为 `/dev/vblk0`、`/dev/vda`、`/dev/vda1` 当前可能是同一对象。
@@ -52,4 +38,4 @@ RO 与 RW handle 都必须建立。只安装 RW 会让依赖 `root_fs()` 的 ELF
 
 新增根选择策略时定义：多盘优先级、无设备、probe miss、RO-only backend、重复挂载和 alias。新增 unmount/switch-root 必须先处理 VFS mount/page cache/open handles 与写回，再改变 generation 和全局槽。
 
-最小回归：无盘应返回 `NotMounted` 而非 panic；坏 superblock probe miss；正常镜像同时可读 ELF 和写文件；同盘 alias auxiliary mount 不创建第二个 RW 实例；重复启动/挂载不泄漏 handle。
+最小回归：无盘时可安装内存根，直接挂载默认块卷返回 `NotMounted`；坏 superblock probe miss；正常镜像同时可读 ELF 和写文件；同盘 alias auxiliary mount 不创建第二个 RW 实例；重复启动/挂载不泄漏 handle。

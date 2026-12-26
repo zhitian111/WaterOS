@@ -31,7 +31,7 @@ cd os   # 工作目录固定为 os/
 - **运行 / 调试**：用 `make rv_qemu_run`、`make la_qemu_run` 等，底层脚本在 `os/scripts/`。
 - **静态检查**：用 `make rv_check` / `make la_check` / `make check`，不要默认对整个 workspace 裸跑 `cargo check`（feature 与 target 可能不一致）。
 - **Agent 必须亲自执行**：需要验证时自己跑命令并读输出，不要只「建议用户运行」。
-- **测例回归**：赛题 `*_testcode.sh` 通过 `user_bringup_busybox.rs` 的 `SCRIPT_PATHS` 分阶段启用，再 `make rv_qemu_run`；细则见 `docs/prompts/tasks/run_testsuits_qemu.md`。
+- **测例回归**：使用 `make run MODE=run SCRIPT=/glibc/basic_testcode.sh` 验证单项。分阶段回归见 `docs/agents/tasks/run_testsuits_qemu.md`。
 
 ### 常用 Make 目标（RISC-V 主线）
 
@@ -66,14 +66,14 @@ cd os   # 工作目录固定为 os/
 - RISC-V QEMU 脚本：`os/scripts/run/rv_qemu_run.sh`（virtio-blk + `sdcard-rv.img`；网络参数见脚本内注释）
 - PC 监视：`os/scripts/debug/pc_trace_watch.py`（`make rv_pc_watch`）
 - 符号解析：`os/scripts/debug/resolve_pc_symbol.py`（`make rv_symbol_at ADDR=0x...`）
-- 测例开关：`os/src/user_bringup_busybox.rs`（`SCRIPT_PATHS`，分 P1–P6 阶段注释）
+- 自动测例选择见 `user/initramfs/lib/wateros/competition.sh`，分阶段入口为 `os/scripts/testing/run_phase_tests.sh`。
 - 测例日志解析：`os/scripts/testing/parse_qemu_test_log.py`
 
 ### 编码类任务的默认验证顺序
 
 1. `cd os && make rv_check`（或改动跨架构时再加 `make la_check`）
 2. `cd os && make rv_qemu_run`（需要运行时行为时）
-3. 涉及赛题测例时，按 `docs/prompts/tasks/run_testsuits_qemu.md` 只启用一个阶段后再跑
+3. 涉及赛题测例时，按 `docs/agents/tasks/run_testsuits_qemu.md` 选择对应脚本运行
 
 ## 回答与交付风格
 

@@ -54,10 +54,10 @@
 系统、进程间通信、设备驱动和平台实现拆分为职责明确的 `wateros-*` 组件。组件之间通过
 稳定接口协作，架构差异留在平台、驱动和页表实现中，通用内核机制由两种架构共同使用。
 
-Cargo feature 树负责在编译期选择目标平台、组件能力和具体实现。根镜像中的测试类型
-则在启动后通过 `/glibc/cagent_testcode.sh` 探针判定。这套配置
-方式让我们可以在同一份内核源码上组合不同运行环境，同时保持依赖边界清楚、最终产物
-精简。目前，WaterOS 已实现 SMP 任务调度、虚拟内存、VFS 与 ext4、IPC、VirtIO
+Cargo feature 树负责在编译期选择目标平台、组件能力和具体实现。内核解开 initramfs，
+在内存根上启动 PID 1 的 [`/init`](./user/initramfs/init)。它负责挂载磁盘，按镜像内容
+交给真正的系统 init 或在用户态运行比赛脚本。具体流程见[启动与换根](./docs/workflows/initramfs.md)。
+目前，WaterOS 已实现 SMP 任务调度、虚拟内存、VFS 与 ext4、IPC、VirtIO
 设备、网络协议栈及常用 Linux 系统调用等核心能力。
 
 外部设备 IRQ 的控制器、VirtIO 共享线路确认及事件等待已接入平台/驱动分层；
@@ -124,12 +124,16 @@ WaterOS 已在以下环境中完成构建、启动及赛事测试验证。
   </tbody>
 </table>
 
+新启动路径另在 QEMU 11.1.4 的 RV 和 LA 上使用临时镜像验证了无盘引导、
+换根与脚本调度。表中的历史赛事和真机记录不代表这次变更已在相同环境复验。
+
 ## 系统架构
 
 WaterOS 由一组职责独立的 `wateros-*` 组件组成。顶层 `wateros` crate 只负责内核入口
 和启动编排，用户请求由系统调用组件分发到对应的内核服务，状态和机制则留在真正拥有
 它们的子系统中。下图展示主要调用和依赖关系，省略组件内部的 `api-v0` 与 `impl-*`
-分层。
+分层。图中启动路径从外部或内嵌的 newc 归档开始，内核安装 ramfs 并启动 `/init`。
+换根、终端与比赛流程由用户态脚本管理。
 
 <div align="center">
   <img src="./docs/assert/diagrams/wateros-architecture.svg" width="100%" alt="WaterOS 系统架构" />
@@ -162,6 +166,7 @@ WaterOS/
 ├── user/                     # 自有用户空间与 EXT4 镜像构建工程
 │   ├── Makefile              # 用户空间构建、镜像与检查入口
 │   ├── configs/              # 用户态架构与交叉工具链配置
+│   ├── initramfs/            # PID 1 入口、早期挂载和比赛队列
 │   ├── rootfs/base/          # 架构无关的基础根文件系统布局
 │   ├── packages/             # BusyBox、Nano-X 与现场工具包定义
 │   ├── tools/                # Package 编排、工具链与 EXT4 镜像工具
@@ -175,7 +180,7 @@ WaterOS/
     ├── feature-tree.txt      # 工作区全量 Cargo feature 树
     ├── .rustfmt.toml         # Rust 代码格式配置
     ├── .taplo.toml           # TOML 格式配置
-    ├── src/                  # 内核入口、Trap 处理与测试编排
+    ├── src/                  # 内核入口、Trap 处理与 PID 1 发布
     ├── components/           # WaterOS 内核组件
     ├── scripts/              # 构建、运行、测试和诊断工具
     │   ├── competition/      # 比赛平台与提交环境辅助工具
@@ -277,7 +282,7 @@ WaterOS 的构建与运行统一由 `os/Makefile` 管理。下面的命令均在
 
 ### 环境准备
 
-构建环境需要 Rust nightly、两个裸机目标、GNU Make、Python 3，以及对应架构的 QEMU：
+构建环境需要 Rust nightly、两个裸机目标、GNU Make、Python 3.11+，以及对应架构的 QEMU：
 
 ```bash
 cd os
@@ -288,6 +293,10 @@ rustup target add --toolchain nightly \
   loongarch64-unknown-none
 rustup override set nightly
 ```
+
+默认构建还需要目标架构的 Linux 交叉编译器来生成静态 BusyBox。可从 `os/` 执行
+`make -C ../user setup ARCH=rv` 或 `make -C ../user setup ARCH=la`，详见
+[工具链说明](./user/README.md#工具链)。离线评测可[显式嵌入预制归档](./docs/workflows/initramfs.md)。
 
 将赛事根文件系统镜像放入 `os/`，或在运行时通过 `SDCARD` 指定其他路径。默认文件名如下：
 
@@ -301,6 +310,9 @@ rustup override set nightly
 ```bash
 # 查看当前参数解析后的完整配置
 make show-config ARCH=rv PROFILE=pre
+
+# 无盘启动，进入内存根上的终端
+make run ARCH=rv SDCARD=none
 
 # RISC-V64
 make build ARCH=rv PROFILE=pre
@@ -348,11 +360,10 @@ make shell ARCH=rv PROFILE=pre \
 
 WaterOS 不为不同平台维护多套源代码。Makefile 将命令行参数组合为顶层 Cargo
 features，再由各 `wateros-*` 组件继续选择接口实现。平台和可选能力在编译期确定；
-`pre`/`final` 不再产生不同内核代码，只保留为默认镜像与产物名的兼容配置。auto 模式在
-根文件系统挂载后检查 `/glibc/cagent_testcode.sh`：存在时运行决赛队列，否则运行初赛队列。
+`pre`/`final` 只选择默认镜像与产物名。自动模式先检查磁盘的 `/sbin/init`，没有系统
+init 时由[用户态队列](./user/initramfs/lib/wateros/competition.sh)识别比赛镜像。
 
-平台 profile 同时选择唯一的编译期日志上限：RISC-V64 当前为 `Warn`，LoongArch64 当前为
-`Error`。该选择通过 `wateros-runtime` 转发到 `log/max_level_*`，更详细的日志宏及其参数
+两个 QEMU profile 的编译期日志上限均为 `Error`。该选择通过 `wateros-runtime` 转发到 `log/max_level_*`，更详细的日志宏及其参数
 求值不会进入最终内核；运行期间不再改变日志级别。
 
 Makefile 提供统一的 `make <目标> 参数=值` 接口。例如：
@@ -370,10 +381,11 @@ make run ARCH=la PROFILE=final SMP=4 SDCARD=/path/to/rootfs.img
 | `ARCH` | 目标架构。`rv` 选择 RISC-V64、OpenSBI 和 VirtIO MMIO；`la` 选择 LoongArch64 和 VirtIO PCI | `rv` |
 | `PROFILE` | 镜像配置与产物后缀。`pre`/`final` 使用相同内核代码，只选择不同的默认镜像和文件名 | `pre` |
 | `SMP` | QEMU 虚拟 CPU 数量，只接受 `1..8` | `8` |
-| `MODE` | guest 启动行为：`auto` 执行内核编排的测试队列；`shell` 进入交互终端；`run` 执行 `SCRIPT` 指定的脚本。Loongson 2K1000LA 真机 profile 未显式指定模式时默认进入 `/bin/bash`（无该文件则回退 `/bin/sh`） | `auto`（2K1000LA 真机默认 `shell`） |
+| `MODE` | `auto` 由 `/init` 选择启动流程，`shell` 进入交互终端，`run` 执行指定脚本 | `auto`（2K1000LA 真机默认 `shell`） |
 | `SCRIPT` | `MODE=run` 时要执行的 guest 脚本，必须是绝对路径；其他模式下不能设置 | 空 |
-| `GUEST_SHELL` | 覆盖 guest 命令解释器，必须是 guest 内的绝对路径；留空时由内核自动选择 | 空 |
-| `SDCARD` | 本次运行使用的根文件系统镜像，可覆盖架构和阶段对应的默认镜像 | 见下方镜像参数 |
+| `GUEST_SHELL` | 覆盖 guest 命令解释器，必须是 guest 内的绝对路径；留空时用 `/bin/sh` | 空 |
+| `SDCARD` | 根文件系统镜像路径，`none` 表示不接磁盘 | 见下方镜像参数 |
+| `INITRD` | QEMU 启动时优先加载的外部 newc 归档路径 | 空，使用内核内嵌归档 |
 | `SNAPSHOT` | `1` 使用 QEMU 内存快照，不向基础镜像写回；`0` 允许正常块设备写入 | 未启用写盘时为 `1` |
 | `WRITE_DISK` | `1` 明确请求持久化写盘，并使 `SNAPSHOT` 默认变为 `0`；`0` 保护基础镜像 | `0` |
 | `HEAP_ALLOCATOR_FEATURE` | 顶层内核堆 feature。当前常用值为 `heap-tlsf` 或 `heap-linked-list` | `heap-tlsf` |
@@ -425,7 +437,8 @@ make run ARCH=rv PROFILE=pre EXTRA_FEATURES=display-demo
 | `make show-config` | 打印参数解析后的最终配置，排查镜像、模式和 feature 选择时应先运行它 |
 | `make build` | 构建指定架构和阶段的 release 内核 |
 | `make check` | 对指定架构和阶段执行 `cargo check`，不生成可启动内核 |
-| `make run` | 先执行 `build`，再启动 QEMU；`MODE=auto` 时运行内核的 bring-up 队列 |
+| `make run` | 先执行 `build`，再启动 QEMU，由用户态 `/init` 接管 |
+| `make boot` | 直接运行已有产物，可更换 `INITRD` 和 `SDCARD`。修改 `MODE` 或 `SCRIPT` 后需重新构建 |
 | `make shell` | 以 `MODE=shell` 调用 `run`，进入交互式 guest shell |
 | `make all` | 构建两种架构的 `final` 内核，并生成 `kernel-rv` 与 `kernel-la` 副本 |
 | `make clean` | 清理顶层和组件 workspace 的 Cargo 产物，以及 feature 配置备份 |
@@ -508,10 +521,8 @@ make la_symbol_at ADDR=0x9000000000200000
 | `scripts/pc-hot/pc-hot-{rv,la}.sh` | 对指定架构采样热点 PC；详细参数见脚本头部 |
 | `scripts/syscall-profile/syscall-profile-{rv,la}.sh` | 采集 syscall 画像；结果分析见 [`scripts/syscall-profile/README.md`](./os/scripts/syscall-profile/README.md) |
 
-部分专项验收脚本会临时改写 bring-up 队列或磁盘镜像，例如
-`testing/run_perf_bringup_phases*.sh`、`testing/run_iozone_minimal.sh`、
-`testing/ltp_hang_iterate.sh` 和 `testing/ltp_prune_sdcard_before.sh`。它们面向对应性能任务，运行前应先阅读脚本头部、确认镜像
-路径，并保持工作区可恢复，不应作为普通启动方式使用。
+分阶段测试通过 `MODE=run` 指定脚本。`testing/initramfs_smoke.py` 使用临时镜像验证
+双架构启动路径。LTP 诊断脚本只处理镜像副本，默认启动不裁剪测例。
 
 完整的目录分类、脚本清单和安全边界见
 [`os/scripts/README.md`](./os/scripts/README.md)。
@@ -547,7 +558,7 @@ VisionFive 2 GMAC 使用固定到提交 `e918894a` 的 `dwmac-rs` 本地副本�
 本地记录见 `os/vendor/dwmac-rs/WATEROS.md`）。
 
 `user/vendor/` 保存用户空间构建所需的固定版本源码。目前包括以 GPL-2.0 许可发布的
-BusyBox 1.33.1，以及以 MPL-1.1 许可发布的 Microwindows/Nano-X。构建器始终在
+BusyBox 1.33.1（同时用于内核内嵌的 initramfs），以及以 MPL-1.1 许可发布的 Microwindows/Nano-X。构建器始终在
 `user/build/` 中复制、打补丁并编译上游源码，不会原地修改 vendor 内容。具体来源、
 版本和补丁基线见 [`BUSYBOX_SOURCE.md`](./user/vendor/BUSYBOX_SOURCE.md) 与
 [`MICROWINDOWS_SOURCE.md`](./user/vendor/MICROWINDOWS_SOURCE.md)，许可证原文分别保留在

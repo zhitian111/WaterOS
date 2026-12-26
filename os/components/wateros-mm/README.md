@@ -57,7 +57,7 @@ sequenceDiagram
     participant Task as wateros-task::spawn
     participant Arch as platform::arch::paging
 
-    Boot->>MM: dtb_pa, memory_end
+    Boot->>MM: dtb_pa, memory_end, initrd
     MM->>KA: 初始化帧池、内核恒等映射
     KA->>Arch: activate_address_space_token_and_flush(token)
     ELF->>ELF: 创建用户页表和 PT_LOAD VMA/映射
@@ -122,8 +122,8 @@ shootdown 事务由 `TLB_SHOOTDOWN_LOCK` 串行，避免单个 pending slot 被�
 
 ## 初始化、配置与可观测性
 
-1. 顶层启动在堆和架构基础初始化后调用 `mm::init_after_boot(dtb_pa, memory_end)`（`os/src/main.rs`）。
-2. `kernel_mm::init` 初始化帧池、建立并激活内核页表，发布内核 token，并注册 task 生命周期和 CPU 使用钩子。
+1. 顶层启动在堆和架构基础初始化后调用 `mm::init_after_boot(dtb_pa, memory_end, initrd)`（`os/src/main.rs`）。`initrd` 是可选的、已校验的外部归档物理字节半开区间。
+2. `kernel_mm::init` 排除归档覆盖的所有物理页，初始化帧池、建立并激活内核页表，发布内核 token，并注册 task 生命周期和 CPU 使用钩子。外部归档以静态只读切片发布，解包后仍保留，内嵌归档则已包含在内核镜像中。
 3. 之后才可创建用户地址空间、装载 ELF、使用 `OwnedPhysPage` 或执行用户拷贝。AP 通过 `mm::kernel_mm::kernel_satp()` 激活已发布的内核地址空间（RISC-V `os/src/main.rs::ap_main`）。
 
 聚合 crate 提供 `test_with_range` 和 feature 条件下的 `self_test`；后者不猜测物理内存范围，要求帧池已经初始化。`test_user_copy_progress` 覆盖用户写入进度契约和两套实现的定向自检（`src/lib.rs`）。运行期日志使用 `[mm]`、`[kernel-mm]`、`[tlb]` 和 `[frame-allocator]` 前缀；RISC-V 的 `user-copy-diagnostics` 在 debug 构建可输出用户 VA 探针，LoongArch 路径只输出句柄/token 诊断（`wateros-syscall/.../user_copy.rs`）。

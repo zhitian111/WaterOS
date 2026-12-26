@@ -4,3 +4,6 @@
     edition = "2024"
 
 [dependencies]
+
+[features]
+    qemu-riscv64-initrd = []

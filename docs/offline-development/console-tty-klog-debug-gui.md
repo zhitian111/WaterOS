@@ -58,7 +58,7 @@ UART/host input
   -> wake input waitqueue
 ```
 
-`Ctrl-C` 失效应分别检查：原始字节是否到达、TTY 是否启用 `ISIG`、`VINTR` 是否匹配、foreground pgid 是否正确、事件是否被 operator input worker 投递、signal 是否在 trap 返回时送达。直接往 UART 写 `^C` 文本不能替代这条链。
+`Ctrl-C` 失效应分别检查：原始字节是否到达、TTY 是否启用 `ISIG`、`VINTR` 是否匹配、foreground pgid 是否正确、事件是否被 [串口输入任务](../../os/src/console_input.rs) 投递、signal 是否在 trap 返回时送达。直接往 UART 写 `^C` 文本不能替代这条链。
 
 TTY read 同样使用 reserve-copy-commit。canonical 数据在整行/VEOF 后就绪；用户 copy 失败必须把未复制字节按原序放回，不能把输入吞掉。
 

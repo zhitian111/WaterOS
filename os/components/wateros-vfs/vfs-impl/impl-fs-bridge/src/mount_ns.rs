@@ -65,6 +65,13 @@ impl PerTaskMountNsRegistry {
         self.namespaces.get(&owner)
     }
 
+    /// 换根时在同一个 registry 临界区内比较并替换已经验证过的快照。
+    pub(crate) fn namespace_slot_mut(&mut self, task_id: task::TaskId)
+                                     -> Option<&mut Arc<MountNamespace>> {
+        let owner = self.effective_owner(task_id);
+        self.namespaces.get_mut(&owner)
+    }
+
     /// 可变访问；惰性初始化后保证存在。
 // 本方法代码由AI完成
     pub fn namespace_for_mut(&mut self, task_id: task::TaskId) -> &mut MountNamespace {

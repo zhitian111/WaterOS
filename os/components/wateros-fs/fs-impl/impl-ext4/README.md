@@ -87,7 +87,7 @@ block I/O 失败应最终为 Driver/Io，不能静默继续写 metadata。
 probe 持 block device mutex 读取 2 字节；mount/operation 通过库回调多次锁设备。不要在外层
 持同一设备锁调用本后端，否则会自锁。
 
-## 调用链
+## 直接挂载块根的兼容调用链
 
 ```text
 fs::init_after_boot
@@ -102,7 +102,8 @@ fs::init_after_boot
 ```
 
 当前没有后端 `sync`，所以 `fsync/syncfs` 若最终要求该方法会得到 Unsupported；不能把写 syscall
-返回成功当成掉电持久化成功。
+返回成功当成掉电持久化成功。启动内存根切换到已挂载的块卷时也会同步目标卷，
+此后端尚不能完成该交接。
 
 ## 补稳定节点能力的路线
 

@@ -19,7 +19,17 @@ pub fn self_test() {
     assert_ne!(config.address, config.gateway);
     let endpoint = Ipv4Endpoint { address: [127, 0, 0, 1], port: 8080 };
     assert_eq!(endpoint.port, 8080);
-    assert_eq!(SocketKind::Tcp as u8, 1);
+    // SocketKind 没有数字 ABI。检查协议栈创建的对象，并在进入 PID 1 前释放。
+    match stack::create_tcp_socket() {
+        Ok(handle) => {
+            assert_eq!(stack::socket_kind(handle), Ok(SocketKind::Tcp));
+            stack::socket_close(handle).expect("close TCP self-test socket");
+        }
+        Err(api_v0::NetworkError::StackUnavailable) => {
+            log::info!("[network/impl-smoltcp] no stack available for socket check");
+        }
+        Err(error) => panic!("create TCP self-test socket: {error:?}"),
+    }
     log::info!("[network/impl-smoltcp] configuration and endpoint checks passed");
     log::info!("[network/impl-smoltcp] self_test complete");
 }

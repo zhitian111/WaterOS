@@ -63,7 +63,7 @@ ifneq ($(strip $(JOBS)),)
 COMMON += --jobs $(JOBS)
 endif
 
-.PHONY: help setup doctor build image vf2_disk_latest overlay inspect test clean distclean
+.PHONY: help setup doctor build initramfs image vf2_disk_latest overlay inspect test clean distclean
 
 help:
 	@echo "WaterOS userland / EXT4 image builder"
@@ -71,6 +71,7 @@ help:
 	@echo "  make setup   ARCH=rv              # install the pinned RISC-V musl toolchain"
 	@echo "  make setup   ARCH=la              # install the local LoongArch glibc toolchain"
 	@echo "  make doctor ARCH=rv"
+	@echo "  make initramfs ARCH=rv            # static BusyBox + initramfs/ -> build/images/initramfs-rv.cpio (rv/la)"
 	@echo "  make image  ARCH=rv               # all supported packages (default)"
 	@echo "  make image  ARCH=rv PACKAGE=minimal"
 	@echo "  make image  ARCH=rv PACKAGE=operator"
@@ -120,6 +121,11 @@ doctor:
 
 build:
 	$(TOOL) build $(COMMON)
+
+initramfs:
+	$(PYTHON) ./tools/initramfs.py --arch $(ARCH) \
+		--output "$(if $(strip $(OUTPUT)),$(OUTPUT),build/images/initramfs-$(ARCH).cpio)" \
+		$(if $(strip $(JOBS)),--jobs $(JOBS),)
 
 image:
 	$(if $(and $(filter 1,$(DISK)),$(strip $(FILESYSTEM_IMAGES))),@echo "[Makefile] removing existing disk image: $(DISK_IMAGE_OUTPUT)"; rm -f "$(DISK_IMAGE_OUTPUT)",)

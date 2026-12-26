@@ -3,7 +3,7 @@
 //! 文件系统聚合层：统一 [`api_v0::FsImpl`] 注册、启动期根卷探测，并转发 devfs / rootfs 子 crate。
 //!
 //! 语义契约：[`init`] 刷新 devfs 并探测块设备、注入 rootfs 所选 impl，**不**挂载根卷；
-//! bring-up 通过 [`mount_default_root_rw`] 挂载单一 ext4 RW 视图；[`test`] 依赖该挂载状态。
+//! bring-up 可挂载默认块设备，也可安装已解包的 ramfs。
 //! 默认 ext4 RW 实现为 `impl-another-ext4`；旧实现保留为回退 feature。
 extern crate alloc;
 
@@ -13,6 +13,9 @@ extern crate alloc;
 compile_error!("select only one ext4 backend");
 
 use alloc::vec::Vec;
+
+mod root;
+pub use root::{install_ramfs_root, replace_ramfs_root};
 
 /// 重导出 [`api_v0`]，供依赖方以 `wateros_fs::api` 访问稳定 API 面。
 pub mod api {
@@ -236,7 +239,10 @@ pub fn self_test() {
     rootfs::self_test();
     impl_devfs::self_test();
     #[cfg(feature = "impl-ramfs")]
-    impl_ramfs::self_test();
+    {
+        impl_ramfs::self_test();
+        root::self_test();
+    }
     #[cfg(feature = "impl-another-ext4")]
     impl_another_ext4::self_test();
     #[cfg(feature = "impl-ext4")]

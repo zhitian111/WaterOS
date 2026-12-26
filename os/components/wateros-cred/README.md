@@ -58,7 +58,7 @@ UID/GID（八个 ID）、`[Gid; 32]` 固定数组和有效长度 `supplementary_
 
 ```mermaid
 sequenceDiagram
-    participant B as user_bringup_common / clone
+    participant B as user_init / clone
     participant C as wateros-cred::src/lib.rs
     participant H as impl-root::hooks
     participant R as PerTaskCredRegistry
@@ -71,7 +71,7 @@ sequenceDiagram
     C->>R: child -> effective_owner(parent); ref_counts++
 ```
 
-`os/src/user_bringup_common.rs:104` 负责初始用户任务注册；`sys/task/clone.rs` 在 fork
+`os/src/user_init.rs` 负责初始用户任务注册；`sys/task/clone.rs` 在 fork
 分支调用 `fork_cred`，在线程 clone 分支调用 `share_cred`。fork 得到独立快照，之后的 ID
 修改不会影响父任务；线程共享同一个 owner，因此任一线程的修改对共享组可见。若 clone 失败，
 `clone.rs:432` 调用 `drop_task_cred(child_id)` 回滚新建条目。

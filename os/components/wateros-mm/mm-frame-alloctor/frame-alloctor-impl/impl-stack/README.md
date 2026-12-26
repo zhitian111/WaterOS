@@ -2,14 +2,14 @@
 
 [组件手册](../../../README.md) · [API](../../frame-alloctor-api/api-v0/README.md)
 
-`StackFrameAllocator` 管理一个 4 KiB PPN 半开区间和至多一个保留子区间。新帧从高地址向低地址取，归零引用的帧进入 LIFO 回收栈。全局实例由 BSP 初始化，运行期以“关本 CPU 中断 + SMP 自旋锁”保护。
+`StackFrameAllocator` 管理一个 4 KiB PPN 半开区间和若干保留子区间。新帧从高地址向低地址取，归零引用的帧进入 LIFO 回收栈。全局实例由 BSP 初始化，运行期以“关本 CPU 中断 + SMP 自旋锁”保护。
 
 ## 核心字段与不变量
 
 | 字段 | 含义 | 不变量 |
 | --- | --- | --- |
 | `start_ppn..end_ppn` | 管理的完整半开区间 | 初始化后不变。 |
-| `reserved_start_ppn..reserved_end_ppn` | 区间内永久排除部分 | novel、回收和引用接口均不能返回/接受。 |
+| `reserved` | 区间内永久排除的半开 PPN 区间集合 | 按起点升序排列，互不相交且不相邻。分配、回收和引用接口均不能使用。 |
 | `next_novel` | 尚未触碰连续段的上界 | 从高向低递减，遇保留区整段跳过。 |
 | `recycled` | 引用归零的 LIFO 帧 | 不应包含 allocated、越界或保留帧。 |
 | `allocated` | 每帧是否在用 | 与 `ref_counts != 0` 保持一致。 |
@@ -19,7 +19,7 @@
 
 ## 初始化与元数据成本
 
-`init_with_reserved(start,end,res_start,res_end)` 会清空 recycled，将保留区 clamp 到主区间，设置 `next_novel=end`，并把 `allocated`/`ref_counts` resize 到主区间总页数。它不会验证 `start <= end`；反序区间因 saturating_sub 得到零元数据，但其它边界字段仍不形成合法池，调用者必须先拒绝。
+`init_frame_allocator_with_ranges` 会清空 recycled，将各保留区裁剪到主区间，排序并合并相交或相邻的区间。设置 `next_novel=end` 后，把 `allocated`/`ref_counts` resize 到主区间总页数。总量与空闲统计都按实际保留页扣减。调用者必须保证 `start <= end`。
 
 虽然 novel free-list 不为每个空闲 PPN 存一个 `usize`，实现仍为每个物理页分配：
 
@@ -27,7 +27,7 @@
 - `ref_counts: Vec<u32>`，4 bytes/page；
 - 已回收但尚未重用的 `recycled: Vec<PhysPageNum>`，最坏 8 bytes/page（64 位）。
 
-8 GiB RAM 约 2,097,152 页，仅 refcount+bitmap 就约 8.25 MiB 内核 heap；若 recycled 容纳大量离散空闲页，capacity 最坏再接近 16 MiB。`/proc/meminfo` 物理页很多时，初始化或长期 churn 仍可能把固定 512 MiB kernel heap 推高。诊断必须同时观察 heap used、`recycled.len/capacity` 与 frame stats。
+8 GiB RAM 约 2,097,152 页，仅 refcount+bitmap 就约 8.25 MiB 内核 heap。若 recycled 容纳大量离散空闲页，capacity 最坏再接近 16 MiB。诊断须同时观察 heap used、`recycled.len/capacity` 与 frame stats。
 
 全局 `READY` 在静态 cell 写入后 Release=true，随后才在锁内调用 allocator init。源码契约要求 BSP 在开放 AP 前完成整个函数；READY 本身不能让并发首次初始化安全，也不能阻止另一个 CPU 在“ready 但尚未 init”窗口分配。不要在运行期重新初始化生产 allocator；自测 reset 仅适用于没有其它 owner/waiter 的阶段。
 
@@ -70,7 +70,7 @@ raw `frame_alloc_result` OOM 时会从零页池摘最多 32 页，在不同时�
 
 ## 地址与安全假设
 
-`zero_frame` 直接写 `PPN * PAGE_SIZE`，依赖可分配 RAM 恒等映射。乘法未 checked；有效平台 PPN应确保可表示。保留区只有一个连续区间：内核镜像、DTB、initrd、多个 reserved-memory 若不组成一段，bring-up 必须裁出管理区或扩展为多区间，不能只传其中一个。
+`zero_frame` 直接写 `PPN * PAGE_SIZE`，依赖可分配 RAM 恒等映射。有效平台 PPN 应确保乘积可表示。引导方应传入所有需要保留的区间，DTB、initrd 之间未占用的 RAM 可以正常分配。
 
 ## 修改分配策略时
 

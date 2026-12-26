@@ -92,14 +92,22 @@ make run ARCH=rv PROFILE=final SMP=8 \
 
 脚本应打印唯一 BEGIN/CASE/RESULT/END marker，每个 case 独立记录 rc。不要只依靠最后一个 shell `$?`。
 
-### 第 4 层：完整 auto 队列
+### 第 4 层：auto 启动与完整比赛队列
+
+先用 [initramfs 启动回归](../workflows/initramfs.md) 运行临时盘上的换根与脚本选择测试，
+再用对应比赛镜像核验实际负载。
 
 ```sh
 make run ARCH=rv PROFILE=pre MODE=auto SMP=8
 make run ARCH=rv PROFILE=final MODE=auto SMP=8
 ```
 
-auto 队列由根镜像标志选择，不只由 PROFILE 决定。核对日志中的 detected image 和实际命令列表。
+`PROFILE` 选择默认镜像和内核产物名。先确认 [initramfs 启动脚本](../../user/initramfs/etc/init.sh)
+走了哪条路径。镜像有可执行的 `/sbin/init` 时，auto 通过 `switch_root` 交给磁盘 init。
+比赛镜像由 [competition.sh](../../user/initramfs/lib/wateros/competition.sh) 调度，
+优先执行磁盘上的 `/etc/wateros/competition.sh`。缺少自定义队列时，用
+`/glibc/cagent_testcode.sh` 区分决赛脚本与初赛的 `*_testcode.sh`。
+用 `[init] dispatch`、`[init] program=...` 或自定义脚本的标记核对实际运行的负载。
 
 ### 第 5 层：重复/长时压力
 
@@ -114,7 +122,9 @@ python3 scripts/testing/operator_smoke.py \
   --arch rv --profile final --smp 1 --log /tmp/operator-rv-final.log
 ```
 
-它会启动/终止自己的 QEMU 进程组并保存串口日志。失败时看最后成功 marker，而不是只看 Python exception。`--no-build` 只能在确认 kernel 与当前源码/config 一致时使用。
+指定 `--mode run --script /glibc/basic_testcode.sh` 时，测试等待该脚本退出码为零并确认关机。
+两种模式都使用快照，只管理本轮进程组，并保存串口日志。失败时检查最后成功的标记。
+`--no-build` 直接使用 `make boot`，需核对现有内核的模式、脚本路径和 shell。
 
 ## 5. LTP 定向回归
 
@@ -147,9 +157,14 @@ python3 scripts/testing/ltp_sum_passed.py /tmp/wateros-ltp.log
 
 ## 6. LTP hang 定位与镜像裁剪
 
-[`ltp_hang_iterate.sh`](../../os/scripts/testing/ltp_hang_iterate.sh) 会修改镜像、skip 表并反复构建，属于有副作用的历史工具。使用前必须复制镜像并确认 git 工作区；它不适合与其他 QEMU 测试并行。
+[`ltp_hang_iterate.sh`](../../os/scripts/testing/ltp_hang_iterate.sh) 在独立镜像副本中写入
+续跑脚本。RV 上先测 glibc，再测 musl。持续无输出且最后一条 RUN 没有对应完成记录时，
+工具把用例记入 `ltp_log/ltp-*/stalled.txt`，从下一项继续。出现停滞后，即使续跑完成，
+最终也会返回非零。保留每个 libc 的分轮日志。正式验收应直接运行完整镜像上的原始脚本。
 
-[`ltp_prune_sdcard_before.sh`](../../os/scripts/testing/ltp_prune_sdcard_before.sh) 通过 debugfs 删除目标 case 之前的二进制，以便从某位置重跑。先用 `--dry-run`：
+[`ltp_prune_sdcard_before.sh`](../../os/scripts/testing/ltp_prune_sdcard_before.sh) 用 debugfs
+在新副本中删除目标用例之前的二进制。先用 `--dry-run` 预览，确认后去掉该参数，
+再用工具输出的 `SDCARD=...` 指定裁剪副本。
 
 ```sh
 ./scripts/testing/ltp_prune_sdcard_before.sh \
@@ -163,22 +178,27 @@ python3 scripts/testing/ltp_sum_passed.py /tmp/wateros-ltp.log
 - hang 的判据必须包含“最后 marker 多久未变化”和宿主/guest CPU 状态。
 - 被人工终止的 case 标为 timeout/hang，不标 TFAIL，除非测试自身产生 TFAIL。
 
-## 7. 历史 phase/perf 脚本警告
+## 7. 阶段与性能测试
 
-`run_phase_tests.sh`、`run_iozone_minimal.sh`、`run_perf_bringup_phases*.sh` 与 `min_accept_execve_lazy.sh` 会临时改写 `src/user_bringup_busybox.rs`，且部分脚本仍搜索旧版 `BRINGUP_COMMANDS` marker 或调用兼容 Make target。当前源码已改为 `PRELIMINARY_COMMANDS/FINAL_COMMANDS` 和 operator 模式，运行前必须先读脚本并确认 marker 存在。
-
-这些脚本依靠 trap 恢复文件，但宿主崩溃或强制 kill 仍可能留下 `.bak` 或半修改源码。运行前后都执行：
+分组入口共用 [run_workloads.py](../../os/scripts/testing/run_workloads.py)。
+每个 `SCRIPT` 都单独启动 QEMU 并使用新快照。脚本之间不能依赖上一轮写入的文件。
+保留原始日志时，为每次批跑指定独立目录。
 
 ```sh
-git status --short src/user_bringup_busybox.rs
-git diff -- src/user_bringup_busybox.rs
+./scripts/testing/run_phase_tests.sh --arch rv --log-dir /tmp/wateros-phase-rv
+./scripts/testing/run_perf_bringup_phases_la.sh --sdcard ./sdcard-la.img --log-dir /tmp/wateros-perf-la
 ```
 
-新测试优先使用 `MODE=run SCRIPT=/absolute/guest/path`，避免自动改写 Rust 源码。
+`host_elapsed` 从宿主看见脚本启动标记时计到 QEMU 退出，包含关机时间。
+比较具体 benchmark 时应使用 guest 工具输出的样本和单位。各组默认日志、镜像覆盖参数
+与 LTP 历史清单的启用条件见[测试脚本说明](../../os/scripts/README.md#testing功能与性能测试)。
 
 ## 8. QEMU 日志解析
 
-[`parse_qemu_test_log.py`](../../os/scripts/testing/parse_qemu_test_log.py) 面向旧日志格式，按 `[busybox-bringup] script_path` 切块，并把 `FAIL LTP CASE name : 0` 当通过。当前 bring-up 日志和 LTP wrapper 可能不同，使用前先检查 parser 是否实际识别到 block；输出 total=0 不是“零失败”，而是很可能没匹配格式。
+[`parse_qemu_test_log.py`](../../os/scripts/testing/parse_qemu_test_log.py) 按
+`[init] program=/path start` 切块，匹配同一路径的 `exit_code=N`，缺少退出码时显示 `?`。
+旧日志的 `[busybox-bringup] script_path` 也可识别。LTP 的 `FAIL LTP CASE name : 0`
+仅表示该用例退出码为零。结果为空或 total=0 时，应检查原日志是否包含预期标记。
 
 可靠解析器应：
 

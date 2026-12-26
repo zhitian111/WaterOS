@@ -110,7 +110,7 @@ pub fn move_mount_at(source : &str, target : &str) -> VfsResult<()> {
     mount_table::move_mount_at(source, target)
 }
 
-pub use mount_table::MountPropagation;
+pub use mount_table::{MountPropagation, switch_root};
 
 // 本方法代码由AI完成
 pub fn set_mount_propagation(mount_point : &str,
@@ -160,13 +160,10 @@ pub fn unlink_path(path : &str, remove_dir : bool) -> VfsResult<()> {
 
 /// 将全局文件页缓存和根文件系统缓存同步到底层块设备。
 pub fn sync_file_page_cache() -> VfsResult<()> {
-    let mount_gen = fs::rootfs::active_impl::mount_generation();
-    let cache = impl_page_cache::global_cache(mount_gen);
-    let mut io = paged_handle::FsPageIo::path();
     // flush_all 会遍历全局页缓存的所有文件；无磁盘后端（伪文件系统等）的文件
     // 无法写回，flush_key 会失败。Linux syncfs(2) 语义是尽力刷：跳过无法写回
     // 的条目，不阻塞其余文件的写回与根卷 sync。
-    match cache.flush_all(&mut io, core::convert::identity) {
+    match flush_all_pages() {
         Ok(()) => {}
         Err(VfsError::Unsupported) => {}
         Err(VfsError::ReadOnlyFs) => {}
@@ -176,6 +173,14 @@ pub fn sync_file_page_cache() -> VfsResult<()> {
     root_rw()?.lock()
               .sync()
               .map_err(map_fs_err)
+}
+
+/// 换根不可忽略写回错误，避免丢失新卷的旧路径脏页。
+pub(crate) fn flush_all_pages() -> VfsResult<()> {
+    let mount_gen = fs::rootfs::active_impl::mount_generation();
+    let cache = impl_page_cache::global_cache(mount_gen);
+    let mut io = paged_handle::FsPageIo::path();
+    cache.flush_all(&mut io, core::convert::identity)
 }
 
 /// 刷回并丢弃整个文件页缓存（用于测例脚本切换等批量回收点）。

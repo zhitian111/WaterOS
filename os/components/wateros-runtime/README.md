@@ -37,7 +37,7 @@ feature 的构建会静默丢弃 console 字节，而不会伪造设备输出。
 
 | 状态/结构 | 关键字段与存储 | 同步、创建与销毁 | 不变量与限制 |
 | --- | --- | --- | --- |
-| `HEAP_SPACE` | `#[link_section = ".kernel.heap"]` 的 `[u8; KERNEL_HEAP_SIZE]`；`KERNEL_HEAP_SIZE = 1 << 29`（512 MiB，`base-config/src/mm.rs`） | `heap_allocator::init()` 只应在 BSP 单线程阶段调用一次；静态池随内核生命周期存在 | 后端不能同时启用 TLSF 与 linked-list；重复 init 会破坏元数据 |
+| `HEAP_SPACE` | `#[link_section = ".kernel.heap"]` 的 `[u8; KERNEL_HEAP_SIZE]`，容量由 [base-config](../wateros-base/base-config/README.md) 按平台选择 | `heap_allocator::init()` 只应在 BSP 单线程阶段调用一次，静态池随内核生命周期存在 | 后端不能同时启用 TLSF 与 linked-list，重复 init 会破坏元数据 |
 | TLSF `InterruptSafeTlsfHeap` | `Mutex<KernelTlsf>`、`pool_len: AtomicUsize`、`used_estimate: AtomicUsize` | 分配/释放先经过 `with_allocator_interrupt_guard`，再锁 TLSF；`pool_len` Release 发布、读取 Acquire；全局 allocator 静态创建 | O(1) 分配；`used` 是按 layout 大小的饱和估算，不是回收决策依据；指针范围/对齐越界会被拒绝 |
 | linked-list `InterruptSafeLockedHeap` | `LockedHeap` 内部空闲链表；容量仍为 `KERNEL_HEAP_SIZE` | 同样由 interrupt guard 包裹，后端锁保护链表；`init` 将静态池交给 `LockedHeap` | 统计 `used/free` 来自 allocator；与 TLSF feature 互斥 |
 | `HEAP_GUARD_DEPTH` / 高水位标记 | `CpuLocal<AtomicUsize, MAX_CPUS>` 递归深度；全局 `AtomicBool` 告警标记 | 关本 CPU 全局中断后以 Acquire/Release 更新深度；高水位标记 Relaxed，整个引导周期最多告警一次 | guard 内不得调度、等待、进入 VFS 或触发日志格式化分配；嵌套 GlobalAlloc 直接 panic；使用量超过 90% 才告警 |

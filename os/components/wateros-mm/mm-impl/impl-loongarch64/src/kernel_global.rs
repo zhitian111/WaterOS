@@ -112,8 +112,8 @@ pub fn kernel_satp() -> usize { api_v0::kernel_satp::get() }
 /// 调度代码可执行。
 ///
 /// `ram_end_exclusive` 为物理 RAM 上界（不包含），应与 DTB `/memory` 或
-/// bring-up 约定一致。
-pub fn init(_dtb_pa : usize, ram_end_exclusive : usize) {
+/// bring-up 约定一致。`initrd` 是固件已载入的 PPN 半开区间。
+pub fn init(_dtb_pa : usize, ram_end_exclusive : usize, initrd : Option<(PhysPageNum, PhysPageNum)>) {
     let ram_base_low = platform::memory::kernel_layout().ram.start;
     assert!(ram_end_exclusive > ram_base_low,
             "kernel_mm: ram_end_exclusive must be above RAM base");
@@ -131,8 +131,9 @@ pub fn init(_dtb_pa : usize, ram_end_exclusive : usize) {
     let kernel_end_pa = kernel_end_va & LOONGARCH64_PHYS_ADDR_MASK;
     let start_ppn = (kernel_end_pa + PAGE_SIZE - 1) / PAGE_SIZE;
     let end_ppn = ram_end_exclusive / PAGE_SIZE;
-    frame_alloctor::init_frame_allocator(PhysPageNum(start_ppn),
-                                         PhysPageNum(end_ppn));
+    frame_alloctor::init_frame_allocator_with_ranges(PhysPageNum(start_ppn),
+                                                     PhysPageNum(end_ppn),
+                                                     initrd.as_slice());
 
     let mut aspace = LoongArch64AddressSpace::new_kernel()
         .expect("kernel_mm: LoongArch64AddressSpace::new_kernel failed");

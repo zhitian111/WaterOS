@@ -16,8 +16,8 @@
 | `src/interrupt_guard.rs` | per-CPU 关中断、递归分配检测和 90% 高水位告警 |
 | `src/stress.rs` | 多 size-class 非 LIFO 碎片压力，仅专用 feature |
 
-堆容量由 `wateros-base/base-config/src/mm.rs::KERNEL_HEAP_SIZE` 决定，当前是 `1 << 29`，即
-512 MiB。`HEAP_SPACE` 位于链接段 `.kernel.heap`；修改容量要同时检查链接布局、物理内存范围、
+堆容量由 [base-config](../../wateros-base/base-config/README.md) 的 `KERNEL_HEAP_SIZE` 决定。
+QEMU RISC-V 使用 448 MiB，其余 profile 使用 512 MiB。`HEAP_SPACE` 位于链接段 `.kernel.heap`，修改容量要同时检查链接布局、物理内存范围、
 TLSF 位图参数和两架构镜像大小，不能只改数组常量。
 
 ## 初始化与同步

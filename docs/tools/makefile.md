@@ -41,7 +41,7 @@ Makefile 只暴露少量稳定参数，内部再转换为脚本环境变量和 C
 |:--|:--|
 | `ARCH`、`PROFILE` | `ARCH` 选择 Cargo target/平台 feature；`PROFILE` 只选择产物名和默认镜像 |
 | `MODE`、`SCRIPT`、`GUEST_SHELL` | `operator-*` feature 与构建期环境变量 |
-| `SMP`、`SDCARD`、`SNAPSHOT`、`WRITE_DISK` | `scripts/run/qemu_run.py` 的 `WOS_*` 环境变量 |
+| `SMP`、`SDCARD`、`INITRD`、`SNAPSHOT`、`WRITE_DISK` | `scripts/run/qemu_run.py` 的 `WOS_*` 环境变量 |
 | `EXTRA_FEATURES`、`HEAP_ALLOCATOR_FEATURE` | 顶层 Cargo feature 列表 |
 | `GRAPHICS`、`GRAPHICS_BACKEND` | QEMU 显示设备和显示后端 |
 | `PORT`、`START_PAUSED`、`FAULTS` | `scripts/debug/wateros_debug.py` |
@@ -49,15 +49,14 @@ Makefile 只暴露少量稳定参数，内部再转换为脚本环境变量和 C
 底层环境变量是脚本之间的接口，不是日常命令的首选接口。除非正在调试脚本本身，否则
 优先传 Make 参数。
 
-日志上限由平台 feature 固定选择：RISC-V64 当前转发 `runtime/impl-warn`，LoongArch64
-转发 `runtime/impl-error`。两者最终启用对应的 `log/max_level_*` 编译期过滤，不能同时选择
-多个级别，也不能在 operator 启动后动态覆盖。
+两个 QEMU 平台都通过 `runtime/impl-error` 选择日志上限。`log/max_level_*` 在编译期过滤，
+各级别互斥。
 
 ## 目标分层
 
 Makefile 中的目标按职责分为以下几组：
 
-- 稳定入口：`help`、`show-config`、`build`、`check`、`run`、`shell`；
+- 稳定入口：`help`、`show-config`、`build`、`check`、`run`、`boot`、`shell`；
 - 调试入口：`doctor`、`debug`、`debug-server`、`gdb`、`snapshot`、`watch`；
 - 产物入口：`kernel-rv-*`、`kernel-la-*`、`all`；
 - 真机入口：`la2k_check`、`la2k_image`、`la2k_tftp_prepare`、`la2k_tftp`、
@@ -106,11 +105,13 @@ Makefile 根据架构与镜像配置选择四个默认镜像变量，也允许�
 `SNAPSHOT=1`，QEMU 不向基础镜像写回。只有明确设置 `WRITE_DISK=1` 时，`SNAPSHOT` 才
 默认切换为 `0`。
 
-`pre` 与 `final` 展开为相同的 Cargo feature 集，不再生成不同的内核行为。auto 模式挂载
-根文件系统后统一探测 `/glibc/cagent_testcode.sh`：存在时选择决赛队列，否则选择初赛队列；
-探针读取失败会停止用户态启动，不按 `PROFILE` 猜测。
+`pre` 与 `final` 展开为相同的 Cargo feature 集。构建脚本调用用户空间打包器，
+或读取 `WATEROS_INITRAMFS_RV` / `WATEROS_INITRAMFS_LA` 指定的预制归档。
+`make run` 先构建再调用 `make boot`，后者只启动已有产物，保留编译时的模式与脚本路径。
+`INITRD` 转为 `WOS_INITRD`，传给 QEMU 的 `-initrd`。`SDCARD=none` 省略磁盘。
+启动选择、工具链及参数示例见[从 initramfs 启动](../workflows/initramfs.md)。
 
-这两个参数表达不同意图：
+写盘设置分为两项。
 
 - `SNAPSHOT` 控制本次 QEMU 是否丢弃磁盘写入；
 - `WRITE_DISK` 明确表示调用者允许持久化修改镜像。

@@ -3,8 +3,8 @@
 
 use api_v0::memory::{KernelMemoryLayout, PhysicalRange};
 
-/// QEMU LoongArch64 `virt` 的 RAM 基址：内核从该物理地址启动。
-const QEMU_RAM_BASE : usize = 0x9000_0000;
+/// 内核装载地址。新版 QEMU 的高 RAM 从更低的地址起始，起始处可存放 initrd。
+const KERNEL_BASE : usize = 0x9000_0000;
 
 /// QEMU LoongArch64 `virt` 恒等映射 MMIO 区间。
 const MMIO_RANGES : [PhysicalRange; 2] = [
@@ -15,7 +15,7 @@ const MMIO_RANGES : [PhysicalRange; 2] = [
 /// 当前平台的 RAM/MMIO 布局；LoongArch 通过 RAM 恒等映射探测，不使用探测虚拟页。
 pub fn kernel_memory_layout() -> KernelMemoryLayout {
     KernelMemoryLayout {
-        ram : PhysicalRange::new(QEMU_RAM_BASE, detect_ram_end_exclusive()),
+        ram : detect_kernel_ram(),
         mmio : &MMIO_RANGES,
         probe_virtual_page : None,
     }
@@ -44,15 +44,12 @@ fn normalize_qemu8_region(base : usize, size : usize) -> (usize, usize) {
     }
 }
 
-/// 物理 RAM 上界（不包含）：QEMU LoongArch64 `virt -m 1G` 把前 256 MiB
-/// 放在 `0..0x1000_0000`，其余 768 MiB 放在
-/// `0x9000_0000..0xc000_0000`。内核从 `0x9000_0000` 启动，帧分配器只能
-/// 使用包含内核的高 RAM 段，不能跨过中间 MMIO/空洞。
-fn detect_ram_end_exclusive() -> usize {
+/// 只映射包含内核的高 RAM 段，不能跨越低 RAM 和高 RAM 之间的 MMIO 空洞。
+/// QEMU 8.x 可从 0x9000_0000 开始，QEMU 11.x 可从 0x8000_0000 开始。
+fn detect_kernel_ram() -> PhysicalRange {
     let dtb_pa = crate::dtb::dtb_pa();
     if dtb_pa != 0 {
         if let Ok(fdt) = unsafe { fdt::Fdt::from_ptr(dtb_pa as *const u8) } {
-            let mut best_end = 0usize;
             for node in fdt.all_nodes() {
                 if !node.name.starts_with("memory") {
                     continue;
@@ -66,19 +63,17 @@ fn detect_ram_end_exclusive() -> usize {
                         continue;
                     };
                     let (base, size) = normalize_qemu8_region(raw_base, raw_size);
-                    let end = base.saturating_add(size);
-                    if end > base && base >= 0x8000_0000 && end > best_end {
-                        best_end = end;
+                    let Some(end) = base.checked_add(size) else { continue };
+                    let region = PhysicalRange::new(base, end);
+                    if base >= 0x8000_0000 && region.contains(KERNEL_BASE) {
+                        return region;
                     }
                 }
-            }
-            if best_end > 0x8000_0000 {
-                return best_end;
             }
         }
     }
     // 回退：DTB 不可用时匹配仓库 Makefile 的 QEMU `virt -m 1G`。
-    0xc000_0000
+    PhysicalRange::new(KERNEL_BASE, 0xc000_0000)
 }
 
 #[cfg(test)]

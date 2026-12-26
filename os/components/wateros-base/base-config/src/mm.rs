@@ -3,7 +3,7 @@
 //! 真机或自定义 `-m` 时应以 DTB/固件为准；此处常量多用于 bring-up 与缺省回退。
 //! 堆容量等配置只在本 crate 维护，`wateros-base` 不再复制这些数值。
 
-/// 内核堆大小的以 2 为底的指数位宽。
+/// 常规内核堆容量上限的以 2 为底的指数位宽。
 ///
 /// 降低此值可释放更多物理内存给用户态。不能设太低：`StackFrameAllocator` 的
 /// `ref_counts` 与 `allocated` Vec 随平台公布的物理页数增长，也从内核堆分配。
@@ -13,9 +13,13 @@
 /// 并 panic（final=8G RAM 场景）。提升到 512MB 以覆盖内存类压力测试；注意 LA
 /// pre 仅 1G RAM 时 512MB 堆会挤占用户内存（当前策略：final 能跑优先）。
 pub const KERNEL_HEAP_SIZE_BIT_WIDTH: usize = 29;
-/// 内核堆字节容量，即 `1 << KERNEL_HEAP_SIZE_BIT_WIDTH`。
-/// 位宽必须小于目标指针宽度；否则移位会溢出并在编译期拒绝构建。
-pub const KERNEL_HEAP_SIZE: usize = 1 << KERNEL_HEAP_SIZE_BIT_WIDTH;
+/// 内核堆字节容量。QEMU RISC-V 的 `-initrd` 最多偏移内核起点 512 MiB，
+/// 为代码、静态数据、DMA 池和内嵌归档留出 64 MiB，避免 QEMU 装载时段重叠。
+pub const KERNEL_HEAP_SIZE: usize = if cfg!(feature = "qemu-riscv64-initrd") {
+    448 * 1024 * 1024
+} else {
+    1 << KERNEL_HEAP_SIZE_BIT_WIDTH
+};
 
 /// QEMU `virt` 物理 RAM 起始（包含）。
 pub const QEMU_VIRT_PHYS_RAM_BASE: usize = 0x8000_0000;

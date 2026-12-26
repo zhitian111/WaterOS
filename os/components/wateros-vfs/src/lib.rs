@@ -478,9 +478,15 @@ pub fn mount_bind_at(source: &str, target: &str, recursive: bool) -> VfsResult<(
     impl_fs_bridge::mount_bind_at(source, target, recursive)
 }
 
-/// 移动挂载点。
+/// 移动挂载点。仅启动 ramfs 上的单进程 init 可将 RW 块卷移到 /。
+/// 换根后 cwd 跟随新卷，BusyBox 接下来的 chroot(".") 解析到新的根目录。
 #[cfg(feature = "bridge-fs-api")]
 pub fn move_mount_at(source: &str, target: &str) -> VfsResult<()> {
+    #[cfg(feature = "impl-fd-session")]
+    if normalize_absolute_path(target)?.as_str() == "/" {
+        let source = normalize_absolute_path(source)?;
+        return cwd::switch_root(source.as_str());
+    }
     impl_fs_bridge::move_mount_at(source, target)
 }
 

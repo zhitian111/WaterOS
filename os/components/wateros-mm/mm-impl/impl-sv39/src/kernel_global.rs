@@ -56,8 +56,8 @@ pub fn kernel_satp() -> usize { api_v0::kernel_satp::get() }
 /// QEMU virt RAM 恒等映射（S 态、无 `U`），保证 trap / 调度代码可执行。
 ///
 /// `ram_end_exclusive` 为物理 RAM 上界（不包含），应与 DTB `/memory` 或
-/// bring-up 约定一致。
-pub fn init(dtb_pa : usize, ram_end_exclusive : usize) {
+/// bring-up 约定一致。`initrd` 的 PPN 半开区间与 DTB 分别保留。
+pub fn init(dtb_pa : usize, ram_end_exclusive : usize, initrd : Option<(PhysPageNum, PhysPageNum)>) {
     let layout = platform::memory::kernel_layout();
     let ram_start = layout.ram.start;
     let ram_end = layout.ram.end;
@@ -85,10 +85,11 @@ pub fn init(dtb_pa : usize, ram_end_exclusive : usize) {
                                                                    ram_end)
         .unwrap_or((start_ppn, start_ppn));
 
-    frame_alloctor::init_frame_allocator_with_reserved(PhysPageNum(start_ppn),
-                                                       PhysPageNum(end_ppn),
-                                                       PhysPageNum(reserved_start_ppn),
-                                                       PhysPageNum(reserved_end_ppn));
+    let dtb = (PhysPageNum(reserved_start_ppn), PhysPageNum(reserved_end_ppn));
+    let initrd = initrd.unwrap_or((PhysPageNum(0), PhysPageNum(0)));
+    frame_alloctor::init_frame_allocator_with_ranges(PhysPageNum(start_ppn),
+                                                     PhysPageNum(end_ppn),
+                                                     &[dtb, initrd]);
 
     let mut aspace = Sv39AddressSpace::new_kernel()
         .expect("kernel_mm: Sv39AddressSpace::new_kernel failed");
@@ -127,9 +128,7 @@ pub fn init(dtb_pa : usize, ram_end_exclusive : usize) {
 
     // 选一枚位于帧池内的物理页做 satp 切换后的翻译与内存一致性探针（与 RAM
     // 恒等区无重叠的任意 VA）。
-    assert!(start_ppn + 16 < end_ppn,
-            "kernel_mm: probe ppn out of range");
-    let probe_ppn = PhysPageNum(start_ppn + 16);
+    let probe_ppn = frame_alloc_result().expect("kernel_mm: frame oom for probe");
     // 探测 VA 取平台布局指定的空闲虚拟页（QEMU virt 为 0x4000_0000，
     // VisionFive 2 为 0x0020_0000），页内偏移固定 0x2A0 以覆盖部分页错误。
     let probe_page = layout.probe_virtual_page.unwrap_or(0x4000_0000);

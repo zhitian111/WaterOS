@@ -37,6 +37,8 @@ scripts/
 | 查看有效配置 | `make show-config ARCH=rv PROFILE=pre` |
 | 构建内核 | `make build ARCH=rv PROFILE=pre` |
 | 启动内核 | `make run ARCH=rv PROFILE=pre` |
+| 运行磁盘上的单个测试脚本 | `make run ARCH=rv PROFILE=pre MODE=run SCRIPT=/glibc/basic_testcode.sh SNAPSHOT=1` |
+| 复用已构建的内核 | `make boot ARCH=rv PROFILE=pre` |
 | 进入交互终端 | `make shell ARCH=la PROFILE=pre` |
 | 静态检查 | `make check ARCH=rv PROFILE=final` |
 | 检查调试环境 | `make doctor` |
@@ -63,7 +65,7 @@ Makefile 调用的底层脚本传递运行环境。常用直接入口如下：
 
 | 脚本 | 必需参数 | 可选参数或主要环境变量 |
 |:--|:--|:--|
-| `run/qemu_run.py` | `--arch {rv,la}`、`--profile {pre,final}` | `WOS_SDCARD`、`WOS_KERNEL`、`WOS_SMP`、`WOS_QEMU_MEM`、GDB 与图形变量 |
+| `run/qemu_run.py` | `--arch {rv,la}`、`--profile {pre,final}`、`WOS_SDCARD` | `WOS_KERNEL`、`WOS_INITRD`、`WOS_SMP`、`WOS_QEMU_MEM`、GDB 与图形变量 |
 | `run/run_qemu_parallel.sh` | 至少一条完整命令 | `WOS_CORES_PER_JOB`、`WOS_MAX_PARALLEL_JOBS`、日志目录与工作目录变量 |
 | `debug/wateros_debug.py` | 子命令；`run` 和 `server` 还需要 profile | SMP、连接地址、端口、采样间隔、确认次数和超时参数 |
 | `config/config-to-features.bash` | 无 | 配置文件和根 package，均可使用默认值 |
@@ -72,8 +74,12 @@ Makefile 调用的底层脚本传递运行环境。常用直接入口如下：
 | `pc-hot/wait-hot-{rv,la}.sh` | `build` 或 `run` | 输出文件和完整 QEMU 命令 |
 | `syscall-profile/syscall-profile-{rv,la}.sh` | `build` 或 `run` | 输出文件、plugin `key=value` 选项和完整 QEMU 命令 |
 | `analysis/elf_syscalls.py` | ELF 可执行文件或动态库 | rootfs、动态库搜索目录、文本/JSON 输出和严格模式 |
-| `testing/operator_smoke.py` | `--arch {rv,la}` | profile、SMP、模式、Guest 脚本、超时和日志路径 |
-| `testing/ltp_prune_sdcard_before.sh` | 无 | 镜像、起始用例、libc、dry-run 和重置源镜像 |
+| `testing/initramfs_smoke.py` | `--arch {rv,la}` | `--smp`、`--timeout` |
+| `testing/operator_smoke.py` | `--arch {rv,la}`，`--mode run` 时还需 `--script` | `--sdcard`、`--profile`、`--smp`、`--timeout`、`--log`、`--no-build`、`--vim` |
+| `testing/run_workloads.py` | `phases`、`perf`、`iozone` 或 `execve` | `--arch`、`--profile`、`--log-dir`、`--sdcard`，仅 `iozone` 接受单文件日志路径 |
+| `testing/ltp_hang_iterate.sh` | 无 | `--img`、`--reset-img`、`--resume-after`、`--once`、`--inject-only`、`--legacy-skip`、`--poll`、`--stable`、`--max-rounds` |
+| `testing/ltp_prune_sdcard_before.sh` | 无 | `--img`、`--before`、`--libc`、`--dry-run`、`--list`、`--reset-from` |
+| `maintenance/export-to-gitlab.bash` | 无 | `--help` 只显示目标与范围，省略参数会复制文件 |
 | `user/tools/root_image.py` | `build` 或 `verify` | `--output`、`--manifest`、`--copy-tree`、`--size-mib`、`--partition-table {mbr,gpt}`、`--source-root`、`--extra-image`/`--extra-partition-type`（P2 起追加无分区文件系统）、`--root-size-mib`、`--boot-dir`/`--boot-size-mib`（VisionFive 2：P3 FAT boot + P4 rootfs） |
 | `real-hardware/dd_image.sh` | `<image> <device>` | 交互确认（输入 `y`）；防呆：整盘/非系统盘/未挂载/容量校验；由 `make dd_img_vf2`、`make dd_img_2k1000` 包装 |
 | `la2k/prepare_tftp.sh` | `--image IMAGE` | 分片 2K1000 GPT 镜像、生成 U-Boot SATA 烧录脚本；默认以前台 `dnsmasq` 提供 TFTP，`--prepare-only` 仅准备文件；由 `make la2k_tftp{,_prepare}` 包装 |
@@ -86,7 +92,7 @@ Makefile 调用的底层脚本传递运行环境。常用直接入口如下：
 
 | 脚本 | 作用 |
 |:--|:--|
-| `qemu_run.py` | RISC-V64 与 LoongArch64 QEMU 参数的唯一组装实现，由 `make run` 调用 |
+| `qemu_run.py` | 组装两种架构的 QEMU 参数。`make run` 先构建内核，再经 `make boot` 启动它 |
 | `qemu_exec_with_taskset.sh` | 执行 QEMU；设置 `WOS_TASKSET_CPUS` 时绑定宿主 CPU |
 | `run_qemu_parallel.sh` | 按宿主 CPU 预算并发运行多条独立 QEMU 命令并保存日志 |
 | `{rv,la}_{pre,final}_run.sh` | 固定架构与阶段的兼容入口，最终调用 `qemu_run.py` |
@@ -100,6 +106,9 @@ Makefile 调用的底层脚本传递运行环境。常用直接入口如下：
 WOS_SDCARD=./sdcard-rv.img WOS_SMP=4 \
   python3 ./scripts/run/qemu_run.py --arch rv --profile pre
 ```
+
+`WOS_SDCARD=none` 表示不接入磁盘。`WOS_INITRD` 可指向未压缩 newc 文件，
+QEMU 通过 `-initrd` 提供该归档。未设置时使用内嵌的用户空间。
 
 并行运行器把每个带引号的参数视为一条完整命令：
 
@@ -155,22 +164,53 @@ make rv_symbol_at ADDR=0x80200000
 
 | 脚本 | 场景 | 状态影响 |
 |:--|:--|:--|
-| `operator_smoke.py` | 驱动串口 operator shell 完成冒烟测试 | 启动 QEMU |
-| `parse_qemu_test_log.py` | 汇总 bring-up 日志中的测试组结果 | 只读 |
-| `run_phase_tests.sh` | 分 P1 至 P6 运行 RISC-V 测试 | 临时改写并恢复 bring-up 源码 |
-| `run_perf_bringup_phases{,_la}.sh` | 分功能、benchmark、LTP 三组运行性能负载 | 临时改源码并创建 overlay |
-| `run_iozone_minimal.sh` | 只运行 glibc iozone | 临时改写并恢复 bring-up 源码 |
-| `min_accept_execve_lazy.sh` | 双架构 execve lazy-map 最小验收 | 临时改写并恢复 bring-up 源码 |
-| `ltp_hang_iterate.sh` | 自动定位 LTP 卡死并迭代 skip/checkpoint | **修改源码和镜像** |
-| `ltp_prune_sdcard_before.sh` | 用 debugfs 裁剪指定用例之前的 LTP 文件 | **修改目标镜像** |
+| `initramfs_smoke.py` | [外部归档、换根与比赛队列](../../docs/workflows/initramfs.md) | 构建 auto 内核，用临时 ext4 镜像与 QEMU 快照 |
+| `operator_smoke.py` | 串口交互与救援终端，或脚本退出码与关机。`--sdcard none` 可验证无盘终端 | QEMU 快照，保存串口日志 |
+| `parse_qemu_test_log.py` | 解析当前 `[init] program=...` 及历史 `[busybox-bringup]` 日志 | 只读 |
+| `run_workloads.py` | 定义分组，每轮用 `MODE=run SCRIPT=...` 运行一个脚本 | 每轮新建 QEMU 快照，按组保存日志 |
+| `run_phase_tests.sh` | P1 至 P6，默认 RISC-V，覆盖两套 libc | 默认日志在 `/tmp/wateros_phase_runs/` |
+| `run_perf_bringup_phases{,_la}.sh` | RV、LA 的功能、benchmark、LTP 三组负载 | 默认日志在 `/tmp/wateros_perf_phases{,_la}/` |
+| `run_iozone_minimal.sh` | glibc iozone，同时检查退出码和完成标记 | 默认写 `/tmp/wave1_blockcache_iozone.log` |
+| `min_accept_execve_lazy.sh` | RV 跑 basic、busybox、lmbench，LA 跑 basic | 默认日志在 `/tmp/execve-lazy-min-accept/` |
+| `ltp_hang_iterate.sh`、`ltp_hang_iterate.py` | 在 RV 依次诊断 glibc、musl 停滞点 | 在独立副本中注入续跑脚本，日志位于 `ltp_log/ltp-*/` |
+| `ltp_prune_sdcard_before.sh` | 在副本中删除按字典序排在指定用例前的常规文件 | 生成 `ltp_log/pruned-*.img`，`--dry-run` 只列候选 |
 | `ltp_sum_passed.py` | 汇总 LTP Summary 中的 passed 数量 | 只读 |
 | `guest_buildstorm_parallel_probe.sh` | guest 内构造无网络 Cargo 并发负载 | 修改 guest `/tmp` |
 | `guest_cgroup_capability_regression.sh` | guest 内确认未实现的 cgroup 控制器不会被误报 | guest 内执行测试 |
 | `guest_read_family_regression.sh` | guest 内运行 read/pipe/socket 等 LTP 用例 | guest 内执行测试 |
 | `regress_ext4_dir_tail.sh`（scripts 根目录） | QEMU 内验证 ext4 目录块 tail 边界；可选 apt/dpkg 模式 | 创建 overlay、注入 guest 脚本 |
 
-这类脚本通常绑定具体性能任务和镜像布局。运行前应阅读文件头与参数解析部分，并确保
-Git 工作区可恢复。会写镜像的脚本只能针对副本或可丢弃 overlay 使用。
+### 运行单项或阶段测试
+
+先确认镜像含目标脚本。测试入口由 [initramfs 调度脚本](../../user/initramfs/lib/wateros/dispatch.sh)
+执行。串口冒烟默认调用 `make build` 与 `make boot`，`--no-build` 复用已有内核，
+此时内核中的模式、脚本路径和 shell 必须与本次测试一致。
+
+```bash
+python3 scripts/testing/operator_smoke.py --arch rv --mode run --script /glibc/basic_testcode.sh
+./scripts/testing/run_phase_tests.sh --sdcard ./sdcard-rv.img --log-dir /tmp/wateros-phases
+python3 scripts/testing/parse_qemu_test_log.py /tmp/wateros-phases/P1.log
+```
+
+四类分组入口共用 [run_workloads.py](testing/run_workloads.py)，从 `[init] program=... start`
+计时到 QEMU 退出。每轮使用 `SNAPSHOT=1 WRITE_DISK=0`，上一轮磁盘写入不会带到下一轮。
+脚本失败、缺少完成标记、panic 或超时都会让批跑返回非零。每次运行会重写同名阶段日志，
+保留对比数据时请指定新的 `--log-dir`。默认镜像由 Makefile 选择。双架构 `execve` 入口
+使用各自的镜像，默认 profile 下可分别设置 `RV_PRE_IMAGE` 和 `LA_PRE_IMAGE`。
+
+### LTP 诊断副本
+
+迭代与裁剪都需要宿主 `debugfs` 和支持 `--reflink=auto` 的 GNU `cp`。输入镜像只读。
+迭代默认从 `WOS_SDCARD` 或 `sdcard-rv.img` 创建副本，`--reset-img` 选用
+`../test_case/sdcard-rv.img`。`--inject-only` 保留副本并打印路径，正常迭代结束后移除副本。
+默认每 60 秒检查日志，连续 120 秒无输出且有未完成的 RUN 用例时，将用例记入
+`stalled.txt` 并从下一项续跑。记录到停滞时最终返回非零，`--once` 在第一次停滞时结束。
+只有显式传入 `--legacy-skip` 才加载 [通用清单](testing/ltp-legacy-common.txt)
+和 [musl 附加清单](testing/ltp-legacy-musl.txt)，两份清单都只用于本地诊断。
+
+裁剪默认以 `sdcard-la.img` 为输入并保留 `unlink08` 起的用例。`--reset-from` 覆盖输入路径。
+先用 `--dry-run` 检查候选，正式裁剪后用输出的 `SDCARD=...` 选择副本。
+测试判读见[线下测试手册](../../docs/offline-development/testing-playbook.md)。
 
 ## 性能分析
 
@@ -204,8 +244,30 @@ syscall trace；JSON 输出、严格模式和分析边界见
 `sudo apt`、访问网络或启动 Docker。Arch Linux 等环境应按 README 的依赖清单手动准备。
 
 `maintenance/` 包含 Cargo workspace 清理、项目统计、比赛仓库导出和历史 Git 辅助
-脚本。其中 `update*.sh` 会执行 `git add --all`，不建议在存在未确认改动时使用；
-`export-to-gitlab.bash` 的目标目录也是本机固定路径，执行前必须核对源码。
+脚本。其中 `update*.sh` 会执行 `git add --all`，不建议在存在未确认改动时使用。
+
+**`make export` 会同时写入 `~/project/WaterOS_gitlab/os/` 和 `~/project/WaterOS_gitlab/user/`。**
+可先运行 `bash scripts/maintenance/export-to-gitlab.bash --help` 只读查看范围。
+[导出脚本](maintenance/export-to-gitlab.bash) 复制 Git 已跟踪路径的当前工作区内容，
+包括尚未提交的修改。它覆盖同名文件，保留目标中的额外文件，不执行提交或推送。
+复制前应检查两边的工作区。Git 已跟踪的输入缺失时，脚本会在复制前报错。
+
+`os/` 下的跟踪文件全部导出。`user/` 仅复制内核构建内嵌 initramfs 所需的脚本、
+配置、BusyBox 包和源码，保留上游许可证和来源说明。
+
+```text
+user/initramfs/
+user/configs/architectures.toml
+user/tools/initramfs.py
+user/tools/userland.py
+user/packages/busybox/
+user/vendor/busybox/
+user/vendor/BUSYBOX_SOURCE.md
+```
+
+工具链、`user/build/`、EXT4 镜像、预构建 cpio 和其他用户软件包均不随脚本导出。
+从源码构建需预先准备 Python 3.11 以上版本和两架构 Linux 静态交叉编译工具链。
+如需从指定提交精确同步并检查离线构建，见[定向导出流程](../../docs/agents/tasks/export_to_gitlab.md)。
 
 `competition/educg_update_cookie.py` 用于更新比赛服务器上的会话 cookie。配置文件可能
 包含敏感信息，不得提交真实 cookie；仓库只保留 `.example` 模板。

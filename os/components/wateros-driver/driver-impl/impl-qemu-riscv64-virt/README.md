@@ -32,7 +32,7 @@ Goldfish RTC 从摘要找 compatible，要求 region≥8，按 low 后 high 的�
 
 注册先 clone 整个 `DEVICE_INFOS` 快照，因此 transport negotiation/DMA 不持摘要锁；clone 和临时 Vec 使用内核 heap且不是 fallible。每个 VirtIO 节点依次用各子系统 claim，加硬件 device_type 双重确认；block/network 是互斥 `if/else if`，GPU/input 仅在尚未 handled 时尝试。
 
-设备完整构造成功后才包装 Arc<Mutex<Box<dyn Trait>>>、进入全局 registry，并把 MMIO 记入 `VIRTIO_BLK/NET/GPU_MMIO`。input 当前没有对应 MMIO 诊断 Vec。失败、无 reg、未知 type 或 feature 被关闭的路径进入 `/dev/sys/<sanitized-node>` unsupported 列表；node name 的 `@`/`/` 替换为 `_`，不同名字可能碰撞，devfs 应处理重复。
+设备完整构造成功后才包装 Arc<Mutex<Box<dyn Trait>>>、进入全局 registry，网络与显示设备另有 `VIRTIO_NET_MMIO` 和 `VIRTIO_GPU_MMIO` 诊断表。input 当前没有对应 MMIO 诊断 Vec。失败、无 reg、未知 type 或 feature 被关闭的路径进入 `/dev/sys/<sanitized-node>` unsupported 列表；node name 的 `@`/`/` 替换为 `_`，不同名字可能碰撞，devfs 应处理重复。
 
 若启用 block-cache，块设备先由 `BlockCacheManager::wrap` 包装；裸 block 与缓存路径的 flush/Drop 行为都要测试。设备 registry 只增不减，当前诊断 Vec clear 不会注销上轮实际设备。
 
@@ -41,6 +41,9 @@ VirtIO HAL 从物理帧分配器申请连续、清零页，并假定 vaddr==padd
 ## 新增 MMIO 设备步骤
 
 补 supported catalog/claim、id 分类、transport crate feature、完整构造、全局 registry、成功诊断表、devfs 节点和 QEMU 参数。失败必须进入 unsupported 诊断且不发布半对象。若设备可被两个子系统 claim，要规定唯一优先级，不能靠 if 顺序偶然决定。
+
+块设备自检使用 `first_block_device()` 读取块 0。对相同的 MMIO 区域重新构造
+VirtIO transport 会重置队列，使后续挂载等待不到完成事件。无盘启动允许没有块设备。
 
 ## 回归清单
 

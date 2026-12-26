@@ -121,7 +121,7 @@ def build_qemu_launch(
         raise QemuConfigError(f"WOS_SMP 必须是 1..8，当前为 {smp!r}") from exc
     if not 1 <= smp_number <= 8:
         raise QemuConfigError(f"WOS_SMP 必须是 1..8，当前为 {smp!r}")
-    memory = _value(env, "WOS_QEMU_MEM") or ("8G" if profile == "pre" else "8G")
+    memory = _value(env, "WOS_QEMU_MEM") or "8G"
     kernel_value = _value(env, "WOS_KERNEL") or f"./kernel-{arch}-{profile}"
     kernel = Path(kernel_value)
     if not kernel.is_absolute():
@@ -136,6 +136,7 @@ def build_qemu_launch(
     if not sdcard.is_absolute():
         sdcard = root / sdcard
 
+    initrd = _value(env, "WOS_INITRD")
     graphics_value = _value(env, "WOS_GRAPHICS", "0")
     if graphics_value not in {"0", "1"}:
         raise QemuConfigError("WOS_GRAPHICS 必须是 0 或 1")
@@ -166,8 +167,10 @@ def build_qemu_launch(
         argv = [
             "qemu-system-riscv64", "-machine", "virt", "-kernel", str(kernel),
             "-m", memory, *console_args, "-smp", smp, "-bios", "default",
-            "-drive", drive_spec,
-            "-device", "virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0",
+            *([] if sdcard_value == "none" else [
+                "-drive", drive_spec,
+                "-device", "virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0",
+            ]),
             "-no-reboot", "-device", "virtio-net-device,netdev=net",
             "-netdev", netdev_net, "-rtc", "base=utc",
         ]
@@ -185,8 +188,11 @@ def build_qemu_launch(
         argv = [
             "qemu-system-loongarch64", "-kernel", str(kernel), "-m", memory,
             *console_args, "-smp", smp,
-            "-drive", f"file={sdcard},if=none,format=raw,id=x0",
-            "-device", "virtio-blk-pci,drive=x0", "-no-reboot",
+            *([] if sdcard_value == "none" else [
+                "-drive", f"file={sdcard},if=none,format=raw,id=x0",
+                "-device", "virtio-blk-pci,drive=x0",
+            ]),
+            "-no-reboot",
             "-device", "virtio-net-pci,netdev=net0", "-netdev", netdev_net,
             "-rtc", "base=utc",
         ]
@@ -196,6 +202,9 @@ def build_qemu_launch(
                 "-device", "virtio-keyboard-pci",
                 "-device", "virtio-tablet-pci",
             ])
+
+    if initrd:
+        argv.extend(["-initrd", str(root / initrd)])
 
     snapshot = _value(env, "WOS_QEMU_SNAPSHOT", "0") == "1"
     if snapshot:
@@ -226,10 +235,11 @@ def main() -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""环境变量:
-  WOS_SDCARD                 根文件系统镜像路径，必须设置
+  WOS_SDCARD                 根卷镜像路径，none 表示无盘启动
+  WOS_INITRD                 外部 newc 归档路径，默认使用内嵌归档
   WOS_KERNEL                 内核路径，默认 kernel-<arch>-<profile>
   WOS_SMP                    Guest CPU 数量，默认为 8，范围为 1 至 8
-  WOS_QEMU_MEM               Guest 内存大小，pre 默认 1G，final 默认 8G
+  WOS_QEMU_MEM               Guest 内存大小，默认 8G
   WOS_QEMU_SNAPSHOT          设为 1 时启用 QEMU snapshot
   WOS_GRAPHICS               设为 1 时启用图形设备
   WOS_QEMU_DISPLAY           图形后端，默认为 auto

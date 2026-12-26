@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""只使用 Python 标准库驱动 WaterOS 串口 operator shell 冒烟测试。"""
+"""验证 WaterOS 的交互终端及救援终端，或执行指定脚本并检查退出码和关机。"""
 
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import pty
 import re
@@ -33,6 +34,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--timeout", type=float, default=120.0, help="测试超时秒数，默认为 120")
     parser.add_argument("--mode", choices=("shell", "run"), default="shell", help="operator 模式，默认为 shell")
     parser.add_argument("--script", help="run 模式执行的 Guest 绝对路径")
+    parser.add_argument("--sdcard", type=Path, help="覆盖默认根镜像，none 表示无盘启动，始终使用快照")
     parser.add_argument("--vim", action="store_true", help="额外验证 Vim raw-mode 保存流程")
     parser.add_argument("--no-build", action="store_true", help="复用已有内核，不执行构建")
     parser.add_argument("--log", type=Path, help="串口日志输出路径")
@@ -49,7 +51,13 @@ class Console:
     def pump(self, timeout: float = 0.2) -> None:
         readable, _, _ = select.select([self.master], [], [], timeout)
         if readable:
-            chunk = os.read(self.master, 65536)
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError as error:
+                # Linux PTYs signal EOF with EIO once the last slave closes.
+                if error.errno == errno.EIO:
+                    return
+                raise
             self.output.extend(chunk)
 
     def text_lines(self) -> list[bytes]:
@@ -82,6 +90,20 @@ class Console:
     def send_line(self, command: bytes) -> None:
         os.write(self.master, command + b"\r")
 
+    def wait_shutdown(self, script: str) -> None:
+        while self.process.poll() is None:
+            if time.monotonic() >= self.deadline:
+                raise TimeoutError("guest did not shut down after script")
+            self.pump()
+        while True:
+            before = len(self.output)
+            self.pump(0)
+            if len(self.output) == before:
+                break
+        marker = f"[init] program={script} exit_code=0".encode()
+        if self.process.returncode or marker not in self.text_lines():
+            raise RuntimeError(f"script failed or completion marker missing: {script}")
+
 
 def main() -> int:
     args = parse_args()
@@ -89,28 +111,31 @@ def main() -> int:
         raise SystemExit("--smp must be in 1..8")
     if args.mode == "run" and (not args.script or not args.script.startswith("/")):
         raise SystemExit("--mode run requires an absolute --script guest path")
+    if args.mode == "run" and args.vim:
+        raise SystemExit("--vim requires --mode shell")
     root = Path(__file__).resolve().parents[2]
     stem = f"{args.arch}-{args.profile}"
-    kernel = root / f"kernel-{stem}"
-    build_target = f"kernel-{stem}"
-    run_script = root / "scripts" / f"{args.arch}_{args.profile}_run.sh"
-    build_command = ["make", build_target, f"MODE={args.mode}"]
-    if args.mode == "run":
-        build_command.append(f"SCRIPT={args.script}")
+    settings = [f"ARCH={args.arch}", f"PROFILE={args.profile}", f"MODE={args.mode}",
+                f"SMP={args.smp}", "SNAPSHOT=1", "WRITE_DISK=0",
+                f"SCRIPT={args.script or ''}"]
+    if args.sdcard:
+        disk = "none" if args.sdcard == Path("none") else args.sdcard.resolve()
+        settings.append(f"SDCARD={disk}")
     if not args.no_build:
-        subprocess.run(build_command, cwd=root, check=True)
+        subprocess.run(["make", "build", *settings], cwd=root, check=True)
 
     master, slave = pty.openpty()
-    env = os.environ.copy()
-    env.update(WOS_SMP=str(args.smp),
-               WOS_QEMU_SNAPSHOT="1", WOS_KERNEL=str(kernel))
-    process = subprocess.Popen(["bash", str(run_script)], cwd=root, env=env,
+    process = subprocess.Popen(["make", "boot", *settings], cwd=root,
                                stdin=slave, stdout=slave, stderr=slave,
                                start_new_session=True, close_fds=True)
     os.close(slave)
     console = Console(process, master, time.monotonic() + args.timeout)
     log_path = args.log or root / f"operator-smoke-{stem}.log"
     try:
+        if args.mode == "run":
+            console.wait_shutdown(args.script)
+            log_info(f"脚本已正常退出并关机 script={args.script}", component="TEST")
+            return 0
         console.wait_contains(b"# ")
 
         marker = b"__WOS_BASIC_OK__"
@@ -131,7 +156,7 @@ def main() -> int:
         # 换行的字节；命令返回后由 Shell 恢复规范模式，使后续冒烟测试能够正常继续
         raw_marker = b"__WOS_RAW_TTY_OK__"
         console.send_line(b"busybox stty -icanon -echo min 1 time 0; "
-                          b"dd bs=1 count=3 of=/tmp/wos-raw.txt 2>/dev/null; "
+                          b"busybox dd bs=1 count=3 of=/tmp/wos-raw.txt 2>/dev/null; "
                           b"busybox stty sane; cat /tmp/wos-raw.txt; echo; echo " + raw_marker)
         time.sleep(0.5)
         os.write(master, b"raw")
@@ -151,13 +176,9 @@ def main() -> int:
             console.send_line(b"cat /tmp/wos-vim.txt; echo " + vim_marker)
             console.wait_line(vim_marker)
 
-        # 退出 operator shell 后，监督进程必须启动救援终端
-        prompt_count = bytes(console.output).count(b"# ")
+        # 退出 operator shell 后，分发脚本应启动救援终端
         console.send_line(b"exit")
-        while bytes(console.output).count(b"# ") <= prompt_count:
-            if time.monotonic() >= console.deadline:
-                raise TimeoutError("rescue shell prompt did not reappear")
-            console.pump()
+        console.wait_contains(b"[init] rescue shell")
         rescue = b"__WOS_RESCUE_OK__"
         console.send_line(b"echo " + rescue)
         console.wait_line(rescue)
@@ -170,14 +191,16 @@ def main() -> int:
         log_error(f"operator 冒烟测试失败 reason={error}", component="TEST")
         return 1
     finally:
-        log_path.write_bytes(console.output)
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGTERM)
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
         os.close(master)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_bytes(console.output)
         log_info(f"串口日志已保存 path={log_path}", component="TEST")
 
 

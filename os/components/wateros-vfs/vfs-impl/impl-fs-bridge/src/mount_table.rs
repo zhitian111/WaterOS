@@ -19,6 +19,11 @@ use wateros_base_config::fs::BOOTSTRAP_TMPFS_LIMIT_BYTES;
 
 use crate::mount_ns::PerTaskMountNsRegistry;
 
+mod switch_root;
+pub use switch_root::switch_root;
+#[cfg(feature = "self_test")]
+pub(crate) use switch_root::switch_root_self_test;
+
 /// 辅助挂载句柄：RW、RO、procfs/sysfs/securityfs 伪挂载或 bind 别名。
 #[derive(Clone)]
 pub(crate) enum AuxMount {
@@ -52,6 +57,8 @@ impl Default for MountPropagation {
 // 本结构代码由AI完成
 struct MountEntry {
     mount_point : String,
+    /// 块卷的 devfs 路径，移动挂载时保持不变。
+    device : String,
     fs : AuxMount,
     identity : MountIdentity,
     readonly : bool,
@@ -61,14 +68,11 @@ struct MountEntry {
 }
 
 /// 单个挂载命名空间内的辅助卷表。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct MountNamespace {
     entries : Vec<MountEntry>,
-}
-
-impl Clone for MountNamespace {
-    // 本方法代码由AI完成
-    fn clone(&self) -> Self { Self { entries : self.entries.clone() } }
+    /// MS_MOVE 到 / 时保留源卷身份，已有 fd 与新打开的文件应观察到相同的挂载。
+    promoted_root : Option<MountIdentity>,
 }
 
 // 本变量代码由AI完成
@@ -247,9 +251,7 @@ fn new_mount_identity(device_key : &str) -> MountIdentity {
 
 // 本方法代码由AI完成
 pub(crate) fn root_identity() -> MountIdentity {
-    let device = fs::rootfs::active_impl::current_root_device_path().unwrap_or_else(|| {
-                                                                        String::from("/dev/root")
-                                                                    });
+    let device = root_mount_device();
     MountIdentity { device_major : 0,
                     device_minor : device_minor_for(device.as_str()),
                     mount_id : 1 }
@@ -329,7 +331,7 @@ impl AuxMount {
 impl MountNamespace {
     // 本方法代码由AI完成
     #[allow(dead_code)]
-    pub fn new() -> Self { Self { entries : Vec::new() } }
+    pub fn new() -> Self { Self::default() }
 
     // 本方法代码由AI完成
     fn longest_match(&self, abs : &str) -> Option<(usize, &MountEntry)> {
@@ -409,7 +411,7 @@ fn resolve_material_route(ns : &MountNamespace, abs : &str) -> VfsResult<FsRoute
     for _ in 0..BIND_CHAIN_LIMIT {
         let Some((_, ent)) = ns.longest_match(current.as_str()) else {
             return Ok(FsRoute::Root { abs : current,
-                                      identity : root_identity() });
+                                      identity : ns.promoted_root.unwrap_or_else(root_identity) });
         };
         let rel = rel_under_mount(current.as_str(),
                                   ent.mount_point
@@ -480,6 +482,7 @@ fn mount_aux_common(ns : &mut MountNamespace,
     }
     ns.entries
       .push(MountEntry { mount_point : mp,
+                         device : String::from(device_key),
                          fs,
                          identity : new_mount_identity(device_key),
                          readonly,
@@ -632,6 +635,7 @@ pub(crate) fn mount_bind_at(source : &str, target : &str, recursive : bool) -> V
         } else {
             ns.entries
               .push(MountEntry { mount_point : target,
+                                 device : String::from("bind"),
                                  fs : AuxMount::Bind { source },
                                  identity : new_mount_identity("bind"),
                                  readonly : false,
@@ -679,6 +683,7 @@ fn recursive_bind(ns : &mut MountNamespace,
         assert_mount_point_directory_in(ns, dst.as_str())?;
         ns.entries
           .push(MountEntry { mount_point : dst,
+                             device : String::from("bind"),
                              fs : AuxMount::Bind { source : src.clone() },
                              identity : new_mount_identity("bind"),
                              readonly : false,
@@ -751,9 +756,7 @@ pub(crate) fn move_mount_at(source : &str, target : &str) -> VfsResult<()> {
                 renames.push((ent.mount_point
                                  .clone(),
                               target.clone()));
-            } else if ent.mount_point
-                         .starts_with(&prefix)
-            {
+            } else if ns.is_under_mount(&ent.mount_point, &prefix) {
                 let rest = ent.mount_point
                               .strip_prefix(&prefix)
                               .unwrap_or("");
@@ -783,7 +786,10 @@ pub fn mount_statfs_magic(abs : &str) -> Option<isize> {
     // 漏掉挂载条目，导致 statfs 回退到 ext4 魔数（systemd 据此误报 /proc
     // 未挂载）。
     let ns = mount_namespace_snapshot();
-    let (_, ent) = ns.longest_match(abs.as_str())?;
+    let Some((_, ent)) = ns.longest_match(abs.as_str()) else {
+        // BusyBox switch_root 检查根文件系统类型。普通块根继续使用原有 ext4 缺省值。
+        return fs::rootfs::active_impl::is_ramfs_root().then_some(0x8584_58f6);
+    };
     Some(match ent.fstype {
         "tmpfs" => 0x0102_1994,
         "cgroup" => 0x0027_E0EB,
@@ -917,22 +923,18 @@ fn fstype_for(entry : &MountEntry) -> &'static str { entry.fstype }
 // 本方法代码由AI完成
 fn device_for(entry : &MountEntry) -> String {
     match entry.fs {
-        AuxMount::PseudoProc => String::from("proc"),
-        AuxMount::PseudoSys => String::from("sysfs"),
-        AuxMount::PseudoSecurity => String::from("securityfs"),
         AuxMount::Bind { ref source } => source.clone(),
-        AuxMount::Rw(_) | AuxMount::Ro(_) => entry.mount_point
-                                                  .clone(),
+        _ => entry.device.clone(),
     }
 }
 
 // 本方法代码由AI完成
 fn root_mount_device() -> String {
-    // The default path is only the first candidate (usually /dev/vda).  A
-    // partitioned disk may require falling back to /dev/vda4; report the
-    // path that actually mounted instead of the initial probe candidate.
+    if fs::rootfs::active_impl::is_ramfs_root() {
+        return String::from("rootfs");
+    }
+    // 分区根应显示实际挂载的设备路径；未挂载时不把默认探测候选当成根设备。
     fs::rootfs::active_impl::current_root_device_path()
-        .or_else(|| fs::devfs::active_impl::default_root_block_path())
         .unwrap_or_else(|| String::from("/dev/root"))
 }
 
@@ -942,7 +944,11 @@ pub fn list_proc_mount_lines() -> Vec<ProcMountLine> {
     if fs::rootfs::active_impl::root_rw_fs().is_some() {
         out.push(ProcMountLine { device : root_mount_device(),
                                  mount_point : String::from("/"),
-                                 fstype : String::from("ext4"),
+                                 fstype : String::from(if fs::rootfs::active_impl::is_ramfs_root() {
+                                     "ramfs"
+                                 } else {
+                                     "ext4"
+                                 }),
                                  readonly : false });
     }
     if let Some(task_id) = task::current_task_id() {

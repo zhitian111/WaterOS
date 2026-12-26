@@ -12,8 +12,8 @@ pub const fn device_tree_phys_addr() -> usize { DEVICE_TREE_PHYS_ADDR }
 #[derive(Debug, Clone, Copy)]
 /// LoongArch QEMU 入口透传的三项原始参数。
 ///
-/// BOOT_CONTRACT: 该 profile 当前不把这三项绑定为固定 ABI 语义；使用者应在真正
-/// 需要某项前先由 machine/firmware 文档确认，避免照搬 RISC-V 的 hart/DTB 约定。
+/// BOOT_CONTRACT: QEMU direct-kernel boot 第三个参数可指向 EFI 系统表。
+/// 启用分页前由 `crate::initrd` 验证并读取，DTB 地址仍按平台约定取得。
 pub struct QEMULoongArch64VirtBootArgs {
     /// 启动入口的第一个原始参数，当前只原样透传。
     arg0 : usize,

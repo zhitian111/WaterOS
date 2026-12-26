@@ -9,7 +9,7 @@
 | `ARCH`     | `rv` / `la`                          | Rust target、平台 feature、QEMU 类型 | 用户态测试队列                       |
 | `PROFILE`  | `pre` / `final`                      | 默认镜像与产物名                     | Cargo feature、`auto/shell/run` 模式 |
 | `MODE`     | `auto` / `shell` / `run`             | 编译期 `operator-*` feature          | QEMU bootargs                        |
-| 根镜像内容 | 是否存在 `/glibc/cagent_testcode.sh` | auto 模式选择初赛或决赛命令队列      | 内核编译 feature                     |
+| 根镜像内容 | 系统 init、自定义队列或测试目录 | auto 模式选择换根、测试或终端      | 内核编译 feature                     |
 
 `MODE` 由 [`Makefile`](../../os/Makefile) 转成 `operator-shell` 或 `operator-run` feature。`SCRIPT` 与 `GUEST_SHELL` 通过构建环境进入 `option_env!`，修改后必须重新构建。auto 模式不按 `PROFILE` 猜测试队列，而是在根文件系统挂载后检查镜像标志。复现前先保存：
 
@@ -33,11 +33,15 @@ make show-config ARCH=rv PROFILE=final MODE=auto
        -> task::init()
        -> task::set_timekeeper_cpu(bsp)
        -> trap_handler::init()
-       -> mm::init_after_boot(dtb, memory_end)
+       -> boot_initrd::probe(dtb, efi)
+       -> mm::init_after_boot(dtb, memory_end, initrd)
+       -> boot_initrd::publish（有外部归档时）
        -> task::register_idle_maintenance_hook(mm::idle_maintenance)
   -> 发布并等待 AP online
   -> init_services_after_boot
+       -> device_irq::init()
        -> driver::machine().init_after_boot()
+       -> 启用设备 IRQ，安装驱动等待回调
        -> RTC -> wall clock
        -> network::stack::init() -> network_poller_task
        -> fs::init_when_boot() -> fs::init_after_boot()
@@ -49,7 +53,7 @@ make show-config ARCH=rv PROFILE=final MODE=auto
 不能随意交换的边界：
 
 - 日志初始化前不能依赖常规日志宏；heap 初始化前不能使用会分配的路径。
-- `task::init()` 必须早于需要创建内核任务的网络、GUI 和用户 operator。
+- `task::init()` 必须早于需要创建内核任务的网络、GUI 和PID 1。
 - trap handler 必须在开中断和进入用户态前注册。
 - MM 需要平台提供物理内存终点；用户 ELF 装载又依赖 MM 和已挂载的根文件系统。
 - AP 只有在 BSP 完成共享全局状态后才能加入调度，否则会观察到半初始化状态。
@@ -70,7 +74,7 @@ RISC-V 的入口是 `qemu_riscv64_opensbi::wateros_kernel_main(cpu_raw, dtb_pa, 
 | -------------------------------------------- | ---------------------------------------- |
 | `AP entered Rust` 后停止                     | AP 的 arch/paging/IPI 初始化             |
 | `hart_start accepted` 后 `AP online timeout` | `task::set_cpu_online`、OpenSBI HSM      |
-| 所有 AP online 后无用户输出                  | 服务初始化返回值、根挂载和 operator 入队 |
+| 所有 AP online 后无用户输出                  | 服务初始化返回值、内存根和 PID 1 发布 |
 
 ## 4. LoongArch BSP/AP 差异
 
@@ -85,87 +89,36 @@ make check ARCH=la PROFILE=pre
 
 ## 5. 服务初始化失败语义
 
-`init_services_after_boot()` 只有 machine driver 初始化失败时返回 `false`，此时不会发布用户 workload。RTC 和网络失败只警告：RTC 失败保留无 wall-clock 状态；网络失败不创建 poller，但文件系统与用户态仍可继续。
+`init_services_after_boot()` 在 IRQ 控制器或机器驱动初始化失败时返回 `false`，
+此时不会发布 PID 1。RTC 失败时保留无 wall-clock 状态，网络失败时不创建 poller。
+文件系统和用户态仍可继续启动。
 
-`network_poller_task` 在持有跨 CPU 网络栈锁期间关闭当前 CPU 全局中断，poll 后恢复原状态并睡眠一个 tick。修改时保证每条返回路径恢复中断，且锁内不发生可调度睡眠。
+`network_poller_task` 关闭本地中断后推进协议栈，恢复中断后再等待设备事件或协议超时。
+没有可用网络 IRQ 时回退到一个 tick 的超时。持有网络栈锁期间不能阻塞调度。
 
-## 6. 根文件系统与伪文件系统发布
+## 6. 初始根与 PID 1
 
-[`user_bringup_bus::run`](../../os/src/user_bringup_bus.rs) 的顺序是：
+[归档解包](../../os/src/initramfs/mod.rs)成功后才安装 ramfs。内核注册 procfs 数据源，
+启用控制台，然后在 [user_init.rs](../../os/src/user_init.rs) 装载 `/init`。
+凭证、挂载命名空间、cwd、envp、auxv 全部就绪后，`task::start_user_task` 才将它发布给调度器。
+内核等待 PID 1，意外退出会触发 panic。
 
-```text
-fs::mount_default_root_rw()
-  -> 确保 /proc
-  -> 注册 uptime / idle / timer_slack / sysvipc 数据回调
-  -> 挂载 procfs
-  -> 确保 /sys -> 挂载 sysfs
-  -> pre: ensure_busybox_path_links()
-  -> user_bringup_busybox::run_stage_busybox()
-```
+## 7. 模式与换根
 
-根挂载失败是硬边界：记录错误并返回，不启动用户 ELF。`/proc` 或 `/sys` 单项失败当前是可继续警告。增加伪文件时，应先确认数据所有者已经初始化，并避免在文件系统锁内再取 task/IPC 全局锁；推荐先复制快照再格式化，`sysvipc_table` 即采用此方式。
+[早期脚本](../../user/initramfs/etc/init.sh) 挂载 proc、sysfs 和可选磁盘。
+自动模式下完整系统盘通过 `switch_root` 接管，PID 保持为 1。
+`shell` 与 `run` 可显式覆盖盘内 init。无盘时可用 `make run SDCARD=none` 隔离存储问题。
 
-`user_bringup_mm` 与 `user_bringup_posix_fs` 是可手动启用的烟囱阶段，目前在总线中被注释。临时开启后应在提交前明确保留还是恢复，避免无意改变比赛队列。
+## 8. 自动评测队列
 
-## 7. operator 三种模式
-
-[`src/user_operator.rs`](../../os/src/user_operator.rs) 中的 `BootPlan` 是策略真相源。
-
-| 模式    | TTY                             | 执行内容                                 | 退出策略                   |
-| ------- | ------------------------------- | ---------------------------------------- | -------------------------- |
-| `auto`  | pre 为 fixture，final 为 closed | 按镜像标志选择评测队列                   | 队列结束关机               |
-| `shell` | interactive                     | 指定 shell、bash、sh、glibc/musl busybox | shell 退出后继续拉起 shell |
-| `run`   | interactive                     | 用候选 shell 执行 `SCRIPT`               | 脚本结束关机               |
-
-interactive 模式会启动 `console_input_main`。Ctrl-C 无效时检查：
-
-```text
-vfs::fd::poll_console_input_once
-  -> event.process_group / event.signal
-  -> syscall::send_kernel_signal_to_process_group
-  -> 用户信号投递与 trap 返回
-```
-
-shell 候选显式添加 `-i`。否则 SMP 下 shell 可能在控制终端状态发布完成前判断为非交互，表现为阻塞读取但不显示提示符。
-
-## 8. auto 评测队列
-
-[`src/user_bringup_busybox.rs`](../../os/src/user_bringup_busybox.rs) 检查 `/glibc/cagent_testcode.sh`：
-
-- 存在：执行 final 队列 `cagent_testcode.sh`、`buildstorm_testcode.sh`。
-- 不存在：执行当前启用的 preliminary 队列，包括 cyclictest、musl LTP、glibc libcbench/lmbench/iozone。
-
-preliminary 队列先处理 LTP 排除项并刷新账号文件。每条命令严格串行：记录开始，装载/创建/等待/回收，记录耗时；非零退出或装载失败终止后续队列。
-
-新增评测命令时同时检查：
-
-1. `program` 是实际 ELF 或带 shebang 的脚本路径。
-2. BusyBox 的 `argv[0]` 是 applet 名，不是 BusyBox 路径。
-3. glibc/musl 的 `LD_LIBRARY_PATH` 和 LTP `PATH` 匹配镜像。
-4. 是否应在前一项失败后继续；当前策略是停止。
-5. 自动队列结束必须关机，避免宿主脚本误判超时。
+[competition.sh](../../user/initramfs/lib/wateros/competition.sh) 读取比赛盘内容，
+选择自定义脚本或默认队列。顺序与单项调试方法见[启动流程](../workflows/initramfs.md)。
 
 ## 9. 单个用户程序生命周期
 
-公共执行函数在 [`src/user_bringup_common.rs`](../../os/src/user_bringup_common.rs)：
-
-```text
-run_one_elf_argv_env_exit
-  -> 关闭当前 CPU 全局中断
-  -> mm::kernel_mm::load_program_from_path
-  -> 恢复原中断状态
-  -> mm::kernel_mm::prepare_elf_user_stack(argv, envp, auxv)
-  -> task::create_user_task（尚未发布）
-  -> cred / cwd+fd / env+auxv / mount namespace 挂接
-  -> interactive 时设置前台进程组和 controlling session
-  -> task::start_user_task
-  -> wait_for_task_exit
-  -> reap_exited_process（等待整个线程组）
-  -> syscall::drop_reaped_task_runtime_resources
-  -> purge_all_user_processes（有界兜底）
-```
-
-这是“创建但不发布”的事务模式：跨组件资源必须在 `start_user_task` 前挂好。创建失败立即 `drop_user_aspace`；成功退出后，地址空间和 syscall 侧资源只在 reap 后释放。若新增 task-local 子系统，应检查创建挂接、clone/exec 继承、exit 标记、reap 释放四处。
+BusyBox init 根据 [inittab](../../user/initramfs/etc/inittab) 启动
+[dispatch.sh](../../user/initramfs/lib/wateros/dispatch.sh)，回收孤儿进程。
+分发脚本等待每项命令，遇到非零结果时停止，输出最终退出码并关机。
 
 ## 10. 常见启动问题
 
@@ -195,7 +148,8 @@ WOS_QEMU_HOSTFWD=tcp:127.0.0.1:2223-:22 make run ARCH=rv PROFILE=final
 
 ### 有根挂载日志但无 shell/测试
 
-检查 `stage-busybox`、`operator plan` 日志，核对 `MODE` 是否重新构建生效；auto 模式再检查镜像标志和命令 ELF。
+先找 `[init] WaterOS pid=1`，再区分 `switching root`、`dispatch` 和 `rescue shell`。
+若没有第一行，检查归档、解释器和首个用户栈。若已换根，检查磁盘 init、inittab 和 getty。
 
 ### 用户命令结束后不进入下一项
 

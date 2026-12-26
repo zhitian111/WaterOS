@@ -317,6 +317,24 @@ pub fn current_root() -> VfsResult<String> {
     Ok(String::from(reg.get_root(task_id)))
 }
 
+/// 在更新挂载前完成所有可失败的路径检查。内存根只能由初始根内的 init 切换。
+#[cfg(feature = "bridge-fs-api")]
+pub(crate) fn switch_root(source: &str) -> VfsResult<()> {
+    let task_id = crate::fd::current_task_id()?;
+    let next_cwd = {
+        let reg = registry().exclusive_access();
+        if reg.get_root(task_id) != "/" {
+            return Err(VfsError::OperationNotPermitted);
+        }
+        // 在源挂载下的 cwd 随目录迁移。旧内存根中的其它路径不再可见。
+        String::from(logical_path(reg.get_cwd(task_id), source).unwrap_or("/"))
+    };
+    impl_fs_bridge::switch_root(source)?;
+    // 调用前 root 已是 "/"，它现在指向新卷。不能再对已移走的源路径做 lookup。
+    *registry().exclusive_access().get_cwd_mut(task_id) = next_cwd;
+    Ok(())
+}
+
 /// 将当前任务 root 与 cwd 同时切换到已解析的物理目录。
 pub fn chroot_current(root_path: &str) -> VfsResult<()> {
     let resolved = resolve_for_current_task(root_path)?;

@@ -17,7 +17,9 @@ use runtime::logging::warn;
               feature = "loongson2k1000la"))]
 use syscall as _;
 
+mod boot_initrd;
 mod boot_timebase;
+mod console_input;
 #[cfg(feature = "dashboard-debug")]
 mod dashboard;
 #[cfg(feature = "gdb-fault-injection")]
@@ -25,19 +27,12 @@ mod debug_fault;
 mod device_irq;
 #[cfg(feature = "loongson2k1000la")]
 mod early_paging;
+mod initramfs;
 #[cfg(feature = "stall-debug")]
 mod stall_debug;
 mod trap_handler;
 mod user_bringup_bus;
-mod user_bringup_busybox;
-mod user_bringup_common;
-mod user_bringup_init;
-#[cfg(not(feature = "disable-ltp-prune"))]
-mod user_bringup_ltp_exclusions;
-mod user_bringup_mm;
-mod user_bringup_posix_fs;
-mod user_bringup_root_layout;
-mod user_operator;
+mod user_init;
 
 // ── Panic / Alloc ───────────────────────────────────────────────
 
@@ -238,7 +233,7 @@ fn init_when_boot(dtb_pa : usize) {
 ///
 /// 调用者必须先完成 console、日志、堆和架构原语初始化；本函数只接管
 /// timebase、task、trap 与 MM 的顺序，避免两个架构入口各自漂移。
-fn init_after_boot(dtb_pa : usize, memory_end : usize, cpu_id : task::CpuId) {
+fn init_after_boot(dtb_pa : usize, efi : usize, cpu_id : task::CpuId) {
     platform::init_after_boot();
     crate::boot_timebase::probe_and_init_timebase(dtb_pa);
     task::init();
@@ -246,7 +241,13 @@ fn init_after_boot(dtb_pa : usize, memory_end : usize, cpu_id : task::CpuId) {
     #[cfg(feature = "dashboard-debug")]
     crate::dashboard::init();
     crate::trap_handler::init();
-    mm::init_after_boot(dtb_pa, memory_end);
+    let initrd = boot_initrd::probe(dtb_pa, efi)
+        .unwrap_or_else(|error| panic!("[boot] invalid initrd metadata: {}", error));
+    mm::init_after_boot(dtb_pa, platform::physical_ram_end_exclusive(), initrd.clone());
+    if let Some(range) = initrd {
+        // SAFETY: MM 已恒等映射整个区间，且帧池在首次分配前已排除归档覆盖的页。
+        unsafe { boot_initrd::publish(range) };
+    }
     task::register_idle_maintenance_hook(mm::idle_maintenance);
 }
 
@@ -406,8 +407,7 @@ mod riscv64_opensbi_entry {
         init_when_boot(dtb_pa);
         runtime::heap_allocator::init();
         platform::arch::init();
-        let memory_end = platform::physical_ram_end_exclusive();
-        init_after_boot(dtb_pa, memory_end, cpu_id);
+        init_after_boot(dtb_pa, 0, cpu_id);
         AP_BOOT_READY.store(true, Ordering::Release);
 
         let requested_aps = start_secondary_harts(cpu_id, dtb_pa);
@@ -514,7 +514,7 @@ mod qemu_loongarch64_virt {
     }
 
     #[unsafe(no_mangle)]
-    pub fn wateros_kernel_main(cpu_raw : usize, _argc : usize, _argv : usize, _envp : usize) -> ! {
+    pub fn wateros_kernel_main(cpu_raw : usize, _argc : usize, _argv : usize, efi : usize) -> ! {
         let cpu_id = task::CpuId::from_raw(cpu_raw);
         // QEMU may release several CPUs into the ELF entry at once. Claim the
         // BSP before clearing BSS; an AP must wait until the scheduler and MM
@@ -549,8 +549,7 @@ mod qemu_loongarch64_virt {
                                                                                  DTB");
         info!("[smp] LA configured CPU mask={:#x}",
               configured.bits());
-        let memory_end = platform::physical_ram_end_exclusive();
-        init_after_boot(dtb_pa, memory_end, cpu_id);
+        init_after_boot(dtb_pa, efi, cpu_id);
         task::set_cpu_online(cpu_id);
         platform::arch::paging::init_paging_disable_mmu();
 
@@ -680,8 +679,7 @@ mod loongson2k1000la {
         let _ = platform::active_impl::console::console_write_raw_buffer(b"K11\r\n");
         info!("[smp] 2K1000 configured CPU mask={:#x}",
               configured.bits());
-        let memory_end = platform::physical_ram_end_exclusive();
-        init_after_boot(dtb_pa, memory_end, cpu_id);
+        init_after_boot(dtb_pa, 0, cpu_id);
         task::set_cpu_online(cpu_id);
 
         // PM 控制器：DTB 优先，PMON 无 DTB 时回退板级固定基址（0x1FE2_7000）。

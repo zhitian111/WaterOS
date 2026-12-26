@@ -3,21 +3,16 @@
 use core::sync::atomic::Ordering;
 
 use api_v0::{DriverError, DriverResult};
-use block::{BlockDevice, Lba, VirtioBlkDevice, BLOCK_SIZE};
+use block::{first_block_device, BlockDevice, Lba, BLOCK_SIZE};
 
-use crate::{devfs, register::VIRTIO_BLK_MMIO, INIT_AFTER_BOOT_DONE};
+use crate::{devfs, INIT_AFTER_BOOT_DONE};
 
 /// 对已注册的首个 virtio-blk 执行块 0 读取自检；无设备时 [`DriverError::NotFound`]。
 pub fn virtio_blk_probe_test() -> DriverResult<()> {
-    // 先复制 MMIO 描述再释放注册表锁，设备初始化可能分配内存且不能在锁内进行。
-    let blk = VIRTIO_BLK_MMIO.lock();
-    let Some(mmio) = blk.first().copied() else {
-        return Err(DriverError::NotFound);
-    };
-    drop(blk);
-    let mut dev = VirtioBlkDevice::from_mmio(mmio)?;
+    // 二次构造 MMIO transport 会重置已注册设备的队列，使 PID 1 挂载时丢失完成事件。
+    let dev = first_block_device().ok_or(DriverError::NotFound)?;
     let mut buf = [0u8; BLOCK_SIZE];
-    dev.read_blocks(Lba(0), &mut buf)?;
+    dev.lock().read_blocks(Lba(0), &mut buf)?;
     log::info!("[driver] virtio-blk read block0 ok, first16={:02x?}", &buf[..16]);
     Ok(())
 }
@@ -32,7 +27,10 @@ pub fn test() {
         return;
     }
     devfs::dump_device_and_devfs_info();
-    let _ = virtio_blk_probe_test();
+    match virtio_blk_probe_test() {
+        Ok(()) | Err(DriverError::NotFound) => {}
+        Err(err) => log::error!("[driver] block read self-test failed: {err:?}"),
+    }
     log::trace!("[driver-impl-qemu] test end");
 }
 

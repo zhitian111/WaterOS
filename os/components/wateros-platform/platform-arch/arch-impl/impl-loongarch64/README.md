@@ -168,6 +168,7 @@ Rust const assert 固定总大小和最后三个字段偏移。`reserved` 必须
 
 ```text
 trap_entry_rust(frame)
+  -> 若中断请求已撤销，直接返回 trap.S（判据见第 8 节）
   -> kernel_trap::invoke_kernel_trap_handler
   -> src/trap_handler.rs::wateros_kernel_trap_handler
        ├─ syscall dispatcher
@@ -242,19 +243,24 @@ DMW0 绝不能开放 PLV3，否则用户可绕过 PGDL/TLB 直接访问物理内
 
 ## 8. Cause 解码
 
-解码先看 ESTAT pending，再看 ecode。若 IPI 与 timer 同时 pending，当前优先返回 soft/IPI；处理后下一次 trap 才处理 timer。
+共用异常入口（`ECFG.VS=0`）先看 `ESTAT.Ecode`。非零值表示同步异常，即使同时有外部中断挂起，也先处理同步异常。只有 `Ecode=0` 才按 IPI、定时器、外部中断的顺序检查 `ESTAT.IS`。
+
+根据 [LoongArch 手册第 7.4.6 节表 20、21](https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html)，线中断模式下硬件中断位反映当前请求电平。CPU 接受中断后，设备可能在 `__alltraps` 读取 `ESTAT` 前撤销请求。仅当 `ESTAT` 全零且 `PRMD.PIE=1`（进入前已开中断）时，`trap_entry_rust` 直接返回汇编，由 `ertn` 按原 `ERA` 恢复执行。此时没有待确认的中断源，后续请求仍可触发中断。
 
 | 判据 | 通用 cause | 说明 |
 |---|---|---|
-| IS bit12 | `SupervisiorSoft` | IPI 优先 |
-| IS bit11 | `SupervisiorTimer` | timer 次之 |
+| ecode 0，IS bit12 | `SupervisiorSoft` | IPI 优先 |
+| ecode 0，IS bit11 | `SupervisiorTimer` | timer 次之 |
+| ecode 0，IS bit2..9 | `SupervisiorExternel` | 外部中断 |
+| ecode 0，其他未提前返回的情况 | `Interrupt::Unsupported(estat)` | 保留完整 ESTAT |
 | ecode 1/7/8 | `LoadPageFault` | 含 load 类页错 |
 | ecode 2/4 | `StorePageFault` | ecode 4 PME 用于写保护/COW |
 | ecode 3/6 | `InstructionPageFault` | 取指类页错 |
-| ecode 9/12 | `Breakpoint` | 当前归一到 breakpoint |
+| ecode 9 | `AddressError` | 未对齐访问 |
 | ecode 11 | `UserEnvCall` | syscall |
+| ecode 12 | `Breakpoint` | 断点 |
 | ecode 13 | `IllegalInstruction` | 非法指令 |
-| 其它 | `Unsupported(ecode)` | 保留原 ecode |
+| 其他非零 ecode | `Exception::Unsupported(ecode)` | 保留原 ecode |
 
 `fault_addr()` 返回 BADV。不要只凭 BADV 非零判断页错；IPI/timer 时该 CSR 可保留旧值。
 

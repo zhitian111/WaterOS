@@ -10,8 +10,8 @@
 
 ```text
 kernel_mm::init
-  -> 根据 kernel_end / RAM end / DTB 保留区计算 PPN 半开区间
-  -> init_frame_allocator_with_reserved(...)
+  -> 根据 kernel_end / RAM end / DTB 和外部 initrd 保留区计算 PPN 半开区间
+  -> init_frame_allocator_with_ranges(...)
   -> 发布全局 allocator ready
 
 页表或 fault

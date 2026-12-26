@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 用 debugfs 从 sdcard 镜像中删除 LTP 用例二进制，使 ltp_testcode.sh 从指定用例起跑。
+# 只在 ltp_log/ 下新建的镜像副本中裁剪 LTP，用输入镜像做只读基准。
 #
 # 删除规则与镜像内 ltp_testcode.sh 一致：对 ltp/testcases/bin/* 按字典序遍历，
 # 删除所有 basename 严格小于 --before 的常规文件（保留 --before 本身及之后的用例）。
@@ -12,11 +12,11 @@
 #   ./scripts/testing/ltp_prune_sdcard_before.sh --reset-from ../test_case/sdcard-la.img --before mmapstress01
 #
 # 选项:
-#   --img PATH          目标镜像，默认 os/sdcard-la.img
-#   --before NAME       保留此用例及之后；删除字典序更小的用例，默认 mmapstress01
+#   --img PATH          输入镜像，默认 os/sdcard-la.img
+#   --before NAME       保留此用例及之后；删除字典序更小的用例，默认 unlink08
 #   --libc glibc|musl|both  处理哪套 libc 树，默认 both
 #   --dry-run           只列出将删除的用例，不写镜像
-#   --reset-from PATH   先 cp 源镜像到 --img，再裁剪
+#   --reset-from PATH   兼容旧参数，改用此路径作为输入镜像
 #   --list              同 --dry-run
 
 set -euo pipefail
@@ -99,14 +99,7 @@ fi
 log() { info "$*"; }
 
 if [ -n "$RESET_FROM" ]; then
-    [ -f "$RESET_FROM" ] || error "重置源镜像不存在 path=${RESET_FROM}" 1
-    if [ "$DRY_RUN" -eq 1 ]; then
-        log "预演重置镜像 source=${RESET_FROM} target=${IMG}"
-        IMG="$RESET_FROM"
-    else
-        log "重置镜像 source=${RESET_FROM} target=${IMG}"
-        cp -f "$RESET_FROM" "$IMG"
-    fi
+    IMG="$RESET_FROM"
 fi
 
 [ -f "$IMG" ] || error "目标镜像不存在 path=${IMG}" 1
@@ -118,10 +111,7 @@ case "$LIBC" in
     both) LIBC_PREFIXES=(glibc musl) ;;
 esac
 
-TO_DELETE=()
-while IFS= read -r entry; do
-    [ -n "$entry" ] && TO_DELETE+=("$entry")
-done < <(
+entries="$(
     python3 - "$IMG" "$BEFORE" "${LIBC_PREFIXES[@]}" <<'PY'
 import re
 import subprocess
@@ -135,7 +125,7 @@ def list_binaries(prefix: str) -> list[str]:
     remote = f"/{prefix}/ltp/testcases/bin"
     try:
         out = subprocess.check_output(
-            ["debugfs", "-R", f"ls {remote}", img],
+            ["debugfs", "-R", f"ls -p {remote}", img],
             stderr=subprocess.STDOUT,
             text=True,
         )
@@ -151,10 +141,12 @@ def list_binaries(prefix: str) -> list[str]:
                 f"警告：{remote} 可能已损坏，建议使用 --reset-from test_case/sdcard-*.img 重置",
                 file=sys.stderr,
             )
-        for match in re.finditer(r"\(\d+\)\s+(\S+)", line):
-            name = match.group(1)
-            if name not in (".", ".."):
-                names.append(name)
+        fields = line.split("/")
+        if len(fields) >= 7 and fields[2].startswith("10"):
+            name = fields[5]
+            if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name):
+                sys.exit(f"debugfs 不支持的用例名称: {name!r}")
+            names.append(name)
     return sorted(set(names))
 
 seen: set[tuple[str, str]] = set()
@@ -173,14 +165,18 @@ for prefix in prefixes:
                 seen.add(key)
                 print(f"{prefix}\t{name}")
 PY
-)
+)"
+TO_DELETE=()
+if [[ -n "$entries" ]]; then
+    mapfile -t TO_DELETE <<< "$entries"
+fi
 
 if [ "${#TO_DELETE[@]}" -eq 0 ]; then
     log "nothing to delete before '$BEFORE' in $IMG ($LIBC)"
     exit 0
 fi
 
-log "使用目标镜像 path=${IMG}"
+log "使用只读基准镜像 path=${IMG}"
 log "设置保留起点 case=${BEFORE} order=glob"
 log "libc: $LIBC"
 log "裁剪候选统计 count=${#TO_DELETE[@]}"
@@ -190,6 +186,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
     exit 0
 fi
 
+mkdir -p "$ROOT/ltp_log"
+copy="$(mktemp "$ROOT/ltp_log/pruned-XXXXXXXX.img")"
+cp --reflink=auto --sparse=always "$IMG" "$copy"
 tmp_cmds="$(mktemp)"
 trap 'rm -f "$tmp_cmds"' EXIT
 {
@@ -201,6 +200,6 @@ trap 'rm -f "$tmp_cmds"' EXIT
 } >"$tmp_cmds"
 
 log "debugfs batch rm (${#TO_DELETE[@]} files) ..."
-debugfs -w -f "$tmp_cmds" "$IMG" >/dev/null
+debugfs -w -f "$tmp_cmds" "$copy" >/dev/null
 
-log "done. next run should start at or after '$BEFORE' (skipped basenames may still fast-exit in kernel)."
+log "裁剪完成 SDCARD=${copy}"

@@ -49,6 +49,17 @@ class QemuRunTests(unittest.TestCase):
             self.assertFalse(any("WOSCMD1" in item or item == "loader" for item in launch.argv))
             self.assertFalse(any("wos." in item for item in launch.argv))
 
+    def test_diskless_external_initramfs(self) -> None:
+        for arch in ("rv", "la"):
+            with self.subTest(arch=arch):
+                launch = build_qemu_launch(
+                    arch, "pre", {"WOS_SDCARD": "none", "WOS_INITRD": "test.cpio"},
+                    root=Path("/os"),
+                )
+                self.assertNotIn("-drive", launch.argv)
+                self.assertFalse(any("virtio-blk" in arg for arg in launch.argv))
+                self.assertEqual(launch.argv[launch.argv.index("-initrd") + 1], "/os/test.cpio")
+
     def test_invalid_smp_is_rejected(self) -> None:
         with self.assertRaises(QemuConfigError):
             build_qemu_launch(

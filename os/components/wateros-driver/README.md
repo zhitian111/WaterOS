@@ -40,7 +40,7 @@ feature；`impl-block-cache` 是可选的块设备装饰器。
 |`DeviceInfo` 与 RISC-V `DEVICE_INFOS`|`enumerate.rs` 中 `Mutex<Vec<DeviceInfo>>`；每次 `scan_device_info()` 清空后重建|保存节点名、compatible 列表、`DeviceType`、首个 MMIO 区间和可选 IRQ。注册阶段先克隆快照再做 I/O，避免持有该锁进行构造。|
 |块注册表 `BLOCK_DEVICES`|`block-api/api-v0` 中 `Mutex<Vec<SharedBlockDevice>>`，元素为 `Arc<Mutex<Box<dyn BlockDevice>>>`|注册顺序就是稳定索引；取用函数克隆 `Arc` 后释放表锁。设备 mutex 串行化同一设备的读、写和 `flush`；当前没有注销路径，注册设备存活至内核结束。|
 |字符、网络、显示、输入注册表|各自 `*-api/api-v0/src/lib.rs` 中同形的 `Mutex<Vec<Arc<Mutex<Box<dyn ...>>>>>`|表锁只保护表本身；消费者取得克隆句柄后才锁设备。输入的 `input_devices()` 返回句柄快照。|
-|RISC-V 已成功 transport 的诊断表|`VIRTIO_BLK_MMIO`、`VIRTIO_NET_MMIO`、可选 `VIRTIO_GPU_MMIO`|均为 `Mutex<Vec<...>>`，每轮 probe 清空，只有成功注册后写入；用于自检/诊断，非 I/O 数据面。LoongArch 对应 PCI BDF/ID 表在 `register.rs`。|
+|RISC-V 已成功 transport 的诊断表|`VIRTIO_NET_MMIO`、可选 `VIRTIO_GPU_MMIO`|均为 `Mutex<Vec<...>>`，每轮 probe 清空，只有成功注册后写入；用于自检/诊断，非 I/O 数据面。块设备自检直接读取 registry 已注册的首个设备。LoongArch 对应 PCI BDF/ID 表在 `register.rs`。|
 |`INIT_AFTER_BOOT_DONE`|两套机器 crate 的 `AtomicBool`|以 `swap(AcqRel)` 拒绝重复初始化；内部失败后以 `store(Release)` 清除，允许重试。成功后设备表允许为空。|
 |`CachingBlockDevice`|注册表中的一个 `BlockDevice` 装饰器；持有 raw 后端、预分配数据区、LBA 索引、空闲槽、LRU 双链及 `RecentIndex`|读取第一次未命中只记 recent，第二次才准入；写入先向 raw 后端写成功，再 write-allocate/更新缓存。外层设备 mutex 覆盖其全部可变状态。默认容量为 `BLOCK_CACHE_CAPACITY_BLOCKS = 16384` 块。|
 |VirtIO DMA 资源|公共 `impl-common::VirtioHal` 从 linker 保留的 `.dma` 区间分配连续页|普通 frame allocator 不会返回 DMA 区间；`dma_alloc` 失败返回空对。`share/unshare` 通过固定 DMA pool 做 staging copy，暂不要求 file/page-cache buffer 物理连续。|

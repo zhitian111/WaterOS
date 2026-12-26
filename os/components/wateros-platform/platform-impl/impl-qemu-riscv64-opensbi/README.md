@@ -20,6 +20,15 @@ _start.S
 
 `physical_ram_end_exclusive()` 从保存的 DTB 找 memory region 上界，frame allocator 还必须排除内核镜像、DTB、reserved-memory 和 MMIO。仅知道 RAM end 不代表中间没有洞。
 
+外部 `-initrd` 的物理半开区间来自 DTB 的 `/chosen/linux,initrd-start` 和
+`linux,initrd-end`。BSP 在启用分页前检查 RAM、内核镜像和 DTB 边界。MM
+为 DTB 和归档分别保留所占页，保持两者之间的 RAM 可分配。
+
+QEMU 11.1.4 在 1 GiB 和 8 GiB 机器上都将归档放在 `0xa0200000`，
+距内核入口 512 MiB。此 profile 选择 448 MiB 静态堆，预留 64 MiB
+给内核其余段与内嵌归档。增大内嵌镜像时用 `readelf -lW` 检查最后一段的
+物理末地址，QEMU 会拒绝加载相交的 ELF 段与 initrd。
+
 ## 时间、console 与 reset
 
 profile 默认 timebase 是 QEMU virt 的 10 MHz，聚合层可用 DTB `/cpus/timebase-frequency` 覆盖。`timer::set_timer` 把绝对 `u64` tick 原样交 SBI，不开 STIE、不清 pending；这些由 arch 路径负责。SBI set_timer 失败统一成 `Failure`，未保留原始错误码。

@@ -1,4 +1,4 @@
-use super::registry::{KernelRootFsManager, ACTIVE_FS_IMPL, ROOT_DEV_PATH, ROOT_FS, ROOT_RW_FS};
+use super::registry::{KernelRootFsManager, ACTIVE_FS_IMPL, ROOT, RootVolume, publish_root};
 use super::*;
 
 pub fn set_active_fs_impl(imp : &'static dyn FsImpl) { *ACTIVE_FS_IMPL.lock() = Some(imp); }
@@ -50,10 +50,7 @@ pub fn mount_root_rw_from_block_path(path : &str) -> fs_api_v0::FsResult<()> {
     // 后者以 `RootVolume(Unsupported)` 失败，因此两次挂载都成功后才更新全局槽。
     let root_ro = imp.mount_ro(device.clone())?;
     let root = imp.mount_rw(device)?;
-    *ROOT_FS.lock() = Some(root_ro);
-    *ROOT_RW_FS.lock() = Some(root);
-    *ROOT_DEV_PATH.lock() = Some(path.to_string());
-    bump_mount_generation();
+    publish_root(Some(RootVolume { ro: root_ro, rw: Some(root), device: Some(path.to_string()) }));
     Ok(())
 }
 
@@ -66,9 +63,7 @@ pub fn root_fs() -> Option<fs_api_v0::SharedFs> {
 
 /// 当前根读写文件系统句柄；未挂载返回 `None`。
 pub fn root_rw_fs() -> Option<fs_api_v0::SharedRwFs> {
-    ROOT_RW_FS.lock()
-              .as_ref()
-              .cloned()
+    ROOT.lock().as_ref().and_then(|root| root.rw.clone())
 }
 
 /// 最近一次成功挂载根卷所使用的块设备路径。
@@ -78,7 +73,35 @@ pub fn current_root_device_path() -> Option<String> {
     mgr.current_root_device_path()
 }
 
-/// 根卷挂载代次：每次成功挂载后递增，供 VFS 页缓存失效。
+/// 当前是否使用启动时安装的无块设备 ramfs。
+pub fn is_ramfs_root() -> bool { ROOT.lock().as_ref().is_some_and(RootVolume::is_ramfs) }
+
+/// 发布启动内存根。两个视图必须指向同一已解包卷，不替换已有根或探测到的块设备实现。
+pub fn install_ramfs_root(ro: fs_api_v0::SharedFs, rw: fs_api_v0::SharedRwFs)
+                          -> fs_api_v0::FsResult<()> {
+    let mut slot = ROOT.lock();
+    if slot.is_some() {
+        return Err(fs_api_v0::FsError::Exists);
+    }
+    *slot = Some(RootVolume { ro, rw: Some(rw), device: None });
+    bump_mount_generation();
+    Ok(())
+}
+
+/// 将已挂载的块卷提升为根。调用方负责先同步旧路由的缓存，锁外释放返回的旧内存根。
+/// 只允许从启动 ramfs 切换一次，失败时保留两个卷的原始挂载状态。
+pub fn replace_ramfs_root(ro: fs_api_v0::SharedFs, rw: fs_api_v0::SharedRwFs, device: String)
+                          -> fs_api_v0::FsResult<fs_api_v0::SharedRwFs> {
+    let mut slot = ROOT.lock();
+    let root = slot.as_mut().ok_or(fs_api_v0::FsError::NotMounted)?;
+    if !root.is_ramfs() {
+        return Err(fs_api_v0::FsError::Unsupported);
+    }
+    let old = root.rw.take().ok_or(fs_api_v0::FsError::NotMounted)?;
+    *root = RootVolume { ro, rw: Some(rw), device: Some(device) };
+    bump_mount_generation();
+    Ok(old)
+}
 
 /// 从块设备路径挂载 **独立** RO 卷（不替换 [`root_fs`]）。
 // 本方法代码由AI完成

@@ -2,7 +2,7 @@
 
 ## 任务目标
 
-从 LTP 运行日志中，找出 **`ltp/testcases/bin/*` 顶层用例里「至少 RUN 过一次，且在所有指定日志里从未出现 `TPASS:`」** 的 basename，整理成名单文档；用户确认后再写入 `ltp_cgroup_helper.rs` 的 `LTP_SUBMIT_SKIP_BASENAMES`。
+从 LTP 运行日志中，找出 **`ltp/testcases/bin/*` 顶层用例里「至少 RUN 过一次，且在所有指定日志里从未出现 `TPASS:`」** 的 basename，整理成诊断候选名单。无 TPASS 可能来自前置条件缺失或中途停滞，需要单独判读。
 
 **提取方式：Coordinator 派 Subagent 用 Read 读日志，禁止写脚本/regex 批量扫 log 生成名单。**
 
@@ -35,7 +35,7 @@ FAIL LTP CASE <basename> : <code>
 
 - `os/rv_local_run_all.log`
 - `os/bringup_full_run.log`
-- `os/ltp_log/rv_local_ltp_*.log`
+- `os/ltp_log/ltp-*/*.log`
 - 用户附加的 `os/rv_local_run_all_*.log`
 
 **Coordinator 必须读用户点名的每一份 log，不得自行省略。**
@@ -50,7 +50,9 @@ FAIL LTP CASE <basename> : <code>
 | `os/ltp_log/fast_exit/no_tpass_skip_basenames.txt` | 一行一个 basename，**严格字典序** |
 | `os/ltp_log/fast_exit/chunks/<log>/chunk_<NNN>.md` | 各 Subagent 分片判读表（中间产物） |
 
-写入 `ltp_cgroup_helper.rs` 须与用户确认；数组与 `.txt` **同序同集、字典序**。
+[迭代工具](../../../os/scripts/testing/ltp_hang_iterate.py) 只在显式传入 `--legacy-skip` 时读取
+[通用清单](../../../os/scripts/testing/ltp-legacy-common.txt) 和 [musl 附加清单](../../../os/scripts/testing/ltp-legacy-musl.txt)。
+候选名单仅用于分析，默认测试和内核启动均不读取它。
 
 ---
 
@@ -84,7 +86,7 @@ FAIL LTP CASE <basename> : <code>
 
 ## 任务
 1. 用 Read 读取上述行（块未读完则继续往后读至下一条 RUN LTP CASE 或 EOF）。
-2. 按 `docs/prompts/tasks/ltp_fast_exit_skip_list.md` 判读每个 RUN 块。
+2. 按 `docs/agents/tasks/ltp_fast_exit_skip_list.md` 判读每个 RUN 块。
 3. 输出 Markdown 表（禁止只给 JSON/脚本输出）。
 
 ## 输出格式
@@ -108,7 +110,7 @@ FAIL LTP CASE <basename> : <code>
 - 跨分片、跨 log：`has_tpass` 做 OR，`run_count` 相加
 - **有 TPASS 的 basename 一律不进最终 skip**
 - 最终名单 **字典序** 写入 `.txt` 与 manifest
-- 用户确认后再改 `ltp_cgroup_helper.rs`
+- 若用户明确要求更新诊断清单，先确认目标 libc 和候选项，保留逐项依据
 
 ---
 

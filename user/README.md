@@ -3,7 +3,7 @@
     <img src="../docs/assert/cover.jpg" height="72" alt="山东大学" />
   </a>
   <h1>WaterOS Userland</h1>
-  <p>用户空间 Package 构建与 EXT4 根文件系统生成工具</p>
+  <p>用户空间 Package 构建、initramfs 与 EXT4 根文件系统生成工具</p>
   <p>
     <a href="../README.md">项目首页</a> ·
     <a href="../os/README.md">内核工程</a> ·
@@ -17,8 +17,8 @@
 package，将其组合成 rootfs staging，然后生成可由 QEMU 直接挂载的无分区表 EXT4
 镜像。
 
-它不是运行时包管理器，也不会被根目录的 `make all` 隐式执行。内核与用户镜像可以
-独立构建和替换。
+内核构建还会调用 [initramfs 打包工具](tools/initramfs.py)，将早期用户空间嵌入内核。
+磁盘上的 EXT4 用户镜像仍可独立构建和替换。
 
 ## 最快用法
 
@@ -115,7 +115,7 @@ uImage、`extlinux/extlinux.conf`、`uEnv.txt`、可选 DTB）：此时整盘镜
 | `BLOCK_SIZE`    | `4096`                             | EXT4 块大小                       |
 | `INODE_SIZE`    | `256`                              | EXT4 inode 大小                   |
 | `JOBS`          | 宿主 CPU 数                        | 并行编译任务数                    |
-| `OUTPUT`        | `build/images/wateros-<arch>.ext4` | 自定义输出路径                    |
+| `OUTPUT`        | `image` 默认 `build/images/wateros-<arch>.ext4`，`initramfs` 默认 `build/images/initramfs-<arch>.cpio` | 自定义输出路径 |
 | `BASE_IMAGE`    | 无                                 | `overlay` 使用的基础镜像          |
 
 `PACKAGE` 提供以下预设：
@@ -203,6 +203,28 @@ make distclean
 `build` 与 `image` 的区别是：`build` 到 staging 为止，`image` 会继续运行 `mke2fs`、
 `e2fsck` 和 `debugfs`，最终生成可挂载镜像。通常直接使用 `make image` 即可。
 
+## 早期用户空间 initramfs
+
+先准备对应架构的[工具链](#工具链)。在 `user/` 下可单独生成和检查内核所用的未压缩
+`newc` 归档。
+
+```bash
+make initramfs ARCH=rv
+make initramfs ARCH=la
+cpio -it < build/images/initramfs-rv.cpio
+```
+
+[打包工具](tools/initramfs.py) 复用 [BusyBox 包](packages/busybox/package.toml)
+及其交叉编译缓存，直接从仓库内的源码构建静态 `/bin/busybox`。安装好工具链后可离线
+运行，打包过程只用 Python 标准库，查看清单时才用到宿主 `cpio`。可用 `JOBS` 调整并行度。
+`PACKAGE`、`SKIP_PACKAGE` 和 EXT4 staging 的内容不影响此归档。
+
+修改早期启动流程时，编辑 [initramfs/](initramfs/) 下的 [入口脚本](initramfs/init)
+和相应配置。目录内的文件按相对路径写入归档，`/init` 和带执行位的脚本权限为
+`0755`，其他普通文件为 `0644`。工具补齐挂载点、`/bin/sh`、`/sbin/switch_root`
+等链接，并带上 BusyBox 包安装的所有 applet 链接。`APPLETS` 指定打包时必须存在的命令。
+无盘启动、外部归档和换根示例见[启动流程](../docs/workflows/initramfs.md)。
+
 ## 在 WaterOS 中启动
 
 先构建用户镜像：
@@ -220,11 +242,9 @@ make shell ARCH=rv PROFILE=pre \
   SDCARD=../user/build/images/wateros-rv.ext4
 ```
 
-这里的 `PROFILE=pre` 是 `os/Makefile` 的内核构建配置，用于选择内核的 pre/final
-feature；它与用户镜像无关。`user/Makefile` 已经不再使用 `PROFILE`。
-
-自有镜像不包含比赛镜像中的 `/glibc`、`/musl` 测试目录，因此不要直接用它替换自动
-bringup 所需的比赛测试镜像。如需在比赛镜像中加入自有工具，应使用 `overlay`。
+`PROFILE=pre` 只选择默认磁盘名和内核产物名。显式指定 `SDCARD` 可覆盖默认磁盘。
+使用 `make run` 的自动模式时，内存根上的 `/init` 会切换到带 `/sbin/init` 的自有镜像。
+需要把工具合入比赛镜像时可使用 `overlay`，注意不要额外引入 `/sbin/init`。
 
 `PACKAGE=operator` 及默认完整镜像会安装目标机 syscall 冒烟程序。进入 shell 后运行：
 
@@ -508,9 +528,9 @@ packages/<name>/
 | `openjdk21` | OpenJDK 21 headless、zlib 与 JVM 冒烟探针 | RV、LA |
 | `minecraft-server` | Minecraft Java 1.21.11 服务端与启动验收脚本 | RV、LA（显式选择） |
 
-`base-layout` 只创建 `/dev`、`/proc`、`/tmp` 等挂载点。运行时实际内容仍由 WaterOS 的
-devfs、procfs 和 tmpfs 提供。内核 operator supervisor 直接启动 `/bin/sh`，当前不会
-把 `/etc/init.d/rcS` 作为传统 PID 1 执行。
+`base-layout` 创建 `/dev`、`/proc`、`/tmp` 等目录。VFS 提供 devfs，
+内存根上的 `/init` 负责挂载 proc 与 sysfs。自动换根后，盘上的 BusyBox init
+读取 `/etc/inittab`，运行 `/etc/init.d/rcS` 并启动 getty。
 
 ## OpenJDK 21
 
@@ -780,10 +800,11 @@ user/
 ├── Makefile              # 推荐入口
 ├── README.md
 ├── configs/              # 架构和交叉工具链配置
+├── initramfs/            # 内核启动时最先使用的脚本和配置
 ├── rootfs/base/          # 架构无关基础文件
 ├── packages/             # package 元数据、配置、patch 和构建脚本
 ├── vendor/               # 固定版本上游源码及许可证
-├── tools/                # package 编排、工具链安装和 EXT4 工具
-├── tests/                # Python 单元测试和 EXT4 集成测试
+├── tools/                # package 编排、工具链安装、initramfs 和 EXT4 工具
+├── tests/                # Python 单元测试和镜像集成测试
 └── build/                # 工具链、缓存、staging 和镜像，不提交
 ```

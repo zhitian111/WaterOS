@@ -14,6 +14,8 @@ pub mod boot;
 pub mod console;
 /// 平台持有的引导 DTB 指针。
 pub mod dtb;
+/// direct-kernel boot 提供的 Linux EFI initrd 表。
+pub mod initrd;
 /// QEMU LoongArch64 平台物理内存布局解析。
 pub mod memory;
 pub mod reset;

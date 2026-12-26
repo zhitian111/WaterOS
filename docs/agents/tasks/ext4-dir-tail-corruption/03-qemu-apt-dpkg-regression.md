@@ -42,7 +42,7 @@ fs 模式与 apt 模式均已完成并通过。
 
 ```sh
 codegraph explore "sys_lseek sys_ioctl unlockpt"
-codegraph node "os/src/user_operator.rs"
+codegraph explore "os/src/user_init.rs"
 codegraph files
 ```
 

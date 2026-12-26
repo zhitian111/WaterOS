@@ -235,7 +235,7 @@ flowchart TD
 
 | 文件 | spawn | reap |
 |------|-------|------|
-| `os/src/user_bringup_busybox.rs` | `on_user_task_spawned(tid)` | `drop_task_cred(e.id)` |
+| `os/src/user_init.rs` | `on_user_task_spawned(tid)` | 初始 PID 1 预期常驻至关机 | |
 | `os/src/self_tests/task.rs` | 同上 | 若 reap 则同上 |
 | `os/components/wateros-pseudo-shell/src/lib.rs` | 同上 | 同上 |
 | `os/components/wateros-syscall/.../sys/task.rs`（waitpid） | — | `drop_task_cred` |

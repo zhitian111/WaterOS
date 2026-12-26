@@ -23,10 +23,14 @@ main::init_services_after_boot
   -> fs::init_after_boot（探测 FS impl，不挂载）
 
 user_bringup_bus::run
-  -> fs::mount_default_root_rw（真正挂根）
+  -> initramfs::mount（发布 ramfs）
+  -> user_init::launch -> /init -> /etc/init.sh
+  -> mount -t ext4 到 /newroot（存在块设备时）
+  -> switch_root（自动模式且存在系统 init 时）
 ```
 
-因此日志中“找到 virtio-blk”只证明设备对象注册成功；“probe matched ext4”只证明文件系统识别成功；只有 `ext4 root mounted (RW)` 才证明全局根卷可用。
+设备注册、文件系统探测和实际挂载是独立步骤。在用户态检查 `/proc/mounts` 区分内存根、
+`/newroot` 上的比赛盘和已换根的 ext4。详见[启动流程](../workflows/initramfs.md)。
 
 ## 2. 设备模型与注册表
 
@@ -95,14 +99,13 @@ block registry
   -> 遍历 registered_fs_impls().probe(device)
   -> 选择支持识别 kind 与 RW/RO mode 的 FsImpl
   -> rootfs::set_active_fs_impl（尚未挂载）
-  -> bring-up: mount_default_root_rw
-       -> 同一 device 分别 mount_ro 与 mount_rw
-       -> ROOT_FS + ROOT_RW_FS + ROOT_DEV_PATH
-       -> bump_mount_generation
+  -> initramfs::mount（安装已解包的 ramfs）
+  -> /init 挂载选中的块卷，按需换根
   -> VFS 根桥接与页缓存
 ```
 
-根挂载同时保存 RO 与 RW handle：ELF 装载和内核只读路径读取 RO handle，VFS 修改路径使用 RW handle。只保存 RW 会让用户 ELF 装载表现为 `RootVolume(Unsupported)`，即使写文件已可用。
+内存根及换根后的 ext4 均从一个 RW 卷构造只读视图，ELF 装载与 VFS 修改指向同一份数据。
+活动根、来源和挂载代次由 rootfs 管理。无盘时也可以直接安装内存根。
 
 ## 6. 文件系统接口分层
 

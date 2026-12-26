@@ -168,10 +168,10 @@ register_demand_vma
 ## 6. 内核 PGDL 启动链
 
 ```text
-kernel_mm::init(_dtb_pa, ram_end)
-  -> linker kernel_end 到 ram_end 初始化 frame allocator
+kernel_mm::init(_dtb_pa, ram_end, initrd_pages)
+  -> linker kernel_end 到 ram_end 初始化 frame allocator，排除外部 initrd 页
   -> new_kernel：ASID 0
-  -> 4KiB 恒等映射 RAM [0x90000000, ram_end) 为 RWX
+  -> 4KiB 恒等映射平台高 RAM [ram_start, ram_end) 为 RWX，覆盖内核入口之前的归档
   -> 映射 low MMIO [0x10000000,0x30000000) 为 RW
   -> 映射 PCI MMIO [0x40000000,0x80000000) 为 RW
   -> 从 allocator 取一页作为恒等 probe

@@ -6,7 +6,7 @@ STAGE := prototype
 BRANCH=$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
 BUILD_NUM = $(shell git rev-list --count HEAD 2>/dev/null || echo "0")
 
-.PHONY: help show-config version stat clean check build run shell debug debug-server
+.PHONY: help show-config version stat clean check build run boot shell debug debug-server
 .PHONY: snapshot watch gdb doctor validate-config all all_start_info kernel configure fmt
 .PHONY: apply_features apply_features_la flush_img export rv_user_mode_bin
 .PHONY: rv_check rv_elf_info rv_obj_dump rv_pc_watch rv_symbol_at
@@ -59,7 +59,7 @@ PROFILE ?= pre
 CONFIG_KEY := $(ARCH)-$(PROFILE)
 
 # 各架构、各镜像 profile 使用的默认根文件系统镜像。PROFILE 只选择镜像和
-# 产物名；pre/final 编译同一内核，用户测试由 guest 内的 cagent 探针选择。
+# 产物名。pre/final 编译同一内核，用户态 /init 按根卷内容选择启动流程。
 RV_PRE_IMAGE ?= ./sdcard-rv.img
 # 当前工作区 pre/final 共用该基础镜像；比赛镜像可在命令行单独覆盖。
 RV_FINAL_IMAGE ?= ./sdcard-rv-pub.img
@@ -79,6 +79,7 @@ GUEST_SHELL ?= $(WATEROS_OPERATOR_SHELL)
 WRITE_DISK ?= $(if $(WOS_WRITE_DISK),$(WOS_WRITE_DISK),0)
 SNAPSHOT ?= $(if $(WOS_QEMU_SNAPSHOT),$(WOS_QEMU_SNAPSHOT),$(if $(filter 1,$(WRITE_DISK)),0,1))
 # SDCARD 用于单次覆盖；WOS_SDCARD 保留为脚本兼容入口。
+INITRD ?= $(WOS_INITRD)
 SDCARD ?= $(if $(strip $(WOS_SDCARD)),$(WOS_SDCARD),$(SELECTED_IMAGE))
 PORT ?= 1234
 START_PAUSED ?= 1
@@ -179,7 +180,10 @@ help:
 	@echo "WaterOS 统一入口（默认 ARCH=rv PROFILE=pre SMP=8 SNAPSHOT=1）"
 	@echo "  make build ARCH=rv PROFILE=pre       构建内核"
 	@echo "  make check ARCH=la PROFILE=final     检查内核"
-	@echo "  make run ARCH=rv PROFILE=final       执行内核 BRINGUP_COMMANDS"
+	@echo "  make run ARCH=rv PROFILE=final       由用户态 /init 选择工作负载"
+	@echo "  make run SDCARD=none                仅启动内存根与交互终端"
+	@echo "  make boot ARCH=rv INITRD=FILE        复用已构建内核，外部 newc 覆盖内嵌归档"
+	@echo "  WATEROS_INITRAMFS_RV / WATEROS_INITRAMFS_LA 指定构建时嵌入的预制 newc 文件"
 	@echo "  make shell ARCH=rv PROFILE=pre       进入交互 shell"
 	@echo "  make run EXTRA_FEATURES=display-demo 启动 VirtIO GPU 欢迎页"
 	@echo "  make run MODE=run SCRIPT=/root/x.sh  构建 operator-run 内核并运行脚本"
@@ -196,13 +200,14 @@ help:
 	@echo "  make doctor                          检查 GDB/QEMU/符号工具"
 	@echo "  make show-config                     显示当前最终生效配置"
 	@echo ""
-	@echo "常用变量：SMP MODE SCRIPT GUEST_SHELL SNAPSHOT WRITE_DISK SDCARD"
+	@echo "常用变量：SMP MODE SCRIPT GUEST_SHELL SNAPSHOT WRITE_DISK SDCARD INITRD"
 	@echo "图形变量：EXTRA_FEATURES=gui|user-graphics GRAPHICS=1 GRAPHICS_BACKEND=auto|gtk|sdl|cocoa|none"
 	@echo "镜像默认值：RV_PRE_IMAGE RV_FINAL_IMAGE LA_PRE_IMAGE LA_FINAL_IMAGE"
-	@echo "Make 不维护测试目录；auto 模式的测试由内核 bringup 选择。"
+	@echo "Make 不维护测试目录；auto 模式由 /init 和 /etc/init.sh 选择启动流程。"
 
 show-config:
 	@echo "WaterOS 当前配置"
+	@printf "  %-18s %s\n" "INITRD" "$(if $(strip $(INITRD)),$(INITRD),(内嵌))"
 	@printf "  %-18s %s\n" "ARCH" "$(ARCH)"
 	@printf "  %-18s %s\n" "PROFILE" "$(PROFILE)"
 	@printf "  %-18s %s\n" "KERNEL" "$(SELECTED_KERNEL)"
@@ -211,7 +216,7 @@ show-config:
 	@printf "  %-18s %s\n" "MODE" "$(MODE)"
 	@printf "  %-18s %s\n" "SCRIPT" "$(if $(strip $(SCRIPT)),$(SCRIPT),(空))"
 	@printf "  %-18s %s\n" "GUEST_SHELL" "$(if $(strip $(GUEST_SHELL)),$(GUEST_SHELL),(自动选择))"
-	@printf "  %-18s %s\n" "OPERATOR_FEATURE" "$(if $(strip $(OPERATOR_FEATURE)),$(OPERATOR_FEATURE),(自动评测队列))"
+	@printf "  %-18s %s\n" "OPERATOR_FEATURE" "$(if $(strip $(OPERATOR_FEATURE)),$(OPERATOR_FEATURE),(用户态自动选择))"
 	@printf "  %-18s %s\n" "SNAPSHOT" "$(SNAPSHOT)"
 	@printf "  %-18s %s\n" "WRITE_DISK" "$(WRITE_DISK)"
 	@printf "  %-18s %s\n" "PORT" "$(PORT)"
@@ -247,9 +252,12 @@ validate-config:
 
 build: validate-config $(SELECTED_BUILD_TARGET)
 
-run: validate-config build
-	$(call INFO, "运行 ARCH=$(ARCH) PROFILE=$(PROFILE) MODE=$(MODE) SMP=$(SMP) snapshot=$(SNAPSHOT)")
-	@WOS_KERNEL="$(SELECTED_KERNEL)" WOS_SMP="$(SMP)" \
+run: build
+	@$(MAKE) --no-print-directory boot
+
+boot: validate-config
+	$(call INFO, "启动 $(SELECTED_KERNEL) SMP=$(SMP) snapshot=$(SNAPSHOT)")
+	@WOS_KERNEL="$(SELECTED_KERNEL)" WOS_INITRD="$(INITRD)" WOS_SMP="$(SMP)" \
 	 WOS_QEMU_SNAPSHOT="$(SNAPSHOT)" \
 	 WOS_GRAPHICS="$(GRAPHICS)" WOS_QEMU_DISPLAY="$(GRAPHICS_BACKEND)" \
 	 WOS_WRITE_DISK="$(WRITE_DISK)" WOS_SDCARD="$(SDCARD)" \

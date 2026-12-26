@@ -1,18 +1,48 @@
+---
+config:
+  look: classic
+  layout: dagre
+  flowchart:
+    wrappingWidth: 240
+    nodeSpacing: 36
+    subGraphTitleMargin:
+      bottom: 12
+---
 flowchart TB
 
+  subgraph startup["启动流程｜内核创建初始根，用户态 PID 1 选择根文件系统和启动任务"]
+    direction LR
+    external["外部 -initrd<br/>DTB 或 EFI 提供地址"]
+    embedded["内核内嵌 initramfs.cpio"]
+    ramfs["内核解包 newc 格式 CPIO<br/>挂载 ramfs 初始根"]
+    init["用户态 /init · PID 1<br/>挂载 proc 和 sys，探测根卷"]
+    disk_init["switch_root /newroot<br/>执行磁盘 /sbin/init"]
+    busybox["内存根的 BusyBox init<br/>按 inittab 启动子进程"]
+    dispatch["用户态 dispatch.sh<br/>比赛队列、脚本或交互终端"]
+    external -->|优先| ramfs
+    embedded -->|未指定外部归档| ramfs
+    ramfs -->|启动| init
+    init -->|auto 且磁盘有可执行 init| disk_init
+    init -->|比赛盘、无盘或 shell / run| busybox
+    busybox --> dispatch
+  end
+  class external,embedded configuration;
+  class ramfs boundary;
+  class init,disk_init,busybox,dispatch user;
+
   subgraph components["组件依赖｜实线箭头指向被调用组件"]
-    direction TB
+    direction LR
 
   subgraph entry["内核编排与用户接口层｜接收用户请求并组织内核启动"]
     direction LR
-    wateros["wateros<br/>（内核入口与组件编排）"]
+    wateros["wateros<br/>（内核启动与组件编排）"]
     syscall["wateros-syscall<br/>（系统调用分发）"]
   end
 
-  subgraph core["内核核心服务层｜管理进程、内存与内核资源"]
+  subgraph core["内核核心服务层"]
     direction LR
     task["wateros-task<br/>（任务与调度）"]
-    mm["wateros-mm<br/>（内存管理）"]
+    mm["wateros-mm<br/>（帧分配与地址空间）"]
     vfs["wateros-vfs<br/>（虚拟文件系统）"]
     ipc["wateros-ipc<br/>（进程间通信）"]
     cred["wateros-cred<br/>（进程凭证）"]
@@ -21,7 +51,7 @@ flowchart TB
 
   subgraph io["文件与设备服务层｜连接内核资源与外部设备"]
     direction LR
-    fs["wateros-fs<br/>（文件系统）"]
+    fs["wateros-fs<br/>（ramfs、ext4 等）"]
     tty["wateros-tty<br/>（终端设备）"]
     gui["wateros-gui<br/>（图形与输入）"]
     driver["wateros-driver<br/>（设备驱动）"]
@@ -37,6 +67,9 @@ flowchart TB
   end
 
   wateros --> syscall
+  wateros --> mm
+  wateros --> task
+  wateros --> fs
   wateros --> runtime
   wateros --> utils
 
@@ -62,10 +95,6 @@ flowchart TB
   mm --> base
   driver --> base
 
-  task ~~~ mm ~~~ vfs ~~~ ipc ~~~ cred ~~~ network
-  fs ~~~ tty ~~~ gui ~~~ driver
-  runtime ~~~ klog ~~~ platform ~~~ base ~~~ utils
-
   class wateros boundary;
   class syscall configuration;
   class task,mm,vfs,ipc,cred,network service;
@@ -74,6 +103,8 @@ flowchart TB
 
 
   end
+
+  startup ~~~ components
 
   %% Runtime IRQ flow is separate from the component dependency arrows above.
   subgraph irq_path["外部 IRQ 运行链路｜设备中断固定路由至 BSP"]

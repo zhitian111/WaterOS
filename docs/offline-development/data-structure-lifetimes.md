@@ -34,7 +34,7 @@
 
 ## 3. 新用户进程：先构造，后发布
 
-bring-up 创建流程在 [`src/user_bringup_common.rs`](../../os/src/user_bringup_common.rs)，fork/clone 在 [`clone.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/clone.rs)。共同规则是：
+bring-up 创建流程在 [`src/user_init.rs`](../../os/src/user_init.rs)，fork/clone 在 [`clone.rs`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/task/clone.rs)。共同规则是：
 
 ```text
 分配地址空间/任务对象（scheduler 尚不可运行）

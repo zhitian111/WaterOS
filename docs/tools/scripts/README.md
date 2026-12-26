@@ -20,6 +20,7 @@ make run ARCH=rv PROFILE=pre
 Makefile 负责校验参数、选择 Cargo features、确定内核和镜像，并调用底层 QEMU 或调试
 脚本。只有以下情况适合直接进入 `scripts/`：
 
+- [验证 initramfs、换根和比赛队列](../../workflows/initramfs.md)，使用 `scripts/testing/initramfs_smoke.py`。
 - 分析 PC、等待时间或 syscall 热点；
 - 静态盘点 ELF 及其递归动态库依赖的 Linux syscall 候选；
 - 执行与某项优化绑定的最小验收；
@@ -50,11 +51,14 @@ Makefile 的目标、参数传播和扩展方式见 [`../makefile.md`](../makefi
 
 脚本目录不是一组只读工具。直接运行前应根据文件头和脚本总览确认状态影响：
 
-- `testing/` 中部分脚本会临时改写 `BRINGUP_COMMANDS`；
-- LTP 裁剪和迭代脚本可能直接修改目标磁盘镜像；
+- `testing/run_workloads.py` 通过 `make run MODE=run SCRIPT=...` 逐个运行脚本，每次使用新快照。重复运行会覆盖同名阶段日志，保留旧结果时请指定新的 `--log-dir`。
+- LTP 裁剪和迭代工具只在 `os/ltp_log/` 下新建的镜像副本中写入。历史排除清单只供显式指定 `--legacy-skip` 的迭代诊断使用。详见[测试脚本说明](../../../os/scripts/README.md#testing功能与性能测试)。
 - `config/apply-config-as-default-features.bash` 会改写多个 `Cargo.toml`；
 - `config/rust-analyzer-apply-config.bash` 会写入编辑器配置；
 - `maintenance/update*.sh` 会执行 `git add --all`；
+- `make export` 会覆盖 `~/project/WaterOS_gitlab/os/` 和 `~/project/WaterOS_gitlab/user/` 的同名文件。
+  `user/` 仅同步内嵌 initramfs 的构建输入。先用 `bash scripts/maintenance/export-to-gitlab.bash --help`
+  核对路径和范围。脚本会复制已跟踪文件的未提交修改，详见[导出说明](../../../os/scripts/README.md#setupmaintenance-与-competition)。
 - `setup/` 中部分脚本会调用 `sudo`、访问网络或启动 Docker；
 - `competition/` 的本地配置可能包含认证信息，不得提交。
 
@@ -69,7 +73,7 @@ Makefile 的目标、参数传播和扩展方式见 [`../makefile.md`](../makefi
 ```bash
 python3 ./scripts/debug/wateros_debug.py --help
 python3 ./scripts/run/qemu_run.py --help
-./scripts/testing/run_phase_tests.sh
+./scripts/testing/run_phase_tests.sh --help
 ```
 
 历史实验报告中的旧命令用于记录当时环境，不代表当前推荐入口。当前路径始终以

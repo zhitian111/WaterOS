@@ -9,7 +9,7 @@
 - 只改内核与 bring-up；**不修改**根卷内 `ltp_testcode.sh` 及 LTP 测例本身。
 - 计分以日志中 **`TPASS` 行**为准；**仅当 TPASS 严格递增时才允许 git commit**。
 - `FAIL LTP CASE xxx : 0` 且 Summary `passed > 0` 表示用例实质通过、runner 按退出码标 FAIL（分析时区分 TBROK/TFAIL/PANIC，**但不替代 TPASS 递增的提交门槛**）。
-- **`os/Cargo.toml`、`os/src/user_bringup_busybox.rs` 仅作本地跑测/调试，不得 commit**。
+- 用 `MODE=run SCRIPT=...` 选择负载，临时日志配置和测试日志留在本地。
 - 与用户沟通使用**简体中文**。
 - 所有编译、QEMU、export 操作在 **`os/`** 目录下通过 Makefile 完成。
 
@@ -25,15 +25,15 @@
 
 | 顺序 | 路径 | 用途 |
 |------|------|------|
-| 1 | **本文件** `docs/prompts/tasks/ltp_autonomous_iteration.md` | 迭代循环与验收、提交规范 |
-| 2 | `docs/prompts/general.md` | 构建运行、工作目录、Must-run 原则 |
-| 3 | `docs/prompts/structure.md` | 目录与组件边界 |
-| 4 | `docs/prompts/coding.md` | 编码与 Makefile 约定 |
-| 5 | `docs/prompts/debug_workflow.md` | 调试与日志分析 |
-| 6 | `docs/prompts/tasks/run_testsuits_qemu.md` | LTP 阶段开关与判读标准 |
+| 1 | **本文件** `docs/agents/tasks/ltp_autonomous_iteration.md` | 迭代循环与验收、提交规范 |
+| 2 | `docs/agents/prompts/general.md` | 构建运行、工作目录、Must-run 原则 |
+| 3 | `docs/agents/prompts/structure.md` | 目录与组件边界 |
+| 4 | `docs/agents/prompts/coding.md` | 编码与 Makefile 约定 |
+| 5 | `docs/agents/prompts/debug_workflow.md` | 调试与日志分析 |
+| 6 | `docs/agents/tasks/run_testsuits_qemu.md` | LTP 阶段开关与判读标准 |
 | 7 | `os/tem/history.md` | **上一轮基线**（TPASS、修改摘要） |
 
-可选按需阅读：`docs/exports/` 下与当轮失败子系统相关的组件导出。
+按需从[组件架构索引](../../components/README.md)查阅当轮失败涉及的子系统。
 
 ---
 
@@ -118,9 +118,9 @@ grep -E 'getpwnam|Panicked|unsupported: unknown nr=|SIGSEGV' tem/rv_ltp_*.log | 
 
 | 领域 | 路径 |
 |------|------|
-| LTP 开关 | `os/src/user_bringup_busybox.rs` |
-| 根卷布局 / passwd | `os/src/user_bringup_root_layout.rs` |
-| bring-up 总线 | `os/src/user_bringup_bus.rs` |
+| LTP 脚本与 libc 环境 | [dispatch.sh](../../../user/initramfs/lib/wateros/dispatch.sh) |
+| 挂载与根卷选择 | [mount.sh](../../../user/initramfs/etc/init.d/mount.sh) 和 [init.sh](../../../user/initramfs/etc/init.sh) |
+| 内存根与 PID 1 | [user_bringup_bus.rs](../../../os/src/user_bringup_bus.rs) 和 [user_init.rs](../../../os/src/user_init.rs) |
 | syscall 实现 | `os/components/wateros-syscall/syscall-impl/impl-kernel/` |
 | VFS / 页缓存 | `os/components/wateros-vfs/` |
 | 网络 socket | `os/components/wateros-syscall/.../unix_sock.rs`、`wateros-driver/.../network/` |
@@ -130,74 +130,44 @@ grep -E 'getpwnam|Panicked|unsupported: unknown nr=|SIGSEGV' tem/rv_ltp_*.log | 
 ### 步骤 5 — 执行修复计划
 
 - 遵循 **最小正确 diff**；匹配现有命名与风格。
-- 改完后执行：`cd os && make kernel-rv`（必须 0 错误）。
+- 改完后执行：`cd os && make build ARCH=rv PROFILE=pre`（必须 0 错误）。
 - 禁止无关重构、禁止顺手改赛题镜像内脚本。
 
 ---
 
-### 步骤 6 — 调整日志与 LTP 运行配置（仅本地调试用，禁止提交）
+### 步骤 6 — 选择 LTP 脚本并核对配置
 
-以下文件**仅用于当轮跑测与调试**，不得进入步骤 10 的 `git add`；验收前须恢复为仓库已提交版本。
-
-**6a. `os/Cargo.toml`（可选，临时开日志）**
-
-在对应 board feature（`qemu-riscv64-opensbi`）中按需**临时**启用，例如：
-
-```toml
-# "runtime/impl-trace",
-# "runtime/impl-info",
-```
-
-**6b. `os/src/user_bringup_busybox.rs`（每轮跑 LTP 前调整）**
-
-确保 **仅 LTP** 在跑（其余 `*_testcode.sh` 保持注释）：
-
-```rust
-const SCRIPT_PATHS : &[&str] = &[
-    "/glibc/ltp_testcode.sh",
-    // "/musl/ltp_testcode.sh",
-];
-```
-
-glibc/musl 是否同时启用由 Agent 自行判断（默认先 glibc only 缩短迭代）。
-
-**6c. 跑分前必须恢复（强制）**
-
-在步骤 7 运行 **用于验收计分** 的那次 QEMU 之前，执行：
+从 `os/` 执行。一次测试一个 libc，默认使用 glibc。切换 musl 时改为
+`SCRIPT=/musl/ltp_testcode.sh` 并分开记录基线。镜像要含对应测试树。
 
 ```bash
-cd /home/zhitian/project/WaterOS_refactor
-git checkout -- os/Cargo.toml os/src/user_bringup_busybox.rs
-cd os && make kernel-rv
+make show-config ARCH=rv PROFILE=pre MODE=run SCRIPT=/glibc/ltp_testcode.sh SNAPSHOT=1
+git diff -- Cargo.toml
 ```
 
-- 若调试阶段改过上述文件，**计分日志必须基于恢复后的内核**跑出，否则步骤 8 的 TPASS 无效。
-- 允许工作区保留未提交的 busybox/Cargo 改动用于下一轮调试，但 **commit 时工作区中这两文件必须与 HEAD 一致**（`git diff os/Cargo.toml os/src/user_bringup_busybox.rs` 为空）。
+核对临时诊断改动，保留用户已有修改。验收时使用与基线相同的日志级别、SMP、
+超时和原始测试镜像，避免把历史排除清单或裁剪副本的日志计入完整测试。
 
 ---
 
 ### 步骤 7 — 运行 LTP 并保存日志
 
-**运行前检查（必须）**
+在 `os/` 下启动本轮快照。超时只结束本轮命令组，保留其它 QEMU 会话。
 
 ```bash
-pgrep -a qemu-system-riscv64 && pkill -9 qemu-system-riscv64
-# 若 sdcard 被写坏（如 /etc/passwd 大小为 0），执行：make flush_img
-mkdir -p os/tem
-```
-
-**运行**
-
-```bash
-cd os
+mkdir -p tem
 TS=$(date +%Y%m%d_%H%M%S)
-# 建议加超时：LTP 在 cgroup 段可能挂死，900s 可接受
-timeout 900 make rv_qemu_run > "tem/rv_ltp_${TS}.log" 2>&1 || true
+LOG="tem/rv_ltp_${TS}.log"
+rc=0
+timeout 900 make run ARCH=rv PROFILE=pre MODE=run SCRIPT=/glibc/ltp_testcode.sh \
+  SNAPSHOT=1 WRITE_DISK=0 > "$LOG" 2>&1 || rc=$?
+printf 'host_rc=%s log=%s\n' "$rc" "$LOG"
 ```
 
-- 日志路径固定：`os/tem/rv_ltp_{时间戳}.log`
-- `make rv_qemu_run` 会先 `kernel-rv` 再 QEMU；**不要**裸跑 qemu。
-- 超时退出码 124 视为「部分跑完」，仍进入步骤 8 做部分验收。
+- 核对 `[init] program=/glibc/ltp_testcode.sh start` 与同一路径的 `exit_code=N`。
+- 退出码 124 表示超时，标注为部分运行。诊断续跑工具和日志结构见
+  [测试手册](../../offline-development/testing-playbook.md)。
+- 若镜像内容异常，先只读检查，再通过 `SDCARD=...` 指定已知良好的副本。
 
 ---
 
@@ -206,7 +176,7 @@ timeout 900 make rv_qemu_run > "tem/rv_ltp_${TS}.log" 2>&1 || true
 **核心指标**
 
 ```bash
-LOG=os/tem/rv_ltp_${TS}.log   # 替换为当轮实际文件
+LOG=tem/rv_ltp_${TS}.log   # 替换为当轮实际文件
 TPASS=$(grep -c TPASS "$LOG")
 TBROK=$(grep -c TBROK "$LOG")
 TFAIL=$(grep -c TFAIL "$LOG")
@@ -224,7 +194,7 @@ TFAIL=$(grep -c TFAIL "$LOG")
 ```
 
 - 无其他例外：不因「P0 用例族修通」「SIGSEGV 消失」「TBROK 减少」而提交；**只看 TPASS 是否严格递增**。
-- 计分日志须来自步骤 6c 恢复 `Cargo.toml` / `user_bringup_busybox.rs` 之后构建的内核。
+- 计分日志须来自步骤 6 核对后的配置，并记录实际运行的脚本路径。
 
 **失败（回到步骤 1，不提交）**
 
@@ -277,8 +247,8 @@ TFAIL=$(grep -c TFAIL "$LOG")
 
 ```bash
 cd /home/zhitian/project/WaterOS_refactor
-# 再次确认调试文件未纳入提交
-git checkout -- os/Cargo.toml os/src/user_bringup_busybox.rs
+# 核对调试文件和用户原有改动未纳入提交
+git diff --cached --stat
 git status
 git diff
 ```
@@ -286,7 +256,7 @@ git diff
 **禁止 `git add` 的文件（即使被改过）**
 
 - `os/Cargo.toml`
-- `os/src/user_bringup_busybox.rs`
+- `os/ltp_log/**`
 - `os/tem/**`、`os/tem/*.log`
 - `os/score.txt`、`os/*输出*.txt`、`qemu.log` 等临时产物
 
@@ -376,8 +346,8 @@ EOF
 | `os/tem/history.md` | 迭代历史与 TPASS 基线 |
 | `os/tem/rv_ltp_*.log` | 当轮 QEMU 日志（不提交 git） |
 | `os/Cargo.toml` | 日志 feature（**仅本地调试，禁止 commit**） |
-| `os/src/user_bringup_busybox.rs` | LTP 脚本开关（**仅本地调试，禁止 commit**） |
-| `os/Makefile` | `kernel-rv`、`rv_qemu_run`、`export` |
+| `user/initramfs/lib/wateros/dispatch.sh` | 运行指定脚本并打印退出码 |
+| `os/Makefile` | `build`、`run MODE=run SCRIPT=...`、`export` |
 | `~/project/WaterOS_gitlab` | 比赛在线仓库本地镜像 |
 
 ---
@@ -389,22 +359,22 @@ EOF
 - **TFAIL**：断言失败，常比 TBROK 更接近「差一项语义」。
 - **FAIL LTP CASE x : 0** + Summary `passed > 0`：用例可能已通过，优先消 TBROK/TFAIL 而非退出码。
 - **卡点**：`cgroup_fj_proc` 附近 QEMU 挂死较常见；超时后仍可用已产生 TPASS 计分。
-- **磁盘**：若怀疑 ext4 被写坏，`cd os && make flush_img` 后重跑。
+- **磁盘**：若怀疑 ext4 已损坏，用 `e2fsck -fn` 只读检查，并选择新的工作副本重跑。
 
 ---
 
 ## Agent 自检清单（每轮结束前）
 
-- [ ] 验收日志在 `git checkout -- os/Cargo.toml os/src/user_bringup_busybox.rs` 之后跑出
+- [ ] 验收日志来自与基线条件一致的原始脚本和镜像快照
 - [ ] 已读 `history.md` 并成功提交轮次的 TPASS 基线
 - [ ] **本轮 TPASS 严格大于上轮基线**（否则不得 commit）
-- [ ] `make kernel-rv` 通过
+- [ ] `make build ARCH=rv PROFILE=pre` 通过
 - [ ] 日志已写入 `os/tem/rv_ltp_{时间戳}.log`
 - [ ] commit 为**单行** `[fix]`/`[feat]`/`[modify]` 格式
-- [ ] **未** add/commit `Cargo.toml`、`user_bringup_busybox.rs`、`tem/*.log` 等
+- [ ] **未** add/commit `Cargo.toml`、`ltp_log/`、`tem/*.log` 等
 - [ ] `WaterOS_refactor` 与 `WaterOS_gitlab` 提交信息一致
 - [ ] `history.md` 已追加当轮报告
-- [ ] 上下文被总结后已重新读入本文件与 `docs/prompts/`
+- [ ] 上下文被总结后已重新读入本文件与 `docs/agents/prompts/`
 
 ---
 
@@ -413,16 +383,16 @@ EOF
 以下已并入上文：
 
 1. **严格验收**：仅当 `TPASS` **严格大于**上轮已成功提交基线时才可 commit；无例外。
-2. **调试文件隔离**：`Cargo.toml`、`user_bringup_busybox.rs` 仅工作区调试，跑分前恢复，**永不提交**。
-3. **QEMU 前置**：杀残留进程、镜像锁、`timeout 900` 防 cgroup 无限挂死。
+2. 通过 Makefile 选择脚本，与临时诊断配置隔离。
+3. 用快照和 `timeout 900` 限定本轮运行的磁盘影响和时长。
 4. **n 的启发式**：减少一轮改太多导致回归难查。
 5. **提交白名单**：明确禁止提交日志与临时输出。
 6. **GitLab 两步**：`export` ≠ `commit`，步骤 12 单独说明。
 7. **上下文恢复清单**：总结后强制重读 prompts + 本任务 + history。
-8. **flush_img 触发条件**：passwd 等根卷异常时恢复镜像。
+8. 根卷内容异常时通过 `SDCARD` 指定干净副本。
 
 可选后续增强（**未写入强制步骤**）：
 
 - `os/tem/state.json` 机器可读基线。
-- 每 5 轮 `make la_qemu_run` LoongArch 抽检。
+- 每 5 轮 `make run ARCH=la PROFILE=pre MODE=run SCRIPT=/glibc/ltp_testcode.sh` LoongArch 抽检。
 - `git diff --stat` 写入 history。

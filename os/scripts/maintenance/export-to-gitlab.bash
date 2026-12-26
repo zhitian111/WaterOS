@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# 将 os/ 下所有 Git 跟踪文件复制到固定的比赛 GitLab 导出目录。
-# 该脚本会覆盖目标目录中的同名文件，但不会删除目标目录的额外文件。
+# 复制内核及其内嵌 initramfs 的源码。只覆盖目标同名文件，保留目标额外文件。
 set -euo pipefail
 WOS_LOG_COMPONENT=EXPORT
 
@@ -8,39 +7,42 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 . "${SCRIPT_DIR}/../source/console.bash"
 
-OS_DIR=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
-DEST_DIR="${HOME}/project/WaterOS_gitlab/os"
+DEST_DIR="${HOME}/project/WaterOS_gitlab"
+INITRAMFS_INPUTS=(
+  user/initramfs
+  user/configs/architectures.toml
+  user/tools/initramfs.py
+  user/tools/userland.py
+  user/packages/busybox
+  user/vendor/busybox
+  user/vendor/BUSYBOX_SOURCE.md
+)
 
-GIT_ROOT=$(git -C "${OS_DIR}" rev-parse --show-toplevel)
-OS_REL="${OS_DIR#"${GIT_ROOT}/"}"
-
-if [[ "${OS_REL}" == "${OS_DIR}" ]]; then
-  error "无法确定 os 目录在 git 仓库中的相对路径: ${OS_DIR}" 1
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+  printf '用法: %s\n' "${0##*/}"
+  printf '复制 Git 跟踪路径的工作区内容至 %s/，包括未提交的修改。\n' "$DEST_DIR"
+  printf '覆盖同名文件，保留其他文件。不会提交或推送。复制范围如下。\n'
+  printf '  %s\n' os "${INITRAMFS_INPUTS[@]}"
+  exit 0
 fi
+[[ $# == 0 ]] || error "未知参数 value=$1" 2
 
-info "开始导出 Git 跟踪文件 source=${OS_DIR} destination=${DEST_DIR} prefix=${OS_REL}/"
+GIT_ROOT=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)
+[[ "$SCRIPT_DIR" == "$GIT_ROOT/os/scripts/maintenance" ]] ||
+  error "无法确定仓库中的 os 目录 path=$SCRIPT_DIR" 1
 
-mkdir -p "${DEST_DIR}"
-
-count=0
-skipped=0
+# Check all input groups before the first write. Keep NUL delimiters through
+# tar so a tracked name containing whitespace is never split into more paths.
+manifest=$(mktemp)
+trap 'rm -f "$manifest"' EXIT
+git -C "$GIT_ROOT" ls-files --error-unmatch -z -- os "${INITRAMFS_INPUTS[@]}" >"$manifest"
 while IFS= read -r -d '' tracked; do
-  rel="${tracked#"${OS_REL}/"}"
-  src="${GIT_ROOT}/${tracked}"
-  dst="${DEST_DIR}/${rel}"
+  [[ -f "$GIT_ROOT/$tracked" || -L "$GIT_ROOT/$tracked" ]] ||
+    error "缺少 Git 跟踪的导出文件 path=$tracked" 1
+done <"$manifest"
 
-  if [[ ! -e "${src}" ]]; then
-    warning "跳过缺失文件: ${tracked}"
-    skipped=$((skipped + 1))
-    continue
-  fi
-
-  mkdir -p "$(dirname "${dst}")"
-  cp -f "${src}" "${dst}"
-  count=$((count + 1))
-done < <(git -C "${GIT_ROOT}" ls-files -z -- "${OS_REL}")
-
-info "Git 跟踪文件导出完成 copied=${count} destination=${DEST_DIR}"
-if [[ "${skipped}" -gt 0 ]]; then
-  warning "跳过 ${skipped} 个在索引中但工作区不存在的文件"
-fi
+info "导出内核 destination=$DEST_DIR/os/"
+info "导出 initramfs 构建源码 destination=$DEST_DIR/user/ paths=${INITRAMFS_INPUTS[*]}"
+mkdir -p "$DEST_DIR"
+tar -C "$GIT_ROOT" -cf - --no-recursion --null -T "$manifest" | tar -C "$DEST_DIR" -xf -
+info "Git 跟踪文件导出完成 destination=$DEST_DIR"

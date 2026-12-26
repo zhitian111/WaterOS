@@ -10,7 +10,7 @@ fd 生命周期仍在 VFS。公共 trait 见 [rootfs-api](../../rootfs-api/api-v
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/registry.rs` | 四个全局槽、`KernelRootFsManager` 的 trait 实现 |
+| `src/registry.rs` | 根卷快照、活动实现、`KernelRootFsManager` 的 trait 实现 |
 | `src/mount.rs` | 默认/指定路径根挂载、辅助卷挂载、同设备 alias 复用 |
 | `src/state.rs` | `MOUNT_GENERATION: AtomicU64` |
 | `src/lib.rs` | 模块重导出与公共入口面 |
@@ -20,50 +20,20 @@ fd 生命周期仍在 VFS。公共 trait 见 [rootfs-api](../../rootfs-api/api-v
 | 状态 | 类型 | 含义 |
 | --- | --- | --- |
 | `ACTIVE_FS_IMPL` | `Mutex<Option<&'static dyn FsImpl>>` | 启动 probe 后选中的后端实现 |
-| `ROOT_FS` | `Mutex<Option<SharedFs>>` | 当前 RO 根视图，供 ELF loader/内核读取 |
-| `ROOT_RW_FS` | `Mutex<Option<SharedRwFs>>` | 当前 RW 根视图，供 VFS mutation |
-| `ROOT_DEV_PATH` | `Mutex<Option<String>>` | 最近成功根挂载所用 devfs 路径 |
+| `ROOT` | `Mutex<Option<RootVolume>>` | `ro`、`rw` 和 `device` 在同一临界区发布 |
 | `MOUNT_GENERATION` | `AtomicU64` | mount/cache 视图代次 |
 
-四个 root 槽使用独立 mutex，并不是原子事务。getter 在锁内 clone Arc/String 后立即释放 guard。
-任何新代码都不要把 guard 带入后端 mount、日志、VFS 或用户 copy。
-
-`ACTIVE_FS_IMPL` 保存 `'static` 引用，要求聚合注册表中的 `IMPL` 静态实例在整个内核运行期
-有效。不要注入栈上或可卸载模块中的对象。
+getter 在锁内克隆 Arc 或字符串。块设备探测选出的实现是整个内核生命周期内有效的静态对象。
+启动内存根与块设备探测相互独立，安装 ramfs 不会覆盖 `ACTIVE_FS_IMPL`。
 
 ## 初始化与主挂载链
 
-```text
-fs::init_after_boot
-→ devfs::refresh
-→ default_root_block_path
-→ registered FsImpl::probe
-→ rootfs::set_active_fs_impl(&'static IMPL)
+详见[根卷生命周期](../../README.md)。发布时应区分以下入口。
 
-user bring-up
-→ fs::mount_default_root_rw
-→ rootfs::mount_default_root_rw
-→ devfs::default_root_block_path
-→ mount_root_rw_from_block_path
-→ devfs::lookup_block_device
-→ ACTIVE_FS_IMPL（必须为 Some）
-→ imp.mount_ro(device.clone)
-→ imp.mount_rw(device)
-→ 分别写 ROOT_FS / ROOT_RW_FS / ROOT_DEV_PATH
-→ bump_mount_generation
-```
-
-为什么 RW 根还要 RO 句柄：VFS 写路径用 `ROOT_RW_FS`，但 ELF loader 当前直接从
-`root_fs()` 读取。缺 RO 会在 exec 时表现为 `LoadElfError::NoRootFs`/根卷错误，即使 shell
-之前能写文件。
-
-所有可失败的查找、RO mount 和 RW mount 都在写全局槽前完成，这避免这些失败留下半状态。
-但最终提交仍是三个独立加锁赋值；当前没有并发 root switch 设计。启动期单写者假设下可用，
-若支持运行期切换必须改成统一状态对象/事务锁。
-
-RO-only `mount_root_from_block_path` 由 `KernelRootFsManager` 实现，只写 `ROOT_FS` 与路径，不清
-既有 `ROOT_RW_FS`。它适用于启动/明确 RO 场景，不应在已有 RW 根上随意调用，否则可能形成
-RO/RW 来自不同实例的混合状态。
+- `install_ramfs_root` 仅在根槽为空时安装两个共享同一内存树的视图，不记录块设备路径。
+- `replace_ramfs_root` 仅接受当前为内存根的状态，复用 VFS 选定的 RW 卷并提交真实设备路径。接管旧卷的调用方在挂载表锁外释放它。
+- `mount_root_rw_from_block_path` 在本地构造块设备的两个视图。设备查找、RO 或 RW 任一步失败都不会覆盖原根。
+- `mount_root_from_block_path` 和 `set_root_fs` 发布只读根，清除先前的 RW 句柄。后者没有设备路径。
 
 ## mount generation
 
@@ -94,7 +64,7 @@ generation 放进身份或在结构变动后读取它。
 避免同一块设备被创建两份互不知情的 RW backend/cache，实现会：
 
 1. 解析请求 path 得到 `Arc` block device；
-2. 再解析 `ROOT_DEV_PATH`；
+2. 再解析 `RootVolume.device`，内存根无需比较设备；
 3. 用 `Arc::ptr_eq` 比较真实共享对象；
 4. 同设备时复用已有 RO/RW 根句柄。
 
@@ -118,26 +88,18 @@ generation 放进身份或在结构变动后读取它。
 短持 rootfs 注册/状态锁，复制 Arc/'static 引用/String
 → 解锁
 → devfs lookup、块 I/O、后端 mount/sync
-→ 短持 rootfs 状态锁提交结果
-→ 解锁
-→ bump generation / 通知上层
+→ 短持 rootfs 状态锁提交结果并推进 generation
+→ 解锁后释放旧根引用
 ```
 
-状态锁内禁止日志、块 I/O、VFS 回调、页缓存写回、等待和用户 copy。不要同时获取多个独立
-root 槽锁并调用外部代码；运行期事务化应直接合并为一个 `Mutex<RootState>`。
+状态锁内禁止日志、块 I/O、VFS 回调、页缓存写回、等待和用户 copy。
 
-## clear 与运行期切根风险
+## 清除与启动换根
 
-`KernelRootFsManager::clear_root_fs` 目前依次清空 RO、RW 和路径，但不：
-
-- sync 后端或 flush VFS 脏页；
-- 检查 open fd/mmap/busy mount；
-- 清 `ACTIVE_FS_IMPL`；
-- bump mount generation；
-- 回滚中间并发观察到的半状态。
-
-所以它只适合已经由上层完成生命周期收尾的错误恢复/卸载阶段，不能直接作为 `umount("/")`
-实现。若补运行期 unmount/switch-root，应由 VFS 协调并重构为事务状态。
+`KernelRootFsManager::clear_root_fs` 在同一个临界区清空所有根卷视图并递增代次。
+它保留 `ACTIVE_FS_IMPL`，调用方仍负责同步后端和页缓存、检查 open fd 与 mmap。
+普通 `umount("/")` 不走此入口。启动换根仅在单用户进程阶段由
+[VFS](../../../../wateros-vfs/vfs-impl/impl-fs-bridge/README.md) 协调，避免影响其它进程的根卷。
 
 ## 增加根选择策略实例
 
@@ -159,7 +121,7 @@ root 槽锁并调用外部代码；运行期事务化应直接合并为一个 `M
 | --- | --- |
 | 启动提示无根块设备 | devfs refresh、default path、驱动注册 |
 | probe 成功但 mount Unsupported | `ACTIVE_FS_IMPL` 是否注入、能力表与 `mount_rw` 是否一致 |
-| 文件能写但 exec 报无 rootfs | RW 主路径是否同时成功安装 `ROOT_FS` |
+| 文件能写但 exec 报无 rootfs | RW 主路径是否同时成功安装 `RootVolume.ro` |
 | 切换/挂载后读到旧页 | generation 是否在结构变化后推进、旧 cache 是否 flush/失效 |
 | 同盘辅助 RW 后数据损坏 | alias 是否返回同一 block-device Arc、是否绕过复用创建第二后端 |
 | mount 失败后根状态混杂 | 是否在所有可失败步骤完成前写了某个全局槽 |

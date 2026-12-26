@@ -158,8 +158,9 @@ fs::init_after_boot
 → 对 registered_fs_impls 依序调用 probe(device)
 → probe 返回 Some(kind) 且 supports(kind, RW/RO)
 → rootfs::set_active_fs_impl(imp)
-→ bring-up 稍后 mount_default_root_rw
-→ imp.mount_ro(device.clone) + imp.mount_rw(device)
+→ 独立安装启动 ramfs，运行 /init
+→ 用户态挂载块设备时通过 mount_aux_rw_from_block_path 调用 imp.mount_rw(device)
+→ 需要换根时复用已挂载的块卷
 ```
 
 `probe` 应只读取必要 superblock，不修改设备，不长期持锁，不把普通“不是我的格式”返回为

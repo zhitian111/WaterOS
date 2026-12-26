@@ -10,34 +10,19 @@
 
 | 任务 | 输入 | 输出 |
 |------|------|------|
-| `run_testsuits_qemu.md` | 改开关 → 跑 QEMU → 生成日志 | 阶段通过/失败摘要、路线图回填 |
+| `run_testsuits_qemu.md` | 选脚本 → 跑 QEMU → 生成日志 | 阶段通过/失败摘要、路线图回填 |
 | **本任务** | 已有 `os/log` 或 `/tmp/*.log` | 逐条失败清单 + 修复用 prompt 素材 |
 
 ## 执行前必须参考的 prompt
 
-- `docs/prompts/general.md`（构建与运行、日志级别）
-- `docs/prompts/structure.md`（组件与 syscall 模块位置）
-- `docs/prompts/architecture.md`（API/impl 分层与模块边界）
+- `docs/agents/prompts/general.md`（构建与运行、日志级别）
+- `docs/agents/prompts/structure.md`（组件与 syscall 模块位置）
+- `docs/agents/prompts/architecture.md`（API/impl 分层与模块边界）
 
-## 执行前必须参考的导出文档
+## 组件文档
 
-先读全局索引，再按失败项涉及的子系统选读对应组件文件：
-
-- `docs/exports/README.md`
-- `docs/exports/snapshot/current.md`
-- `docs/exports/architecture/components.md`
-- `docs/exports/architecture/module-relations.md`
-
-常见失败关联组件（按需）：
-
-- `docs/exports/features/wateros-syscall.md`
-- `docs/exports/features/wateros-vfs.md`
-- `docs/exports/features/wateros-fs.md`
-- `docs/exports/features/wateros-task.md`
-- `docs/exports/public-api/<component>.md`
-- `docs/exports/impl-guide/<component>.md`
-
-若用户额外 @ 了具体导出文档，优先以其为准理解模块边界。
+从[组件架构索引](../../components/README.md)查找失败项涉及的子系统，
+对照对应 README、当前源码和构建配置核对模块边界。
 
 ## 需要优先查看的源文件
 
@@ -45,11 +30,11 @@
 |------|------|
 | `os/log` 或用户指定的日志路径 | **主分析对象**（通常不提交 git） |
 | `os/scripts/testing/parse_qemu_test_log.py` | 快速汇总各 `*_testcode.sh` 组结果（对 trace 长日志仍须配合 grep） |
-| `os/src/user_bringup_busybox.rs` | 当前启用了哪些 `SCRIPT_PATHS`、对应阶段 |
-| `os/components/wateros-syscall/syscall-api/api-v0/src/lib.rs` | PANIC 时 `unsupported: unknown nr=` 的 dispatch 行为 |
+| [run_workloads.py](../../../os/scripts/testing/run_workloads.py) 与 [dispatch.sh](../../../user/initramfs/lib/wateros/dispatch.sh) | 阶段分组、guest 脚本路径与退出标记 |
+| `os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs` | PANIC 时 `unsupported: unknown nr=` 的 dispatch 行为 |
 | `os/components/wateros-syscall/**` | syscall 号表、已实现/未实现槽位 |
-| `docs/prompts/tasks/run_testsuits_qemu.md` | 各测例组的**通过判读标准**（busybox 不能只看 START/END） |
-| `docs/roadmap/test-case-full-pass-plan.md` | 阶段依赖与已知环境限制 |
+| `docs/agents/tasks/run_testsuits_qemu.md` | 各测例组的**通过判读标准**（busybox 不能只看 START/END） |
+| [线下测试手册](../../offline-development/testing-playbook.md) | 运行环境、原始证据和验收口径 |
 
 ## 搜索范围
 
@@ -134,7 +119,7 @@ riscv64 Linux 常用 nr（PANIC 时查表，**以 Linux 官方表为准**）：
 ### 1. 确认日志来源
 
 - 路径：默认 `os/log`，或用户 @ 的文件
-- 确认对应运行配置：查看日志内 `[busybox-bringup] script_path`、`COMP TEST GROUP START` 名称
+- 确认对应运行配置：查看日志中的 `[init] program=/path start`、对应的 `exit_code=N` 和 `COMP TEST GROUP START` 名称。历史日志可查 `[busybox-bringup] script_path`
 - 注意日志含 ANSI 色码时，grep 仍可用；必要时 `sed 's/\x1b\[[0-9;]*m//g'`
 
 ### 2. 粗筛
@@ -177,13 +162,13 @@ python3 os/scripts/testing/parse_qemu_test_log.py "$LOG"
 
 ## 完成后的回填要求
 
-- 若结论改变阶段优先级：增量更新 `docs/roadmap/test-case-full-pass-plan.md`、`docs/roadmap/todolist.md`
+- 若结论改变阶段优先级，在报告中写明相关测试组和复现命令
 - **不要**把 `os/log`、`/tmp/*.log` 提交进 git
 - 本任务**不要求**改代码；若用户后续要求修复，应另开对话并引用本任务输出的单条 prompt
 
 ## 任务完成自检清单
 
-- [ ] 已确认日志路径与启用的 `SCRIPT_PATHS` / 测试组
+- [ ] 已确认日志路径、运行模式、脚本路径与测试组
 - [ ] 使用关键字检索，未试图通读整份 trace 日志
 - [ ] 每条失败含**行号范围**与用户可见错误
 - [ ] PANIC / PageFault 已记录 syscall nr 或 trap 字段
@@ -195,7 +180,7 @@ python3 os/scripts/testing/parse_qemu_test_log.py "$LOG"
 ## 示例：交给 Agent 的一次性用户 prompt 模板
 
 ```
-@docs/prompts/tasks/analyze_kernel_log.md
+@docs/agents/tasks/analyze_kernel_log.md
 
 请查看内核运行日志，确认哪些测试失败了 @os/log
 
@@ -206,4 +191,4 @@ python3 os/scripts/testing/parse_qemu_test_log.py "$LOG"
 syscall 失败返回值等关键字定位。
 ```
 
-只需 @ 本任务文件；prompt 与导出文档路径见上文「执行前必须参考」小节，由 Agent 自行打开阅读。
+只需 @ 本任务文件；prompt 与组件文档路径见上文「执行前必须参考」小节，由 Agent 自行打开阅读。

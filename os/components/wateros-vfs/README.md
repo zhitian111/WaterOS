@@ -4,6 +4,13 @@
 
 `wateros-vfs` 为内核提供统一的文件访问中间层：上承 syscall、任务和内存管理，下接根文件系统、伪文件系统及设备句柄。它将绝对路径解析、当前工作目录、符号链接、挂载命名空间、每任务文件描述符表和打开文件生命周期组合起来，并以稳定的 `VfsIoHandle` 契约隔离具体后端。普通文件可经页缓存完成共享读取、脏页跟踪、预取和批量写回；管道、控制台、字符设备及可选图形设备则由 fd-session 提供相应句柄。VFS 负责路由、资源持有和错误分类，不直接实现 ext4 磁盘格式、块设备传输或 Linux syscall ABI。
 
+## 从 initramfs 换根
+
+初始 ramfs 上的 PID 1 通过 `MS_MOVE` 将已挂载的读写 ext4 卷移到 `/`。
+[`cwd::switch_root`](src/cwd.rs) 负责工作目录随卷迁移，
+[FS 桥接层](vfs-impl/impl-fs-bridge/README.md) 负责子挂载、缓存和卷身份。
+这个入口仅在单进程、单线程启动期可用。比赛环境可以保留内存根并通过 bind 提供目录。
+
 ## 定位和边界
 
 `wateros-vfs` 是 syscall、MM 和 `wateros-fs` 之间的 VFS 聚合层。它把路径、打开态句柄、每任务

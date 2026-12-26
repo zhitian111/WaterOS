@@ -1,0 +1,2 @@
+::once:-/bin/sh /lib/wateros/dispatch.sh
+::ctrlaltdel:/sbin/reboot

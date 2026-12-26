@@ -781,5 +781,6 @@ pub fn test() {
 pub fn self_test() {
     test();
     synthetic_devfs_self_test();
+    mount_table::switch_root_self_test();
     impl_page_cache::self_test();
 }

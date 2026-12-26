@@ -128,13 +128,13 @@ root(level 2)
 ## 5. 内核页表启动链
 
 ```text
-kernel_mm::init(dtb_pa, ram_end)
+kernel_mm::init(dtb_pa, ram_end, initrd_pages)
   -> 从 linker kernel_end 算 frame pool 起点
-  -> 从 DTB total_size 算保留页，初始化全局 frame allocator
+  -> 从 DTB total_size 算保留页，和外部 initrd 页一起排除出全局 frame allocator
   -> Sv39AddressSpace::new_kernel（ASID 0）
   -> 4 KiB 恒等映射 [0x80000000, ram_end) 为 RWX
   -> 恒等映射 QEMU virt MMIO 和 Goldfish RTC 为 RW
-  -> 建立一个非恒等 probe VA -> pool 内 probe PPN
+  -> 从 allocator 取得一帧并建立非恒等 probe VA -> probe PPN
   -> 设置 trap kernel satp，安装 satp 并验证翻译/读写
   -> 探测 ASIDLEN，初始化 ASID allocator
   -> BootOnceCell 保存内核地址空间，发布 kernel_satp
@@ -148,8 +148,7 @@ DTB 地址不再被误当作 RAM 末端，只把实际 blob 页排除出帧池�
 当前限制：
 
 - RAM 整段映射为 RWX，没有内核 text/rodata/data W^X 分离。
-- probe PPN 直接选择 `start_ppn+16`，没有从 allocator 取出或永久 reserve；probe 后该
-  PPN 仍可能被正常分配。残留 probe VA 当前不再使用，但这不是严格所有权模型。
+- probe 映射与所持有的物理帧随内核页表永久保留。
 - `map_anon_range_user` 分配后不清零，可能暴露旧帧内容；若 map 返回
   `AlreadyMapped`，刚分配 PPN 也未释放。该接口只应视为受信 bring-up 兼容路径。
 - `map_identity_range_user/ensure_user_execute_for_kernel_va/map_anon_range_user` 自身不做

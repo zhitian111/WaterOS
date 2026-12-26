@@ -2,9 +2,13 @@
 
 [项目首页](../../../README.md) · [Agent 任务索引](README.md)
 
-本说明用于把源仓库的指定提交或当前 `main`，定向同步到 GitLab 交付仓库。它是可直接交给
-Agent 的操作流程，默认同步 `docs/` 和 `os/`，不迁移 `user/`、根目录 README 或任何未明确
-纳入范围的路径。
+本说明用于把源仓库的指定提交或当前 `main` 定向同步到 GitLab 交付仓库。
+默认同步 `docs/`、`os/` 和第 2 节列出的 initramfs 构建输入。目标仓库
+`~/project/WaterOS_gitlab/user/` 下的其他内容保留原状。根目录 README 等文件
+只有明确列出时才同步。
+
+本流程从指定提交取文件。日常的 [make export](../../../os/scripts/maintenance/export-to-gitlab.bash)
+直接复制工作区中的已跟踪文件，只覆盖内核和 initramfs 构建输入，可能包含未提交修改。
 
 > 安全边界：认证信息只能由运行环境、凭据助手或用户提供。不得把用户名、密码、token 或带
 > 凭据的远程 URL 写入文档、提交信息、脚本或命令日志。
@@ -20,9 +24,9 @@ docs/agents/tasks/export_to_gitlab.md。
 源仓库：/home/zhitian/project/WaterOS_refactor
 目标仓库：/home/zhitian/project/WaterOS_gitlab
 源提交：<main | 完整或短 SHA>
-同步范围：docs/ 和 os/
+同步范围：docs/、os/ 和第 2 节列出的 user/ 下的 initramfs 构建输入
 保留目标目录：docs/agents/、docs/build/、os/.cargo/、os/cargo-vendor/
-不迁移：user/、根目录 README、其他根目录文件
+不迁移：其余 user/ 内容、根目录 README、其他根目录文件
 目标作者：<name> <<email>>
 推送：<是|否>
 
@@ -33,7 +37,7 @@ export-ignore 当作文件同步依据；强制离线、无点目录构建通过
 
 ## 目标与不变量
 
-1. 目标的受管 `docs/` 和 `os/` 应与选定源提交一致。
+1. 目标的受管 `docs/`、`os/` 和 initramfs 构建输入应与选定源提交一致。
 2. 目标专用的离线依赖和运行时配置必须保留：`os/cargo-vendor/`、`os/.cargo/`。
 3. `docs/agents/` 由目标仓库维护，不覆盖、不删除；`docs/build/` 若为本地生成物也不触碰。
 4. 绝不导出源工作区中未提交的修改或 untracked 文件，除非用户明确要求并逐项列名。
@@ -79,15 +83,28 @@ git -C "$TARGET_REPO" branch \
 `export-ignore`，此前曾遗漏实际源码模块（例如 `cache.rs`、`cache_state.rs`），造成目标可提交
 却无法编译。
 
-以源提交的 Git tree 为权威文件集，排除 `docs/agents/`；以目标索引为删除依据，同时排除目标
-保留目录：
+[内核构建脚本](../../../os/build.rs) 会调用 `../user/tools/initramfs.py`。
+只同步下列 `user/` 路径，保留 BusyBox 许可证和来源记录。其他用户软件包、工具链、
+预构建 cpio、`user/build/` 和完整磁盘镜像均不在范围内。源提交清单和目标索引清单
+使用相同路径与排除规则，避免把目标现有的其他 `user/` 文件纳入删除清单。
 
 ```bash
-git -C "$SOURCE_REPO" ls-tree -r --name-only "$SOURCE_REV" -- docs os \
-  | rg -v '^docs/agents/' | sort > /tmp/wateros-export-source-files
+INITRAMFS_INPUTS=(
+  user/initramfs
+  user/configs/architectures.toml
+  user/tools/initramfs.py
+  user/tools/userland.py
+  user/packages/busybox
+  user/vendor/busybox
+  user/vendor/BUSYBOX_SOURCE.md
+)
+EXCLUDED='^(docs/agents/|docs/build/|os/\.cargo/|os/cargo-vendor/|os/cargo-vendor-config\.toml$)'
+git -C "$SOURCE_REPO" -c core.quotePath=false ls-tree -r --name-only "$SOURCE_REV" \
+  -- docs os "${INITRAMFS_INPUTS[@]}" \
+  | rg -v "$EXCLUDED" | sort > /tmp/wateros-export-source-files
 
-git -C "$TARGET_REPO" ls-files -- docs os \
-  | rg -v '^(docs/agents/|docs/build/|os/\.cargo/|os/cargo-vendor/)' \
+git -C "$TARGET_REPO" -c core.quotePath=false ls-files -- docs os "${INITRAMFS_INPUTS[@]}" \
+  | rg -v "$EXCLUDED" \
   | sort > /tmp/wateros-export-target-files
 
 comm -23 /tmp/wateros-export-target-files /tmp/wateros-export-source-files \
@@ -117,11 +134,9 @@ done < /tmp/wateros-export-delete-files
 tar -C "$EXPORT_TREE" -cf - -T /tmp/wateros-export-source-files \
   | tar -x -C "$TARGET_REPO"
 
-git -C "$TARGET_REPO" add -A -- os docs \
-  ':(exclude)os/.cargo' \
-  ':(exclude)os/cargo-vendor' \
-  ':(exclude)docs/agents' \
-  ':(exclude)docs/build'
+# git rm 已暂存审核过的删除项。其余仅暂存源清单中的路径。
+git -C "$TARGET_REPO" --literal-pathspecs add \
+  --pathspec-from-file=/tmp/wateros-export-source-files
 ```
 
 若源仓库的 `.gitignore` 有宽泛规则（例如匹配 `cache*.rs`），`git add` 可能拒绝实际受管源码。
@@ -143,7 +158,7 @@ git -C "$TARGET_REPO" diff --check
 git -C "$TARGET_REPO" diff --check --cached
 ```
 
-检查变更范围只含允许同步的 `docs/`、`os/`，以及用户显式附加的路径。提交信息应概述源提交
+检查变更范围只含允许同步的 `docs/`、`os/`、第 2 节的 initramfs 构建输入及显式附加路径。提交信息应概述源提交
 的实际主题，遵循 `[类别] 描述` 格式，且不得泄露自动化脚本、凭据或内部敏感信息。
 
 ```bash
@@ -160,6 +175,12 @@ git -C "$TARGET_REPO" commit -m '[sync] 同步 <源提交主题>'
 `git commit --amend --no-edit` 修订；已推送提交不得擅自改写历史。
 
 ## 5. 必做离线验证
+
+源码构建需 Python 3.11 或更高版本和双架构 Linux 静态交叉编译工具链。交付副本不含
+源工作区的 `user/build/toolchains/`，可通过 `RV_CROSS_COMPILE`、`LA_CROSS_COMPILE`
+提供已安装的工具链前缀。若目标环境使用预构建归档，分别设置
+`WATEROS_INITRAMFS_RV`、`WATEROS_INITRAMFS_LA` 指向对应的未压缩 newc 文件，
+并在验证记录中注明归档来源。用预构建归档通过的结果只覆盖该构建路径。
 
 验证模拟比赛环境：目标提交的归档副本、移除全部点目录、强制 Cargo offline，并通过根目录
 Makefile 生成 `.cargo/config.toml`。成功时只输出简短状态；失败时输出末尾错误片段。
@@ -212,4 +233,4 @@ git -C "$TARGET_REPO" rev-parse main
 - `os/cargo-vendor-config.toml`：不以点目录存在的 vendor 配置模板。
 - 根目录 `.gitignore`：应合并目标已有的内核、镜像和 `target/` 忽略项，避免误将产物纳入版本库。
 
-默认范围不包含这些附加路径，防止一次普通 `docs/os` 同步意外改写目标仓库入口。
+默认范围不包含这些附加路径。显式同步配置模板时，同步调整第 2 节的 `EXCLUDED`。

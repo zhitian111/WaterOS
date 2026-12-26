@@ -83,10 +83,16 @@ pub fn test_user_copy_progress() {
     impl_loongarch64::user_access::test_copy_to_user_progress();
 }
 
-/// 启动后 MM 统一入口；架构实现负责建立内核地址空间和帧分配器。
-pub fn init_after_boot(dtb_pa: usize, memory_end: usize) {
+/// 在开放 AP 前建立内核地址空间和帧池。initrd 为已经校验的物理字节半开区间，
+/// 两端向外按页取整，整个内核运行期不可重用。
+pub fn init_after_boot(dtb_pa: usize, memory_end: usize, initrd: Option<core::ops::Range<usize>>) {
+    use api::addr::{PhysPageNum, PAGE_SIZE};
+
     log::info!("[mm] init_after_boot begin");
-    kernel_mm::init(dtb_pa, memory_end);
+    let pages = initrd.map(|range| {
+        (PhysPageNum(range.start / PAGE_SIZE), PhysPageNum(range.end.div_ceil(PAGE_SIZE)))
+    });
+    kernel_mm::init(dtb_pa, memory_end, pages);
     log::info!("[mm] init_after_boot complete");
 }
 

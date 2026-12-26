@@ -16,6 +16,10 @@
 | `syscall` | syscall 参数槽数量 | syscall API、trap 参数包 |
 | `task` | CPU 容量、tick、栈、nice 权重 | task、scheduler、platform |
 
+QEMU RISC-V OpenSBI profile 通过 `qemu-riscv64-initrd` 将 `KERNEL_HEAP_SIZE`
+设为 448 MiB。静态堆属于内核 ELF 装载段，须给 `-initrd` 留出空间。
+其它 profile 的内核堆仍为 512 MiB。
+
 ## 放置规则
 
 适合放在这里的值必须同时满足：

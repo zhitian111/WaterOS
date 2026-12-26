@@ -13,6 +13,7 @@
 /// 布局带入链接；若同时启用互斥平台，最终链接可能出现重复入口或布局
 /// 冲突，应由顶层 feature 配置在更早阶段拒绝。
 fn main() {
+    build_initramfs();
     // 公共段布局始终参与依赖追踪；它与板级脚本共同决定内核各段的地址。
     println!("cargo::rerun-if-changed=./components/wateros-platform/linker/kernel-sections.ld");
 
@@ -59,4 +60,43 @@ fn main() {
     #[cfg(feature = "loongson2k1000la")]
     println!("cargo::rustc-link-arg=-T./components/wateros-platform/platform-impl/\
               impl-loongson2k1000la/src/linker/link.ld");
+}
+
+/// Pack the same early userspace that can also be supplied by a boot loader.
+fn build_initramfs() {
+    use std::{env, path::PathBuf, process::Command};
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("riscv64") => "rv",
+        Ok("loongarch64") => "la",
+        other => panic!("unsupported kernel architecture: {other:?}"),
+    };
+    // Offline judges may have Rust targets but no Linux cross compiler.
+    // Never pick up a stale artifact from user/build/ implicitly.
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("initramfs.cpio");
+    let key = format!("WATEROS_INITRAMFS_{}", arch.to_uppercase());
+    println!("cargo::rerun-if-env-changed={key}");
+    if let Some(archive) = env::var_os(&key) {
+        let path = PathBuf::from(archive);
+        println!("cargo::rerun-if-changed={}", path.display());
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|err| panic!("{key} cannot read {}: {err}", path.display()));
+        assert!(bytes.starts_with(b"070701"), "{key} requires an uncompressed newc archive");
+        std::fs::write(output, bytes).expect("embed prebuilt initramfs");
+        return;
+    }
+    for path in [
+        "initramfs", "tools/initramfs.py", "tools/userland.py",
+        "configs/architectures.toml", "packages/busybox", "vendor/busybox",
+    ] {
+        println!("cargo::rerun-if-changed=../user/{path}");
+    }
+    println!("cargo::rerun-if-env-changed={}_CROSS_COMPILE", arch.to_uppercase());
+    let status = Command::new("python3")
+        .args(["../user/tools/initramfs.py", "--arch", arch, "--output"])
+        .arg(output)
+        .env_remove("MAKEFLAGS")
+        .env_remove("MFLAGS")
+        .status()
+        .expect("python3 is required to build the initial userspace");
+    assert!(status.success(), "could not build {arch} initramfs");
 }

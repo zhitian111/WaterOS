@@ -8,7 +8,15 @@
 
 direct-kernel boot 的 DTB PA 固定为 `0x0010_0000`，不是 LoongArch ISA ABI。`BootArgs` 暴露 profile 构造的原始值；平台 bring-up 应尽早 `dtb::store`，再初始化 CPU mask、RAM 与设备。固定地址仍要验证 FDT，不能因为是 QEMU 常量就无条件解引用。
 
-QEMU 1 GiB 布局含低 256 MiB 与从 `0x9000_0000` 开始的高 768 MiB，中间不是可分配 RAM。内核位于高段，`physical_ram_end_exclusive` 只选 base≥`0x8000_0000` 的最大 region end，禁止 frame allocator 跨越低段/MMIO 空洞。
+高 RAM 的起点由包含内核入口 `0x9000_0000` 的 DTB memory region 决定。
+QEMU 11.1.4 的高段从 `0x8000_0000` 开始，早期版本也可从 `0x9000_0000` 开始。
+内核页表恒等映射整个高段，帧池仍从内核末端开始。QEMU 11.1.4 配置 1 GiB 时
+高段只到 `0xb000_0000`，无法容纳当前内核及其 512 MiB 静态堆，请使用至少 2 GiB。
+
+外部 `-initrd` 优先读 DTB 的 `/chosen`。QEMU 11.1.4 通过入口寄存器
+`r6` 传入 EFI 系统表，平台 shim 将其保存至第四个内核参数。BSP 在分页前按
+Linux initrd GUID 读取归档物理区间。未提供归档时指针和长度均为零。
+归档可位于高段起点和内核入口之间，物理区间经检查后由内核映射长期持有。
 
 `normalize_qemu8_region` 兼容某些 QEMU 8.x 把 sized-cells 宽度 2 错带进高 32 位的 `0x2_90000000/0x2_30000000` 编码，只在 base 和 size 高半都等于 2 时截断。DTB 不可用时硬编码回退 `0xc000_0000`，只匹配仓库默认 `-m 1G`；改变 QEMU 内存大小而 DTB 解析失败会产生危险上界，生产路径应让失败阻止 MM 初始化。
 

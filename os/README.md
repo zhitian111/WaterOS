@@ -18,7 +18,8 @@
 `os/` 是 WaterOS 内核工程根目录，包含顶层 `wateros` crate、内核组件、构建配置、
 平台链接脚本和开发工具。RISC-V64 与 LoongArch64 共用同一套内核机制，通过 Cargo
 features 在编译期选择架构、平台与组件实现。`pre`/`final` 构建使用相同内核代码，auto
-模式根据根镜像是否存在 `/glibc/cagent_testcode.sh` 选择测试队列。
+模式由 [`/init`](../user/initramfs/init) 在用户态挂载磁盘并选择启动方式。
+详见[从 initramfs 启动 WaterOS](../docs/workflows/initramfs.md)。
 
 设备外部中断经平台控制器、`src/device_irq.rs` 与驱动 transport ACK 接入。
 网络/控制台使用事件等待，同步块设备按运行上下文选择 IRQ 等待或轮询回退；
@@ -26,7 +27,8 @@ features 在编译期选择架构、平台与组件实现。`pre`/`final` 构建
 
 ## 快速开始
 
-下面的命令均在 `os/` 目录执行：
+下面的命令均在 `os/` 目录执行。先准备 Rust 和[用户空间工具链](../user/README.md#工具链)，
+构建脚本会从仓库里的 BusyBox 源码和 `user/initramfs/` 生成内嵌归档。
 
 ```bash
 make help
@@ -39,6 +41,11 @@ make build ARCH=la PROFILE=pre
 make run ARCH=la PROFILE=pre
 ```
 
+无盘使用 `make run ARCH=rv SDCARD=none`。修改早期脚本后，可用
+`make -C ../user initramfs ARCH=rv` 和
+`make boot ARCH=rv SDCARD=none INITRD=../user/build/images/initramfs-rv.cpio`
+快速验证，`boot` 复用已有内核及其编译期设置。
+
 根文件系统镜像可以使用 Makefile 的默认路径，也可以通过 `SDCARD` 覆盖：
 
 ```bash
@@ -49,8 +56,7 @@ make run ARCH=rv PROFILE=final SDCARD=/path/to/rootfs.img
 [`构建配置`](../README.md#构建配置)。Makefile 的参数传播、目标分层和扩展约定见
 [`docs/tools/makefile.md`](../docs/tools/makefile.md)。
 
-平台 feature 还会互斥地选择一档编译期日志上限（RISC-V64 为 `Warn`，LoongArch64 为
-`Error`）。`log` 会在编译期裁掉更详细的日志调用及参数求值，operator 模式不会在启动后
+平台 feature 还会互斥地选择一档编译期日志上限（两个 QEMU 平台均为 `Error`）。`log` 会在编译期裁掉更详细的日志调用及参数求值，operator 模式不会在启动后
 重新调整级别。
 
 Loongson 2K1000LA 真机构建使用单独的板级目标。推荐把整盘镜像通过网线写入板载 SATA，
@@ -100,14 +106,14 @@ source 0x9000000091000000
 读写已有真机验证；本次 `go` + DTB 交接仍需在板端复验。既有验证记录见
 [`2K1000 SATA/AHCI 闭环报告`](../docs/tasks/real-hardware-port/reports/2026-08-16-loongson2k1000-sata-ahci-success.md)。
 
-Loongson 2K1000LA（`loongson2k1000la`）板级构建在未显式指定 `operator-run` 或
-`operator-shell` 时默认绕过 `/sbin/init`，直接以交互方式启动 `/bin/bash`；若镜像没有
-该文件，内核再回退到 `/bin/sh`。QEMU LoongArch 和其它板级 profile 不受此默认行为影响。
+Loongson 2K1000LA（`loongson2k1000la`）板级构建默认向 PID 1 传递 `shell` 模式。
+在含有 `/sbin/init` 的磁盘上，早期脚本通过 `chroot` 启动盘内 `/bin/sh`。
+这条新启动路径尚待真机复验。
 
 ## 常见开发场景
 
 无法使用 Agent 的线下开发，请先阅读
-[`WaterOS 线下开发手册`](./docs/offline-development/README.md)。其中包含跨组件调用链、添加
+[`WaterOS 线下开发手册`](../docs/offline-development/README.md)。其中包含跨组件调用链、添加
 syscall 的完整实例、资源生命周期检查表以及 QEMU/LTP/压力回归方法。
 
 ### 交互终端
@@ -136,7 +142,7 @@ make run ARCH=rv PROFILE=final \
   MODE=run SCRIPT=/glibc/iperf_testcode.sh
 ```
 
-脚本结束后 supervisor 会关闭系统，适合自动化验证和性能采样。需要保留现场时使用
+用户态分发脚本记录退出码、同步写入并关闭系统，适合自动化验证和性能采样。需要保留现场时使用
 `make shell` 或调试入口。
 
 ### 图形界面
@@ -217,7 +223,7 @@ os/
 ├── Cargo.lock          # Rust 依赖锁定
 ├── Makefile            # 构建、运行、检查与调试入口
 ├── build.rs            # 内核构建脚本
-├── src/                # 内核入口、Trap 与 workload bring-up
+├── src/                # 内核入口、Trap、内存根与 PID 1 发布
 ├── components/         # 按子系统拆分的 wateros-* 组件
 ├── scripts/            # 配置、运行、调试、测试和维护工具
 └── vendor/             # 项目使用的第三方本地 fork

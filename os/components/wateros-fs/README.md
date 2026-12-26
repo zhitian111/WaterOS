@@ -4,7 +4,7 @@
 
 `wateros-fs` 是 WaterOS 内核中文件系统实现的统一聚合层，负责把稳定的 FS API、设备文件系统、
 进程信息文件系统、根卷状态和可选后端连接起来。系统启动后，它先刷新 devfs、发现默认块设备，
-再依据文件系统签名从静态注册表选择实现；真正的根卷挂载延后到 bring-up 阶段，并同时建立只读与
+再依据文件系统签名从静态注册表选择块设备实现。启动时先安装已解包的内存根，提供只读与
 读写共享句柄。默认后端是面向 ext4 的 `another-ext4` 适配器，也可按 feature 选择其他 ext4 或
 ramfs 实现。该组件提供挂载、设备和后端 I/O 的生命周期与错误转换，但不负责 VFS 的路径解析、
 文件描述符、页缓存、命名空间或 syscall 语义，这些职责由上层组件承担。
@@ -13,7 +13,7 @@ ramfs 实现。该组件提供挂载、设备和后端 I/O 的生命周期与错
 
 `wateros-fs` 是文件系统实现的聚合门面：维护静态 `FsImpl` 注册表，启动后从 devfs 找到根块设备，
 探测并注入活动实现，再把根卷句柄交给调用方。`src/lib.rs::init_after_boot` 明确只做探测和注入，
-`mount_default_root_rw` 才执行默认根卷挂载。路径解析、FD/cwd、mount namespace、页缓存和 syscall
+`install_ramfs_root` 安装启动内存根，`mount_default_root_rw` 保留为直接挂载块根的接口。路径解析、FD/cwd、mount namespace、页缓存和 syscall
 语义属于 `wateros-vfs`/`wateros-syscall`，本组件不重复实现这些策略。
 
 上游是 driver-block 的共享块设备和 devfs 的设备表；下游是 VFS、ELF/内核读者以及挂载调用方。
@@ -28,7 +28,7 @@ ramfs 实现。该组件提供挂载、设备和后端 I/O 的生命周期与错
 | 聚合门面 | `src/lib.rs` | `registered_fs_impls`、`pick_fs_impl`、`init_after_boot`、根卷转发与自检调度。 |
 | 稳定契约 | `fs-api/api-v0/src/{types,traits,handles}.rs` | `FsError`、`FsKind`/`FsAccessMode`、RO/RW trait、`SharedFs`/`SharedRwFs`。 |
 | 设备文件系统 | `fs-devfs/devfs-impl/impl-kernel/{manager,fs_impl}.rs` | 从驱动注册表刷新 `/dev` 节点并解析块/字符设备。 |
-| 根卷状态 | `fs-rootfs/rootfs-impl/impl-kernel/{registry,mount,state}.rs` | 活动 impl、RO/RW 句柄、设备路径和 mount generation。 |
+| 根卷状态 | [src/root.rs](src/root.rs)、[fs-rootfs](fs-rootfs/README.md) | 活动 impl、RO/RW 句柄、设备路径和 mount generation。 |
 | 伪文件系统 | `fs-procfs/procfs-impl/impl-kernel/` | `/proc` 视图和渲染；作为 `FsImpl` 注册，但不是块卷根 FS。 |
 | 默认 ext4 适配 | `fs-impl/impl-another-ext4/{backend,block_io,filesystem,path_lookup,dentry_cache}.rs` | vendored `another_ext4` 的 WaterOS API、块 I/O、查找缓存和生命周期适配。 |
 | 其他后端 | `fs-impl/impl-ext4/`、`impl-ext4-rs/`、`impl-ramfs/`、`impl-devfs/` | 由 feature 选择的替代 ext4、页 payload ramfs、devfs 适配。 |
@@ -42,9 +42,8 @@ ramfs 实现。该组件提供挂载、设备和后端 I/O 的生命周期与错
 | 状态/结构 | 存储与并发 | 生命周期和不变量 |
 | --- | --- | --- |
 | `registered_fs_impls()` | 编译期静态切片，元素为 `'static FsImpl` | 由 feature 决定；ext4 三选一，重复选择由 `compile_error!` 拒绝。devfs/procfs 也在表中用于能力展示。 |
-| `ACTIVE_FS_IMPL` | `spin::Mutex<Option<&'static dyn FsImpl>>` | `init_after_boot` probe 成功后写入；未注入时挂载返回 `Unsupported`。引用指向静态注册项，不在运行期释放。 |
-| `ROOT_FS` / `ROOT_RW_FS` | 两个 `spin::Mutex<Option<Arc<Mutex<...>>>>` | 一次成功 RW 根挂载同时建立 RO 和 RW 句柄；克隆 `Arc` 后共享同一挂载实例。`clear_root_fs` 同时清理两者和设备路径。 |
-| `ROOT_DEV_PATH` | `Mutex<Option<String>>` | 记录最近一次成功挂载的设备路径；辅助挂载可据此判断是否为同一块设备。 |
+| `ACTIVE_FS_IMPL` | `spin::Mutex<Option<&'static dyn FsImpl>>` | `init_after_boot` probe 成功后写入；未注入时块设备挂载返回 `Unsupported`。引用指向静态注册项，不在运行期释放。 |
+| `ROOT` | `Mutex<Option<RootVolume>>` | 同一次提交更新 RO、RW 与设备路径。启动 ramfs 没有块设备路径。切换到真实根时复用辅助 RW 卷，旧卷由最后一个持有者释放。 |
 | `MOUNT_GENERATION` | `AtomicU64`，读取 `Acquire`、递增 `Release` | 每次根/辅助挂载成功递增，供依赖方（如页缓存）识别挂载实例变化；`FsNodeId` 不得跨代复用。 |
 | `DevFsImpl` | 静态 `DEVFS: Mutex<DevFsImpl>`；节点和路径绑定为 `Vec` | `refresh` 先以驱动快照重建块/字符绑定，再合并 DTB 未支持路径占位；查找只返回当前快照中的共享句柄。 |
 | `AnotherExt4Fs` | 单个后端对象由 `SharedFs`/`SharedRwFs` 的 `Mutex` 串行访问；缓存分别加锁 | 保存 vendored `Ext4`、设备、I/O 错误标志、4096 容量正查找缓存、4096 槽四路负缓存、open/orphan 表。卸载/句柄销毁由持有的 `Arc` 生命周期决定。 |
@@ -56,7 +55,7 @@ ramfs 实现。该组件提供挂载、设备和后端 I/O 的生命周期与错
 
 ## 关键链路
 
-### 启动探测到默认根挂载
+### 从内存根切换到块卷
 
 ```mermaid
 sequenceDiagram
@@ -65,29 +64,29 @@ sequenceDiagram
     participant Dev as devfs::active_impl
     participant Reg as registered_fs_impls
     participant Root as fs-rootfs
-    participant D as SharedBlockDevice
-    Boot->>FS: init()
-    FS->>Reg: log_supported_fs()
+    participant Init as /init
+    participant VFS as wateros-vfs
+    Boot->>FS: init_after_boot()
     FS->>Dev: refresh()
-    Dev-->>FS: default_root_block_path()
-    FS->>Dev: lookup_block_device(path)
-    Dev-->>FS: 共享块设备句柄
-    loop 每个静态 FsImpl
+    opt 找到可识别块设备
         FS->>Reg: probe(device)
+        FS->>Root: set_active_fs_impl(impl)
     end
-    Reg-->>FS: (impl, FsKind)
-    FS->>Root: set_active_fs_impl(impl)
-    Boot->>FS: mount_default_root_rw()
-    FS->>Root: mount_root_rw_from_block_path(path)
-    Root->>D: lookup 块设备
-    Root->>Reg: mount_ro(device.clone())
-    Root->>Reg: mount_rw(device)
-    Root-->>Boot: ROOT_FS、ROOT_RW_FS、路径、generation+1
+    Boot->>FS: install_ramfs_root(ramfs)
+    FS->>Root: 发布同一卷的 RO 与 RW 视图
+    Boot->>Init: 启动 PID 1
+    opt 挂载并切换到真实根
+        Init->>VFS: mount 块设备到 /newroot
+        VFS->>FS: mount_aux_rw_from_block_path(path)
+        Init->>VFS: MS_MOVE 至 /
+        VFS->>FS: replace_ramfs_root(rw, device)
+        FS->>Root: 提交新根并更新挂载代次
+    end
 ```
 
-`init_after_boot` 在无设备、lookup 失败或 probe 无匹配时只记录日志并返回，不伪造根卷。默认
-挂载阶段再次解析设备，并要求已注入 impl；RO 句柄供内核读者使用，RW 句柄供 VFS 变更使用，任一步
-失败都向上返回 `FsError`，不会发布不完整的全局状态。
+`init_after_boot` 在无设备、查找失败或 probe 无匹配时记录日志并返回，仍可直接安装内存根。
+`/init` 选择真实根、比赛目录或应急 shell。挂载与换根的约束见
+[FS 桥接层](../wateros-vfs/vfs-impl/impl-fs-bridge/README.md)。
 
 ### 一次读写请求到持久化
 
@@ -142,7 +141,7 @@ WaterOS 适配层把驱动设备的实际 block size 转换成 vendored `another
 
 ## 限制与后续边界
 
-- 根卷自动流程只选择一个默认块设备；没有设备或 probe 不匹配时不会挂载。多卷、namespace 和
+- 自动探测只注入一个块设备实现，设备选择由早期用户态负责。多卷、namespace 和
   VFS mount 生命周期由上层处理。
 - 默认 `another-ext4` 依赖 vendor `another_ext4` 的同步、固定 4096 字节块接口；WaterOS 适配层
   不提供 journal/崩溃恢复保证，写入持久性取决于后端 `flush_all` 和设备实现。

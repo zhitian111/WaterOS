@@ -21,8 +21,9 @@
 
 ## RO 与 RW 根的边界
 
-本 v0 trait 只描述 RO 根，内核实现另行维护 `SharedRwFs`。当前 bring-up 的 RW 主路径会同时
-调用同一 `FsImpl` 的 `mount_ro(device.clone())` 和 `mount_rw(device)`：
+本 v0 trait 只描述 RO 根，内核实现另行维护 `SharedRwFs`。内存根和换根后的块卷
+通过同一 RW 实例的只读适配器提供 RO 接口。直接挂载块根的兼容入口仍会分别调用
+`mount_ro(device.clone())` 和 `mount_rw(device)`。
 
 ```text
 RO 句柄 → ELF loader、内核只读路径
@@ -33,14 +34,14 @@ RW 句柄 → VFS mutation、用户文件写入
 若把 RW 管理加入 API，应一次性设计“根视图整体提交/清除”，不要增加彼此独立、容易产生半
 状态的 setter。
 
-## 挂载调用链
+## 直接挂载块根的兼容入口
 
 ```text
 wateros-fs::init_after_boot
 → devfs 选默认块设备并 probe FsImpl
 → impl-kernel::set_active_fs_impl
 
-bring-up
+选择直接挂载块卷时
 → mount_default_root[_rw]
 → devfs::lookup_block_device
 → FsImpl::mount_ro[/mount_rw]
@@ -60,9 +61,10 @@ API 不规定文件系统格式，也不做 probe。调用 `mount_root_from_bloc
 - [ ] 成功挂载/切换后由实现推进 mount generation，使旧缓存键失效。
 - [ ] `None`/`NotMounted`/`Unsupported` 在调用链中有明确区分。
 
-## 新增 switch-root API 的实例路线
+## 启动换根与进一步扩展
 
-不要直接新增 `set_root_fs(new)` 然后在 syscall 中调用。完整流程应是：
+[启动期换根](../../README.md) 使用实现层的整卷提交，保持 v0 不变。
+扩展到多进程运行期间时需考虑下列步骤。
 
 1. VFS 验证目标 mount、权限和 busy 引用；阻止新的旧根 mutation。
 2. 写回旧根所有页缓存，再调用旧 RW 后端 `sync`。

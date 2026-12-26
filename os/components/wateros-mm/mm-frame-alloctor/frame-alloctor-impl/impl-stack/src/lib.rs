@@ -9,6 +9,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use api_v0::{FrameAllocError, FrameAllocResult, FrameMemStats, PhysicalFrameAllocator};
 use mm_api::addr::{PhysPageNum, PAGE_SIZE};
@@ -101,16 +102,8 @@ fn try_with_frame_allocator<R>(f : impl FnOnce(&mut StackFrameAllocator) -> R) -
     Some(result)
 }
 
-/// 临时的 LIFO 栈式帧分配器：
-/// - `init(start_ppn, end_ppn)` 产生 free-list；
-/// - `alloc_frame()` 从栈顶 pop；
-/// - `dealloc_frame()` push 回栈（顺序回放）。
-///
-/// 注意：该实现未做“重复释放/未分配校验”，属于早期阶段可接受的简化。
-///
-/// 空闲帧来自两段语义：尚未动过的连续高段 `[start_ppn,
-/// next_novel)`（惰性下推）， 以及显式回收栈 `recycled`。不在 `init` 时把整段
-/// PPN 推入 `Vec`，避免大内存下撑爆内核 heap。
+/// 栈式帧分配器优先复用 `recycled` 中的页，再从 `[start_ppn, next_novel)`
+/// 向低地址分配。两条路径均排除保留范围，未分配页不预先填入回收栈。
 pub struct StackFrameAllocator {
     /// 已归还且可优先复用的帧；只保存仍属于池且引用计数为零的 PPN。
     recycled : Vec<PhysPageNum>,
@@ -123,9 +116,8 @@ pub struct StackFrameAllocator {
     start_ppn : usize,
     /// 可分配主区间的结束页号（不含）。
     end_ppn : usize,
-    /// 永不分配的内存内保留区间（如引导 DTB），已裁剪到帧池范围。
-    reserved_start_ppn : usize,
-    reserved_end_ppn : usize,
+    /// DTB 等引导数据覆盖的 PPN 半开区间，已裁剪、合并并按起点升序排列。
+    reserved : Vec<Range<usize>>,
     /// 仍可从连续区分配的第一页号上界（不包含）；初始为 `end_ppn`。
     /// 尚未首次分配的连续段上界；分配向低 PPN 方向推进，达到起点后才真正耗尽。
     next_novel : usize,
@@ -139,8 +131,7 @@ impl StackFrameAllocator {
                ref_counts : Vec::new(),
                start_ppn : 0,
                end_ppn : 0,
-               reserved_start_ppn : 0,
-               reserved_end_ppn : 0,
+               reserved : Vec::new(),
                next_novel : 0 }
     }
 
@@ -153,22 +144,39 @@ impl StackFrameAllocator {
     /// 初始化完整 RAM 帧区间，同时排除一个位于其中的半开保留区间。
     ///
     /// 保留区不从 novel/recycled 路径返回，也不能被引用计数或回收接口接受。
-    /// 初始化完整 RAM 帧区间，同时排除一个位于其中的半开保留区间。
-    ///
-    /// 传入反向或溢出区间会得到空/受限池；调用者必须在启动前确认区间来自可安全使用的 RAM，
-    /// 本函数不会检查它是否覆盖 DTB、设备或内核镜像。
+    /// 调用者必须在启动前确认区间来自可安全使用的 RAM。
     pub fn init_with_reserved(&mut self,
                               start_ppn : PhysPageNum,
                               end_ppn : PhysPageNum,
                               reserved_start_ppn : PhysPageNum,
                               reserved_end_ppn : PhysPageNum) {
+        self.init_ranges(start_ppn, end_ppn, &[(reserved_start_ppn, reserved_end_ppn)]);
+    }
+
+    fn init_ranges(&mut self,
+                   start_ppn : PhysPageNum,
+                   end_ppn : PhysPageNum,
+                   reserved : &[(PhysPageNum, PhysPageNum)]) {
         self.recycled
             .clear();
         self.start_ppn = start_ppn.0;
         self.end_ppn = end_ppn.0;
-        self.reserved_start_ppn = reserved_start_ppn.0.clamp(self.start_ppn, self.end_ppn);
-        self.reserved_end_ppn = reserved_end_ppn.0.clamp(self.reserved_start_ppn,
-                                                         self.end_ppn);
+        self.reserved.clear();
+        for &(lo, hi) in reserved {
+            let pages = lo.0.max(start_ppn.0)..hi.0.min(end_ppn.0);
+            if !pages.is_empty() {
+                self.reserved.push(pages);
+            }
+        }
+        self.reserved.sort_unstable_by_key(|pages| pages.start);
+        // dedup_by 先传入靠后的元素，合并后保留前一项。
+        self.reserved.dedup_by(|next, prev| {
+            if next.start > prev.end {
+                return false;
+            }
+            prev.end = prev.end.max(next.end);
+            true
+        });
         self.next_novel = end_ppn.0;
         self.allocated
             .clear();
@@ -194,22 +202,21 @@ impl StackFrameAllocator {
 
     #[inline]
     fn is_reserved(&self, ppn : usize) -> bool {
-        self.reserved_start_ppn <= ppn && ppn < self.reserved_end_ppn
+        self.reserved.iter().any(|pages| pages.contains(&ppn))
     }
 
     fn novel_free_frames(&self) -> usize {
         let total = self.next_novel.saturating_sub(self.start_ppn);
-        let reserved_below_next = self.next_novel
-                                      .min(self.reserved_end_ppn)
-                                      .saturating_sub(self.reserved_start_ppn);
+        let reserved_below_next = self.reserved.iter()
+            .map(|pages| self.next_novel.min(pages.end).saturating_sub(pages.start))
+            .sum();
         total.saturating_sub(reserved_below_next)
     }
 
-    /// 只读内存池统计：总帧 = 区间大小；空闲 = 回收栈 + 未分配连续段。
-    /// 只读内存池统计：总帧 = 区间大小；空闲 = 回收栈 + 未分配连续段。
+    /// 总量和空闲量均扣除保留帧。
     /// 统计期间不修改池，但在全局包装器之外调用时由调用者负责同步。
     pub fn mem_stats(&self) -> FrameMemStats {
-        let reserved_frames = self.reserved_end_ppn.saturating_sub(self.reserved_start_ppn);
+        let reserved_frames = self.reserved.iter().map(|pages| pages.len()).sum();
         let total_frames = self.end_ppn
                                .saturating_sub(self.start_ppn)
                                .saturating_sub(reserved_frames);
@@ -271,8 +278,11 @@ impl PhysicalFrameAllocator for StackFrameAllocator {
             self.ref_counts[idx] = 1;
             return Ok(p);
         }
-        if self.next_novel == self.reserved_end_ppn {
-            self.next_novel = self.reserved_start_ppn;
+        for pages in self.reserved.iter().rev() {
+            if self.next_novel == pages.end {
+                self.next_novel = pages.start;
+                break;
+            }
         }
         if self.next_novel > self.start_ppn {
             self.next_novel -= 1;
@@ -638,6 +648,14 @@ pub fn init_frame_allocator_with_reserved(start_ppn : PhysPageNum,
                                           end_ppn : PhysPageNum,
                                           reserved_start_ppn : PhysPageNum,
                                           reserved_end_ppn : PhysPageNum) {
+    init_frame_allocator_with_ranges(start_ppn, end_ppn, &[(reserved_start_ppn, reserved_end_ppn)]);
+}
+
+/// BSP 在首次分配和开放 AP 前排除所有引导数据覆盖的半开 PPN 区间。
+/// 相交或相邻的区间按并集计数，保留区间之间的可用 RAM 仍归帧池。
+pub fn init_frame_allocator_with_ranges(start_ppn : PhysPageNum,
+                                        end_ppn : PhysPageNum,
+                                        reserved : &[(PhysPageNum, PhysPageNum)]) {
     if !FRAME_ALLOCATOR_READY.load(Ordering::Acquire) {
         unsafe {
             FRAME_ALLOCATOR.write(MultiprocessorSafeCell::new(StackFrameAllocator::new()));
@@ -649,11 +667,35 @@ pub fn init_frame_allocator_with_reserved(start_ppn : PhysPageNum,
     with_zeroed_frame_pool(ZeroedFramePool::reset);
     get_frame_allocator_cell();
     with_frame_allocator(|allocator| {
-        allocator.init_with_reserved(start_ppn,
-                                     end_ppn,
-                                     reserved_start_ppn,
-                                     reserved_end_ppn)
+        allocator.init_ranges(start_ppn, end_ppn, reserved)
     });
+}
+
+#[cfg(any(test, feature = "self_test"))]
+mod reservation_tests {
+    use super::*;
+
+    #[cfg_attr(test, test)]
+    pub(super) fn reserves_disjoint_boot_data_but_keeps_the_gap_available() {
+        let mut pool = StackFrameAllocator::new();
+        pool.init_ranges(PhysPageNum(10), PhysPageNum(24), &[
+            (PhysPageNum(21), PhysPageNum(26)),
+            (PhysPageNum(12), PhysPageNum(14)),
+            (PhysPageNum(13), PhysPageNum(16)),
+            (PhysPageNum(16), PhysPageNum(17)),
+        ]);
+        assert_eq!(pool.mem_stats().total_frames, 6);
+        for (remaining, ppn) in [20, 19, 18, 17, 11, 10].into_iter().enumerate() {
+            assert_eq!(pool.alloc_frame(), Ok(PhysPageNum(ppn)));
+            assert_eq!(pool.mem_stats().free_frames, 5 - remaining);
+        }
+        assert_eq!(pool.alloc_frame(), Err(FrameAllocError::OutOfMemory));
+        assert!(pool.ref_count(PhysPageNum(12)).is_err());
+        assert!(pool.ref_count(PhysPageNum(22)).is_err());
+        pool.dealloc_frame(PhysPageNum(17)).unwrap();
+        assert_eq!(pool.mem_stats().free_frames, 1);
+        assert_eq!(pool.alloc_frame(), Ok(PhysPageNum(17)));
+    }
 }
 
 /// 获取全局帧分配器单例容器（供特殊场景直接拿 `exclusive_access()`）。
@@ -936,6 +978,6 @@ pub fn test_with_range(start_ppn : PhysPageNum, end_ppn : PhysPageNum) {
 #[cfg(feature = "self_test")]
 pub fn self_test() {
     log::info!("[frame-allocator/impl-stack] self_test begin");
-    assert!(core::mem::size_of::<FrameMemStats>() > 0);
+    reservation_tests::reserves_disjoint_boot_data_but_keeps_the_gap_available();
     log::info!("[frame-allocator/impl-stack] self_test complete");
 }

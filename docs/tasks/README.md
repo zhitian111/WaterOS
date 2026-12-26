@@ -4,6 +4,7 @@
 
 `docs/tasks/` 只保留与当前代码状态直接相关的执行入口：
 
+- [内核设计整理与交接](kernel-design/README.md) 记录七个阶段的设计、迁移和回归。
 - `known-issues/`：尚未闭环的正确性、兼容性和交付问题。
 - `perf/`：仍待执行的性能 wave 任务。
 - `read-family/`：尚未完成的 read 调用族集成回归。

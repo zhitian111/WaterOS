@@ -12,6 +12,7 @@
 |---|---|
 | `lib.rs` | `FsBridge`、FS/VFS 类型转换、设备覆盖、open 分流、trait 实现 |
 | `mount_table.rs` | `MountNamespace`、`MountEntry`、最长前缀/bind 路由、mount identity |
+| [`mount_table/switch_root.rs`](src/mount_table/switch_root.rs) | 启动时提升已挂载的块卷和子挂载 |
 | `mount_ns.rs` | task→owner→`Arc<MountNamespace>` 注册表、共享/COW/unshare |
 | `path_ops.rs` | mount、unlink、rename、truncate、link、xattr、mknod 等事务编排 |
 | `paged_handle.rs` | 普通 RW 文件页缓存句柄、open ref、OFD offset、writeback |
@@ -64,12 +65,13 @@ Bind { source }      路径别名，继续解析 source
 
 - `mount_point`：规范化绝对路径；
 - `fs`：上述后端/别名；
+- `device` 保存设备来源，移动时保持块设备路径；
 - `identity`：device major/minor + 唯一 mount id；
 - `readonly`：挂载级写保护；
 - `fstype`：供 `/proc/mounts`/statfs；
 - `propagation`：Private/Shared/Slave/Unbindable 标签。
 
-根挂载固定 `mount_id=1`。辅助挂载从 2 单调分配；同一 `device_key` 复用 device minor，但每次 mount 都取得新 mount id。缓存和 `stat` 身份不能只看 inode，因为不同 mount 上 inode 值可相同。
+初始根挂载为 `mount_id=1`，换根时保留源卷原有的挂载 ID。辅助挂载从 2 单调分配；同一 `device_key` 复用 device minor，但每次 mount 都取得新 mount id。缓存和 `stat` 身份不能只看 inode，因为不同 mount 上 inode 值可相同。
 
 ### 3.2 路由结果 `FsRoute`
 
@@ -150,10 +152,26 @@ registry 使用 `MultiprocessorSafeCell` 包住整张注册表。路由会先克
 - `unmount_aux_at(..., detach)` 当前忽略 `detach` 参数；普通与 lazy detach 行为相同；
 - 没有 mount busy/open-handle 检查，也没有递归卸载子挂载；
 - `VfsMountTable::mount_at` 与 `resolve_mount` 仍返回 `Unsupported`，真实 syscall 使用 `path_ops` 的专用入口；
-- 根挂载不能经此表卸载或移动；
+- 原根不允许作为移动源或卸载目标。移到 `/` 的唯一例外是下面的启动交接；
 - 跨 namespace 的 mount 修改仍会推进 rootfs 的全局 mount generation。
 
-每次结构变化会先尝试 `reset_file_page_cache()`，再推进全局 mount generation。当前 flush 失败只记录 warning，随后仍 bump generation；这可能让旧 generation 的脏 cache 无法由新路径正常取得。若遇到 mount/unmount 后写回失败或内存滞留，首先检查这条日志。更严格的修复应让“缓存成功提交/隔离”和“generation 发布”成为可回滚事务。
+普通辅助卷结构变化会先尝试 `reset_file_page_cache()`，再推进全局 mount generation。当前 flush 失败只记录 warning，随后仍 bump generation；这可能让旧 generation 的脏 cache 无法由新路径正常取得。若遇到 mount/unmount 后写回失败或内存滞留，首先检查这条日志。更严格的修复应让“缓存成功提交/隔离”和“generation 发布”成为可回滚事务。
+
+### 启动内存根的交接
+
+内存根向 `statfs` 报告 `RAMFS_MAGIC`，向 `/proc/mounts` 报告 `rootfs / ramfs`。
+`/init` 可将读写 ext4 卷挂载到 `/newroot`，再执行 `switch_root /newroot /sbin/init`。
+该接口只允许仍在初始根中的 PID 1 调用，要求单线程且进程表中没有其它用户进程。
+
+1. [VFS cwd](../../src/cwd.rs) 在旧视图中计算新工作目录。若 cwd 正是源挂载点，切换后为 `/`。
+2. 先在旧命名空间的快照上验证挂载类型和目录。仅保留源卷之下的挂载，按完整路径分量去除前缀。
+   内部 bind 源随之重定位，指向旧根其它路径的 bind 返回 `Unsupported`。
+3. 在挂载表锁外通过旧路由写回脏页并同步目标块卷。任一步失败都保留原路由。
+4. 重新比对命名空间快照，调用 [FS](../../../wateros-fs/fs-rootfs/README.md) 提交新根，更新当前与 bootstrap 挂载表。
+   后续查询按新代次读取缓存。仍有稳定节点引用的旧根延迟到最后一份引用释放。
+
+目标后端须实现 `sync`，当前默认的 `impl-another-ext4` 满足此条件。
+移交后的 `/` 使用真实设备路径、ext4 类型和源挂载 ID。此流程不提供任意进程的 `pivot_root`。
 
 ## 6. 普通文件核心数据结构
 

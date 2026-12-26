@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stay PID 1 across the choice of root and the exec of the real init.
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+echo "[init] WaterOS pid=$$ mode=$WATEROS_MODE"
+. /etc/init.sh
+echo "[init] initialization failed, starting rescue console" >&2
+exec /bin/sh /lib/wateros/rescue.sh

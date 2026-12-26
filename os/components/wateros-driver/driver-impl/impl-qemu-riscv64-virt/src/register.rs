@@ -27,8 +27,6 @@ use spin::Mutex;
 
 use crate::{enumerate, uart};
 
-/// 成功注册为 virtio-blk 的 MMIO 窗口列表（供自检读取块 0）。
-pub(crate) static VIRTIO_BLK_MMIO: Mutex<Vec<MmioRegion>> = Mutex::new(Vec::new());
 /// 成功注册为 virtio-net 的 MMIO 窗口列表。
 pub(crate) static VIRTIO_NET_MMIO: Mutex<Vec<MmioRegion>> = Mutex::new(Vec::new());
 #[cfg(feature = "display")]
@@ -38,13 +36,11 @@ pub(crate) static VIRTIO_GPU_MMIO: Mutex<Vec<MmioRegion>> = Mutex::new(Vec::new(
 pub(crate) fn probe_virtio_devices() -> Vec<String> {
     // 使用扫描快照而非持锁遍历全局表，避免初始化设备时递归获取探测锁。
     let infos_snapshot: Vec<DeviceInfo> = enumerate::DEVICE_INFOS.lock().clone();
-    VIRTIO_BLK_MMIO.lock().clear();
     VIRTIO_NET_MMIO.lock().clear();
     #[cfg(feature = "display")]
     VIRTIO_GPU_MMIO.lock().clear();
 
     let mut unsupported = Vec::new();
-    let mut blk_regions = Vec::new();
     let mut net_regions = Vec::new();
     #[cfg(feature = "display")]
     let mut gpu_regions = Vec::new();
@@ -91,7 +87,6 @@ pub(crate) fn probe_virtio_devices() -> Vec<String> {
                         }
                     };
                     let idx = register_block_device(shared);
-                    blk_regions.push(mmio);
                     log::info!("[driver] registered virtio-blk #{}", idx);
                     log::info!(
                         "[driver] found virtio-blk: node={} base={:#x} size={:#x}",
@@ -183,7 +178,6 @@ pub(crate) fn probe_virtio_devices() -> Vec<String> {
             unsupported.push(path);
         }
     }
-    *VIRTIO_BLK_MMIO.lock() = blk_regions;
     *VIRTIO_NET_MMIO.lock() = net_regions;
     #[cfg(feature = "display")]
     {

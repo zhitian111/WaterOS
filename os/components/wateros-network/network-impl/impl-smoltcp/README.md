@@ -4,6 +4,9 @@
 
 本 crate 管理唯一 smoltcp Interface、SocketSet、网卡适配器和 WaterOS 补充元数据。所有协议栈操作经全局 `TrackedMutex<Option<NetworkStack>>`；未初始化的业务操作返回 StackUnavailable，周期 poll 可无声跳过。
 
+开启 `self_test` 时，协议栈可用则创建 TCP socket，按 `SocketKind::Tcp` 验证类型并关闭。
+枚举序号不作为网络协议值使用。
+
 ## 源码地图
 
 | 文件 | 职责 |

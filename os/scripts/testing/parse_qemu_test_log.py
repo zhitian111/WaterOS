@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""解析 WaterOS QEMU bring-up 日志，并汇总各测试组结果。"""
+"""解析 WaterOS init 及历史 bring-up 的 QEMU 日志，汇总各测试组结果。"""
 import argparse
 import re
 import sys
@@ -66,6 +66,23 @@ def classify_script(path: str) -> str:
             return key
     return "other"
 
+
+def script_blocks(text: str):
+    starts = list(re.finditer(
+        r"\[init\] program=(\S+) start|\[busybox-bringup\] script_path = (\S+)", text))
+    for index, start in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        block = text[start.end():end]
+        path = start[1] or start[2]
+        if start[1]:
+            status = re.search(rf"\[init\] program={re.escape(path)} exit_code=(-?\d+)", block)
+        else:
+            status = re.search(r"\[busybox-bringup\] END path=.*? exit_code=(-?\d+)", block)
+            if not status:
+                status = re.search(r"exit_code=(-?\d+)", block)
+        yield path, int(status[1]) if status else None, block
+
+
 def main() -> int:
     parser = ChineseArgumentParser(description=__doc__)
     parser.add_argument(
@@ -76,18 +93,10 @@ def main() -> int:
     )
     args = parser.parse_args()
     log_path = args.log
-    text = strip_ansi(open(log_path, "r", errors="replace").read())
-
-    scripts = re.split(r"\[busybox-bringup\] script_path = ", text)[1:]
+    text = strip_ansi(Path(log_path).read_text(errors="replace"))
     rows = []
-    for block in scripts:
-        path = block.split("\n", 1)[0].strip()
-        exit_m = re.search(r"\[busybox-bringup\] END path=.*? exit_code=(-?\d+)", block)
-        if not exit_m:
-            exit_m = re.search(r"exit_code=(-?\d+)", block)
-        exit_code = int(exit_m.group(1)) if exit_m else None
-
-        start_m = re.search(r"#### OS COMP TEST GROUP START ([^-]+?) ####", block)
+    for path, exit_code, block in script_blocks(text):
+        start_m = re.search(r"#### OS COMP TEST GROUP START (.+?) ####", block)
         group = start_m.group(1).strip() if start_m else classify_script(path)
 
         if start_m:
