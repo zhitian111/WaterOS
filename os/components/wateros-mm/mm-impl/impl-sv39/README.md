@@ -105,7 +105,7 @@ root(level 2)
   -> level 0 返回 PTE 槽
 ```
 
-中间表分配成功后，若更低层稍后分配失败，已挂入的空中间表不会回滚。unmap 单页也不
+直接调用 `walk_create` 时，后续分配失败仍保留空中间表。`mmap` 会先预留全部所需目录。unmap 单页也不
 剪枝空表；这些页表帧只在地址空间销毁时释放。稀疏映射反复创建/删除可能保留较多中间
 表，这是排查“RSS 已降但物理帧未完全回基线”的一个来源。
 
@@ -165,28 +165,12 @@ DTB 地址不再被误当作 RAM 末端，只把实际 blob 页排除出帧池�
 `initialize()` 必须在任何用户地址空间分配前调用。运行中缩小 limit 不会迁移已分配
 编号，属于未支持操作。
 
-### 6.2 handle 和 CPU 追踪
+### 6.2 句柄和 CPU 追踪
 
-`into_handle` 把 `Box<UserAddressSpaceCell>` 转成 `usize` 裸地址。cell 包含：
-
-```text
-inner       MultiprocessorSafeCell<Sv39AddressSpace>
-dropped     AtomicBool，阻止重复 destroy/新访问
-tlb_cpus    AtomicU64，只增不减的“曾缓存此 ASID”CPU 位图
-token       创建时固定的 satp
-```
-
-`mark_active` 首次在某 CPU 使用非零 ASID 时先做该地址空间 local flush，再把 CPU 留在
-永久位图中；`mark_inactive` 故意不清位，因为换 satp 后 TLB 仍可能保留旧 ASID 项。
-
-**重要常驻泄漏设计**：`destroy(handle)` 只销毁页表/VMA/ASID，不执行
-`Box::from_raw(handle)`。cell 作为 tombstone 永久留在内核 heap，使 stale handle 能读取
-`dropped` 而不 UAF。每次 fork/exec/exit 都留下一个小 cell，`forkheavy` 长时间运行会
-线性增长内核 heap；这与“进程已退出但 heap used 持续上升”直接相关。正确修复需要带
-generation/refcount/epoch 的句柄表，等所有引用退出后回收 slot，而不是永久泄漏 Box。
-
-任意非零 `usize` 并不真的可验证：`cell()` 会直接解引用，安全依赖 handle 只来自内核
-内部。不要让用户 ABI 或可损坏对象直接提供此值。
+Sv39 使用[公共句柄表](../common/README.md#地址空间句柄的生命周期)。编号指向的控制块保存
+固定 `satp` 和历史 `tlb_cpus`。切入时 `mark_active` 在首次使用该 ASID 的 CPU 上清理旧转换。
+用户 trap 汇编切回内核页表，调度切栈或 exec 后由本 CPU 在锁外调用 `mark_inactive`。
+它只交还活动位，历史位保留到销毁。
 
 ### 6.3 shootdown 协议
 
@@ -283,16 +267,16 @@ store page fault
 
 ```text
 drop_user_aspace -> user_aspace::destroy
-  -> dropped 原子置位，重复调用直接返回
-  -> 取走 tlb_cpus
-  -> exclusive_access -> destroy_and_take_asid
+  -> 注销编号，最后一个 CPU 离开后摘表
+  -> 最后一个写者完成刷新，控制块在槽位锁内取走页表
+  -> 锁外清理 SHM 附件 -> destroy_and_take_asid
        -> 遍历 VmaSet 写回全部 shared file；失败只 warn
        -> destroy_table：用户 owned 叶各减一次 ref，External/Device 与内核叶不减
        -> 释放所有页表帧
        -> drop VmaSet 中的 loader/lease
   -> local AddressSpace flush + remote shootdown
   -> 成功才 release ASID；失败则永久退休编号
-  -> cell tombstone 不释放
+  -> 释放控制块，旧编号不能再次查表成功
 ```
 
 销毁写回失败无法返回给已退出进程，只记录一条聚合 warning；dirty 页随后仍会被释放。
@@ -320,9 +304,9 @@ VMA fault 路径按 `Heap` VMA 恢复；不存在独立 brk fault 边界旁路�
 | device | eager 外部 PPN | `VmArea(Device, Shared, lease)`，只允许 SHARED、不可 X |
 
 非固定 hint 当前不作为 hint 使用：有 `Some(addr)` 但没有 FIXED/FIXED_NOREPLACE 的多数
-路径直接 `InvalidAddress`。`MAP_FIXED` 会先覆盖目标；共享文件目标先写回。操作失败后
-旧目标通常无法恢复。`FIXED_NOREPLACE` 目前只在匿名路径明确支持，并返回通用
-`InvalidAddress` 而非专门 AlreadyMapped errno。
+路径直接 `InvalidAddress`。`MAP_FIXED` 通过[公共映射流程](../common/README.md#固定地址替换)
+预留新帧并写回旧共享文件，失败时保留旧目标。`FIXED_NOREPLACE` 发生冲突时，
+匿名路径返回 `InvalidAddress`，外部 SHM 路径返回 `AlreadyMapped`。
 
 选址从 `max(cursor,mmap_base,ceil(brk_current))` 开始，在最多 4 GiB 扫描窗口内避开 PTE、
 stack、kernel trampoline、lazy 和 shared-anon。设备有驻留 PTE所以可见。新增纯元数据
@@ -409,9 +393,8 @@ Linux binfmt_script 风格重写 argv 后递归装载解释器。深度达到 AP
 - copy-from 的返回类型是 `MmResult<usize>`，失败时 buffer 可能已有部分内容但调用者拿不
   到完成字节数；敏感 syscall 不应在错误后使用该 buffer；
 - 空 slice 即使地址为 `usize::MAX` 也成功 0 字节，这是常见 ABI 约定；
-- 当前 copy/CAS 的 COW PTE 替换在 `with_user_aspace_mut` 下完成，但只做本地 fence，未
-  走 `request_tlb_shootdown`。多线程共享地址空间的远端 CPU可能继续读旧 PPN，是需要
-  修复的 SMP 缺口。应让 copy 路径报告 PTE changed，并使用 page-flush wrapper。
+- copy/CAS 触发 COW 时，`with_user_aspace_mut_and_flush_if_changed` 在解除页表锁后执行
+  本地失效和远端通知。写者持有控制块至通知完成。
 
 ### 10.2 atomic/futex
 
@@ -448,9 +431,8 @@ with_user_aspace_mut_and_flush_if_changed(handle, |aspace| {
 
 ### forkheavy 内核 heap 单调上升
 
-先统计 `into_handle` 与 `destroy` 次数。当前每次 destroy 留下 tombstone cell，属于确定的
-线性 heap 常驻；再分离 VMA loader/B-tree 节点是否已在 `destroy_and_take_asid` 释放，以及全局
-readonly cache 的物理帧常驻。不要只用进程 RSS 判断。
+对比 `into_handle`、注销、最后一次 CPU leave 和控制块析构次数。先确认所有等待回收的
+PCB、在途 TLB 通知和用户访问都已结束，再检查 VMA loader、B-tree 节点和全局只读缓存。
 
 ### 地址空间销毁写回失败
 
@@ -466,13 +448,12 @@ readonly cache 的物理帧常驻。不要只用进程 RSS 判断。
 
 ### 用户 copy 后其他线程看到旧数据
 
-检查 copy/CAS 是否触发 COW PPN 替换，以及远端 CPU 是否收到 shootdown。当前路径仅
-local fence，是已知缺口；用双 CPU 同地址空间反复读写可复现。
+检查 copy/CAS 是否报告 PTE 变化，再沿 `tlb_cpus`、IPI 和完成序号确认目标 CPU 的旧转换已失效。
 
 ### munmap 后物理帧未回收
 
 区分页表中间页（到 destroy 才回收）、cache 自有引用、shared ref、device 外部所有权、
-ASID/cell tombstone。用 frame refcount 跟踪 PPN，不要把所有残留都归因 VMA B-tree。
+尚未完成的地址空间回收。用 frame refcount 跟踪 PPN，不要把所有残留都归因 VMA B-tree。
 
 ### 重复 fault 或权限 fault
 
@@ -494,11 +475,9 @@ PROT_NONE 在软件中是 valid level-0 leaf，但硬件访问必然 fault，这
   shebang recursion；
 - 用户访问：跨页部分 copy、权限失败、溢出、非 canonical、COW、shared futex identity；
 - 压力：SMP=8 `forkheavy`、fork/exec/exit 循环，分别画 heap used、free frames、cache
-  resident、tombstone 数和 ASID 可用数。
+  resident、存活句柄数和 ASID 可用数。
 
-当前 `test_with_range/self_test` 只覆盖基础 map/protect/unmap、一个 lazy writable fault、
-cache 基础 refcount 和 copy/COW；不覆盖真实 SMP shootdown、shared-file fork/writeback、
-handle tombstone增长或失败注入。
+`self_test` 会验证地址空间句柄回收。真实 SMP shootdown 和共享文件跨 fork 写回需另跑用户回归。
 
 ```bash
 cd os
@@ -516,6 +495,6 @@ git diff --check
 - [ ] 每次 `frame_inc_ref/alloc` 在所有失败分支都有配对释放。
 - [ ] MAP_FIXED 的旧映射写回、目标销毁和新映射提交有明确事务边界。
 - [ ] 新 VMA 同步接入选址、fault、fork、munmap、mprotect、mremap、madvise、destroy。
-- [ ] 地址空间 handle 可安全回收，不以永久 tombstone 换取 stale-handle 安全。
+- [x] 注销后拒绝旧编号，回收控制块并保留在途访问的使用期。
 - [ ] ELF 和用户 copy 不持 spin lock 跨 VFS I/O，物理直访假设未被破坏。
 - [ ] RV/LA 共同语义同步，但 PTE/TLB 细节不机械复制。

@@ -40,7 +40,7 @@
 | `allocated` 与 `ref_counts` | `StackFrameAllocator` 内的 `Vec<bool>` / `Vec<u32>` | 与分配器同锁 | 重复回收、未分配帧或保留帧被拒绝；引用减至零才进入 `recycled`。该早期栈式实现不提供完备的重复释放诊断保证。 |
 | `OwnedPhysPage` | 调用者栈上持有一个不可复制的 `PhysPageNum` | `alloc_zeroed` 分配且清零；`Drop` 调 `frame_dealloc_result` | 只能借出与 `self` 同寿命的一页切片，正常路径恰好归还一次（`mm-frame-alloctor/src/lib.rs`）。 |
 | 内核地址空间 | `KERNEL_ASPACE: BootOnceCell<KernelAddressSpaceCell>`，内部为 `MultiprocessorSafeCell` | `kernel_global::init` 只允许一次，RAM 上界传给帧池与内核映射初始化 | 页表根和中间页来自帧池；全局页表在运行期不销毁，LoongArch 路径明确以 `Box::leak` 保证 PGDL 不悬空。 |
-| 用户地址空间 | `common::UserAddressSpaceCell<P>` 将保留的控制块地址登记为 `usize` 句柄 | `with_user_aspace_mut` 先验证句柄和 dropped 状态，再独占访问；task exit 通过 API 注册的释放钩子销毁 | 句柄为零或已销毁均为 `MmError::InvalidAddress`；销毁须递归回收用户映射、页表帧和 ASID。 |
+| 用户地址空间 | `common::UserAddressSpaceCell<P>` 按不复用的非零编号发布控制块 | 进程所有者负责注销，调度 CPU 和发起 TLB 失效的操作固定控制块，普通读者只借用页表槽 | 未绑定、失效或后端不符返回 `MmError::InvalidAddress`。回收顺序见[句柄生命周期](mm-impl/common/README.md#地址空间句柄的生命周期)。 |
 | 页表、VMA 与 resident PTE | `Sv39AddressSpace` / `LoongArch64AddressSpace` 内部的单一 B-tree `VmaSet` 与页表 | 由用户地址空间锁串行；映射变更经带 flush 的包装器完成 | VMA 有序且全局无重叠，是区间语义唯一来源；PTE 只描述驻留/COW/硬件状态。SysV SHM/设备映射解除时只删除 PTE，不把外部页归入普通帧池。 |
 | ASID 与 TLB 使用者位图 | 每架构 `USER_ASIDS` 互斥分配器；地址空间记录 `tlb_cpus` | ASID 只能在可能缓存其翻译的 CPU 完成失效后释放；远端事务由 shootdown 锁串行 | ASID 0 保留给内核。Sv39 依据硬件 `ASIDLEN` 缩小可用空间，零位时退化为 ASID 0 和全量 fence；LoongArch 固定 10 位。 |
 
@@ -74,6 +74,9 @@ sequenceDiagram
 内核初始化先以 `kernel_end` 和 RAM 上界建立帧池，再建内核页表、映射 RAM/MMIO，激活后用一页探针验证 VA 到 PA 的翻译和写入一致性（`kernel_global.rs::init`）。Sv39 还从 DTB 计算并排除 DTB 保留页区；随后两个实现注册 `drop_user_aspace` 和地址空间 CPU enter/leave 钩子（`mm-api/api-v0/src/user_aspace_lifecycle.rs`）。若帧耗尽、建表或探针失败，bring-up 路径以 panic 终止，而非生成不完整页表。
 
 ### `mmap` / `brk`、缺页与解除映射
+
+`MAP_FIXED` 与 `SHM_REMAP` 使用同一套[预留与提交机制](mm-impl/common/README.md#固定地址替换)。
+出现可恢复错误时旧映射仍能读写，权限和物理页引用均保持原状。
 
 syscall 层先取得当前 task 的 `user_aspace_ptr`，并将 Linux 标志和权限转换为 MM 类型；地址空间层决定 VMA 和 PTE 的变更，只有需要时才同步本地和远端 TLB。匿名映射和 ELF 文件段可保持未驻留，首次读写才分配并填充页。
 

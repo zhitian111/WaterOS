@@ -14,15 +14,14 @@ use api_v0::flags::MapFlags;
 use api_v0::frame_allocator::PhysicalFrameAllocator;
 
 use crate::{
-    map_external_pages, map_range_from_backing, map_range_from_loader, map_zeroed_page_with_alloc,
-    map_zeroed_range_with_alloc, mmap_map_end, mremap_range, MREMAP_FIXED, MREMAP_MAYMOVE,
+    map_zeroed_page_with_alloc, mmap_map_end, mremap_range, PreparedMapping, MREMAP_FIXED, MREMAP_MAYMOVE,
 };
 use api_v0::mmap::{
     DemandPageLoader, DeviceMapping, MmapKind, MmapOps, MmapRequest, PageFaultAccess, PteChange,
 };
 use api_v0::perm::PagePerm;
 
-use crate::{AddressSpace, PageTable, VmArea, VmaBacking, VmaKind, VmaSharing};
+use crate::{AddressSpace, PageTable, VmArea, VmaKind, VmaSharing};
 
 #[inline]
 fn fence_user_ptes() { platform::arch::paging::flush_address_space_translations(); }
@@ -165,54 +164,21 @@ impl<P : PageTable> AddressSpace<P> {
             None => self.find_free_mmap_base_considering_vmas(self.mmap_file_cursor, req.len)?,
         };
         let end = mmap_map_end(base, req.len)?;
-        self.validate_user_mapping_range(base, end)?;
-        if req.flags
-              .contains(MapFlags::FIXED)
-        {
-            self.sync_shared_file_vmas(base, end)?;
-            self.unmap_mmap_range(allocator, base, end)?;
-            self.remove_vmas(base, end)?;
-        }
-        let perm = req.prot | PagePerm::U;
-        let phys_start = PhysPageNum(mapping.phys_start.0 + offset / api_v0::addr::PAGE_SIZE);
-        let mut vpn = base.floor_page();
-        let vpn_end = end.ceil_page();
-        let mut page_index = 0usize;
-        while vpn.0 < vpn_end.0 {
-            if let Err(error) = self.map_page_to_ppn(vpn,
-                                                     PhysPageNum(phys_start.0 + page_index),
-                                                     perm)
-            {
-                let mut rollback = base.floor_page();
-                while rollback.0 < vpn.0 {
-                    let _ = self.unmap_page_to_ppn(rollback);
-                    rollback = VirtPageNum(rollback.0 + 1);
-                }
-                return Err(error);
-            }
-            vpn = VirtPageNum(vpn.0 + 1);
-            page_index += 1;
-        }
-        self.register_device_vma(VmArea::device(base,
-                                                end,
-                                                perm,
-                                                phys_start,
-                                                mapping.lease))?;
-        if req.addr_hint
-              .is_none()
-        {
-            self.mmap_file_cursor = end;
-        }
-        fence_user_ptes();
-        Ok(base)
+        let first = mapping.phys_start.0.checked_add(offset / api_v0::addr::PAGE_SIZE)
+            .ok_or(MmError::InvalidAddress)?;
+        first.checked_add(rounded_len / api_v0::addr::PAGE_SIZE - 1)
+            .ok_or(MmError::InvalidAddress)?;
+        let area = VmArea::device(base, end, req.prot | PagePerm::U, PhysPageNum(first), mapping.lease);
+        Ok(PreparedMapping::prepare(self, allocator, req, area, &[], None)?.commit())
     }
 
-    /// 建立物理页由外部子系统持有的共享 VMA；当前调用者是 SysV SHM。
-    fn mmap_external_inner<A>(&mut self,
-                              allocator : &mut A,
-                              req : MmapRequest,
-                              pages : &[PhysPageNum])
-                              -> MmResult<VirtAddr>
+    /// 在修改任何 PTE 前准备 SysV SHM 挂接。返回对象借用当前独占地址空间、
+    /// 分配器和外部页数组，调用方须在登记挂接后提交，或在登记失败时丢弃。
+    pub fn prepare_external<'a, A>(&'a mut self,
+                                   allocator : &'a mut A,
+                                   req : MmapRequest,
+                                   pages : &'a [PhysPageNum])
+                                   -> MmResult<PreparedMapping<'a, P, A>>
         where A : PhysicalFrameAllocator<FrameId = PhysPageNum>
     {
         let fixed = req.flags
@@ -247,29 +213,8 @@ impl<P : PageTable> AddressSpace<P> {
         if fixed_noreplace && self.user_mapping_range_occupied(base, end)? {
             return Err(MmError::AlreadyMapped);
         }
-        if fixed {
-            self.sync_shared_file_vmas(base, end)?;
-            self.unmap_mmap_range(allocator, base, end)?;
-            self.remove_vmas(base, end)?;
-        }
-        let perm = req.prot | PagePerm::U;
-        map_external_pages(self, base, end, perm, pages)?;
-        if let Err(error) = self.register_external_vma(VmArea::external(base, end, perm)) {
-            let mut vpn = base.floor_page();
-            let vpn_end = end.floor_page();
-            while vpn.0 < vpn_end.0 {
-                let _ = self.unmap_page_to_ppn(vpn);
-                vpn = VirtPageNum(vpn.0 + 1);
-            }
-            return Err(error);
-        }
-        if req.addr_hint
-              .is_none()
-        {
-            self.mmap_anon_cursor = end;
-        }
-        fence_user_ptes();
-        Ok(base)
+        let area = VmArea::external(base, end, req.prot | PagePerm::U);
+        PreparedMapping::prepare(self, allocator, req, area, pages, None)
     }
 
     fn mmap_anonymous<A : PhysicalFrameAllocator<FrameId = PhysPageNum>>(&mut self,
@@ -306,32 +251,10 @@ impl<P : PageTable> AddressSpace<P> {
             return Err(MmError::InvalidAddress);
         }
         let perm = req.prot | PagePerm::U;
-        if fixed {
-            self.sync_shared_file_vmas(base, end)?;
-            self.unmap_mmap_range(allocator, base, end)?;
-            self.remove_vmas(base, end)?;
-        }
-        if shared {
-            // 共享匿名映射需要稳定的物理帧供 fork 共享，保持饥渴分配。
-            map_zeroed_range_with_alloc(self, allocator, base, end, perm)?;
-            self.register_shared_anon_vma(base, end, perm)?;
-        } else {
-            // 私有匿名映射改为按需零页：仅登记 lazy VMA，缺页时再分配单页，
-            // 避免大段栈/堆映射一次性耗尽物理帧。
-            self.register_demand_vma(base,
-                                     end,
-                                     perm,
-                                     VmaSharing::Private,
-                                     0,
-                                     0,
-                                     VmaBacking::Anonymous)?;
-        }
-        if req.addr_hint
-              .is_none()
-        {
-            self.mmap_anon_cursor = end;
-        }
-        Ok(base)
+        let sharing = if shared { VmaSharing::Shared } else { VmaSharing::Private };
+        // 共享匿名页需要稳定的物理帧，私有匿名页保持按需分配。
+        let area = VmArea::anonymous(base, end, perm, sharing, VmaKind::Anonymous, !shared);
+        Ok(PreparedMapping::prepare(self, allocator, req, area, &[], None)?.commit())
     }
 
     fn mmap_file<A : PhysicalFrameAllocator<FrameId = PhysPageNum>>(&mut self,
@@ -365,21 +288,7 @@ impl<P : PageTable> AddressSpace<P> {
             None => self.find_free_mmap_base_considering_vmas(self.mmap_file_cursor, req.len)?,
         };
         let end = mmap_map_end(base, req.len)?;
-        self.validate_user_mapping_range(base, end)?;
         let perm = req.prot | PagePerm::U;
-        if req.flags
-              .contains(MapFlags::FIXED)
-        {
-            self.sync_shared_file_vmas(base, end)?;
-            self.unmap_mmap_range(allocator, base, end)?;
-            self.remove_vmas(base, end)?;
-        }
-        map_range_from_backing(self,
-                               allocator,
-                               base,
-                               end,
-                               perm,
-                               file_backing)?;
         let sharing = if req.flags
                             .contains(MapFlags::SHARED)
         {
@@ -391,27 +300,14 @@ impl<P : PageTable> AddressSpace<P> {
             MmapKind::File { offset, .. } => offset,
             MmapKind::Anonymous | MmapKind::Device { .. } => 0,
         };
-        self.vmas
-            .insert(VmArea::file(base,
-                                 end,
-                                 perm,
-                                 sharing,
-                                 false,
-                                 file_offset,
-                                 file_backing.len(),
-                                 None))?;
-        if req.addr_hint
-              .is_none()
-        {
-            self.mmap_file_cursor = end;
-        }
-        Ok(base)
+        let area = VmArea::file(base, end, perm, sharing, false, file_offset, file_backing.len(), None);
+        Ok(PreparedMapping::prepare(self, allocator, req, area, &[], Some(file_backing))?.commit())
     }
 
     fn mmap_file_shared_inner<A>(&mut self,
                                  allocator : &mut A,
                                  req : MmapRequest,
-                                 mut loader : Box<dyn DemandPageLoader>)
+                                 loader : Box<dyn DemandPageLoader>)
                                  -> MmResult<VirtAddr>
         where A : PhysicalFrameAllocator<FrameId = PhysPageNum>
     {
@@ -442,33 +338,9 @@ impl<P : PageTable> AddressSpace<P> {
             None => self.find_free_mmap_base_considering_vmas(self.mmap_file_cursor, req.len)?,
         };
         let end = mmap_map_end(base, req.len)?;
-        self.validate_user_mapping_range(base, end)?;
-        let perm = req.prot | PagePerm::U;
-        if req.flags
-              .contains(MapFlags::FIXED)
-        {
-            self.sync_shared_file_vmas(base, end)?;
-            self.unmap_mmap_range(allocator, base, end)?;
-            self.remove_vmas(base, end)?;
-        }
-        map_range_from_loader(self,
-                              allocator,
-                              base,
-                              end,
-                              perm,
-                              |page_index, page| {
-                                  let offset = file_offset.checked_add(page_index.checked_mul(api_v0::addr::PAGE_SIZE)
-                                                           .ok_or(MmError::InvalidAddress)?)
-                                    .ok_or(MmError::InvalidAddress)?;
-                                  loader.load_page(offset, page)
-                              })?;
-        self.register_shared_file_vma(base, end, perm, file_offset, loader)?;
-        if req.addr_hint
-              .is_none()
-        {
-            self.mmap_file_cursor = end;
-        }
-        Ok(base)
+        let area = VmArea::file(base, end, req.prot | PagePerm::U, VmaSharing::Shared,
+                                false, file_offset, 0, Some(loader));
+        Ok(PreparedMapping::prepare(self, allocator, req, area, &[], None)?.commit())
     }
 }
 
@@ -522,7 +394,6 @@ impl<P : PageTable> MmapOps for AddressSpace<P> {
                          -> MmResult<VirtAddr>
         where A : PhysicalFrameAllocator<FrameId = PhysPageNum>
     {
-        let _ = allocator;
         if req.len == 0 {
             return Err(MmError::InvalidAddress);
         }
@@ -549,40 +420,20 @@ impl<P : PageTable> MmapOps for AddressSpace<P> {
             None => self.find_free_mmap_base_considering_vmas(self.mmap_file_cursor, req.len)?,
         };
         let end = mmap_map_end(base, req.len)?;
-        self.validate_user_mapping_range(base, end)?;
-        let perm = req.prot | PagePerm::U;
-        if req.flags
-              .contains(MapFlags::FIXED)
-        {
-            self.sync_shared_file_vmas(base, end)?;
-            self.unmap_mmap_range(allocator, base, end)?;
-            self.remove_vmas(base, end)?;
-        }
         let file_offset = match req.kind {
             MmapKind::File { offset, .. } => offset,
             MmapKind::Anonymous | MmapKind::Device { .. } => {
                 return Err(MmError::InvalidAddress);
             }
         };
-        self.register_demand_vma(base,
-                                 end,
-                                 perm,
-                                 if req.flags
-                                       .contains(MapFlags::SHARED)
-                                 {
-                                     VmaSharing::Shared
-                                 } else {
-                                     VmaSharing::Private
-                                 },
-                                 file_offset,
-                                 file_size,
-                                 VmaBacking::File { loader : Some(loader) })?;
-        if req.addr_hint
-              .is_none()
-        {
-            self.mmap_file_cursor = end;
-        }
-        Ok(base)
+        let sharing = if req.flags.contains(MapFlags::SHARED) {
+            VmaSharing::Shared
+        } else {
+            VmaSharing::Private
+        };
+        let area = VmArea::file(base, end, req.prot | PagePerm::U, sharing,
+                                true, file_offset, file_size, Some(loader));
+        Ok(PreparedMapping::prepare(self, allocator, req, area, &[], None)?.commit())
     }
 
     fn mmap_device<A>(&mut self,
@@ -602,7 +453,7 @@ impl<P : PageTable> MmapOps for AddressSpace<P> {
                         -> MmResult<VirtAddr>
         where A : PhysicalFrameAllocator<FrameId = PhysPageNum>
     {
-        self.mmap_external_inner(allocator, req, pages)
+        Ok(self.prepare_external(allocator, req, pages)?.commit())
     }
 
     fn handle_page_fault<A>(&mut self,

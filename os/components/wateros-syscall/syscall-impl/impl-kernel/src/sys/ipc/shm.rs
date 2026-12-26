@@ -4,7 +4,7 @@ use super::abi::Ipc64Perm;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use ipc::shm::{ShmAttachInfo, ShmError, SHM_RDONLY};
+use ipc::shm::{ShmAttachInfo, ShmAttachReservation, ShmError, ShmRegistry, ShmSegmentInfo, SHM_RDONLY};
 
 use crate::mm_util::{current_user_aspace_handle, mm_err_to_errno};
 use crate::user_copy::{copy_from_user_struct, copy_to_user_struct};
@@ -268,40 +268,14 @@ pub(crate) fn sys_shmat(args : SyscallArgs) -> UserRet {
             Err(error) => return UserRet::from_error(shm_error_to_errno(error)),
         }
     };
-    let base = match map_attach_pages(handle,
-                                      shmaddr,
-                                      shmflg,
-                                      segment.size,
-                                      readonly,
-                                      executable,
-                                      &segment.pages)
-    {
-        Ok(base) => base,
-        Err(error) => {
-            let _ = ipc::shm::registry().lock()
-                                        .cancel_attach_reservation(&reservation);
-            return UserRet::from_error(error);
-        }
-    };
-    let info = ShmAttachInfo { shmid,
-                               base,
-                               size : segment.size,
-                               readonly,
-                               pages : segment.pages };
-
-    // match 的临时锁守卫会活到整个分支结束。必须先释放锁，错误路径才可解除映射并取消预留。
     let pid = process_id();
     let attached = now_seconds();
-    let result = ipc::shm::registry().lock()
-        .finish_attach_with_metadata(&reservation, handle, base, readonly, pid, attached);
-    match result {
-        Ok(_) => UserRet::from_success(base),
-        Err(error) => {
-            let _ = unmap_shared_range(handle, &info);
-            let _ = ipc::shm::registry().lock()
-                                        .cancel_attach_reservation(&reservation);
-            UserRet::from_error(shm_error_to_errno(error))
-        }
+    match install_reserved(ipc::shm::registry(), &reservation, handle, shmaddr, shmflg, &segment,
+                           |registry, base| {
+        registry.finish_attach_with_metadata(&reservation, handle, base, readonly, pid, attached)
+    }) {
+        Ok(base) => UserRet::from_success(base),
+        Err(error) => UserRet::from_error(error),
     }
 }
 
@@ -353,17 +327,35 @@ pub(crate) fn fork_attachments(parent : usize, child : usize) -> Result<(), ErrN
     ipc::shm::registry().lock().fork_address_space(parent, child).map_err(shm_error_to_errno)
 }
 
+/// MappingGuard 排斥同一地址空间的 fork 快照与其它挂接操作。只在预留、
+/// 最终登记和取消时短暂取得 registry 锁，绝不带着该锁进入 MM 或刷新 TLB。
+fn install_reserved(registry : &spin::Mutex<ShmRegistry>,
+                    reservation : &ShmAttachReservation,
+                    handle : usize,
+                    shmaddr : usize,
+                    flags : usize,
+                    segment : &ShmSegmentInfo,
+                    finish : impl FnOnce(&mut ShmRegistry, usize) -> Result<ShmAttachInfo, ShmError>)
+                    -> Result<usize, ErrNo> {
+    let result = map_attach_pages(handle, shmaddr, flags, segment, |base| {
+        finish(&mut registry.lock(), base)
+    });
+    if result.is_err() {
+        // 准备对象及地址空间锁均已释放，IPC_RMID 可在此回收最后一个预留持有的帧。
+        registry.lock().cancel_attach_reservation(reservation).map_err(shm_error_to_errno)?;
+    }
+    result
+}
+
 fn map_attach_pages(handle : usize,
                     shmaddr : usize,
                     flags : usize,
-                    len : usize,
-                    readonly : bool,
-                    executable : bool,
-                    pages : &[mm::api::addr::PhysPageNum])
+                    segment : &ShmSegmentInfo,
+                    finish : impl FnOnce(usize) -> Result<ShmAttachInfo, ShmError>)
                     -> Result<usize, ErrNo> {
     use mm::api::addr::{VirtAddr, PAGE_SIZE};
     use mm::api::flags::MapFlags;
-    use mm::api::mmap::{MmapKind, MmapOps, MmapRequest};
+    use mm::api::mmap::{MmapKind, MmapRequest};
     use mm::api::perm::PagePerm;
     use mm::frame_alloctor::GlobalPhysFrameAllocator;
 
@@ -385,22 +377,27 @@ fn map_attach_pages(handle : usize,
         };
     }
     let mut prot = PagePerm::U | PagePerm::R;
-    if !readonly {
+    if flags & SHM_RDONLY == 0 {
         prot |= PagePerm::W;
     }
-    if executable {
+    if flags & SHM_EXEC != 0 {
         prot |= PagePerm::X;
     }
     let req = MmapRequest { addr_hint : addr.map(VirtAddr),
-                            len,
+                            len : segment.size,
                             prot,
                             flags : map_flags,
                             kind : MmapKind::Anonymous };
     mm::user_aspace::with_user_aspace_mut_and_flush(handle, |aspace| {
         let mut alloc = GlobalPhysFrameAllocator;
-        let base = MmapOps::mmap_external(aspace, &mut alloc, req, pages)?;
-        Ok(base.0)
-    }).map_err(mm_err_to_errno)
+        let prepared = aspace.prepare_external(&mut alloc, req, &segment.pages)?;
+        // 若登记失败，丢弃准备对象就能完整保留 SHM_REMAP 原先覆盖的页。
+        // finish 返回时已释放 registry，commit 不再有可恢复的错误出口。
+        match finish(prepared.base().0) {
+            Ok(_) => Ok(Ok(prepared.commit().0)),
+            Err(error) => Ok(Err(shm_error_to_errno(error))),
+        }
+    }).map_err(mm_err_to_errno)?
 }
 
 fn unmap_shared_range(handle : usize, info : &ShmAttachInfo) -> Result<(), ErrNo> {
@@ -421,4 +418,68 @@ fn shm_error_to_errno(error : ShmError) -> ErrNo {
         ShmError::NoMem => ErrNo::ENOMEM,
         ShmError::NoSys => ErrNo::ENOSYS,
     }
+}
+
+/// 用已失效的预留令牌让真实 registry 拒绝最后一步。测试私有段和临时地址空间
+/// 不改变系统 SHM 编号，重试成功后仍按正常 shmdt 顺序先解映射再释放页。
+#[cfg(feature = "self_test")]
+pub(crate) fn self_test() {
+    use mm::api::addr::{VirtAddr, PAGE_SIZE};
+    use mm::api::address_space::AddressSpaceOps;
+    use mm::api::flags::MapFlags;
+    use mm::api::mmap::{MmapKind, MmapOps, MmapRequest};
+    use mm::api::perm::PagePerm;
+    use mm::frame_alloctor::{frame_ref_count, GlobalPhysFrameAllocator};
+
+    mm::user_aspace::with_test_aspace(|handle| {
+        let _mapping = ipc::shm::MappingGuard::change(handle).expect("exclusive test aspace");
+        let base = 0x400000 - PAGE_SIZE;
+        let addr = VirtAddr(base);
+        let old = mm::user_aspace::with_user_aspace_mut(handle, |space| {
+            space.mmap(&mut GlobalPhysFrameAllocator, MmapRequest {
+                addr_hint : Some(addr), len : PAGE_SIZE, prot : PagePerm::R,
+                flags : MapFlags::FIXED | MapFlags::SHARED | MapFlags::ANONYMOUS,
+                kind : MmapKind::Anonymous,
+            }, None)?;
+            Ok(space.translate_addr(addr)?.expect("test page").floor_page())
+        }).expect("map initial anonymous page");
+        let registry = spin::Mutex::new(ShmRegistry::new());
+        let id = registry.lock().create_or_get(ipc::shm::IPC_PRIVATE, 2 * PAGE_SIZE,
+                                                ipc::shm::IPC_CREAT | 0o600, 0, 0).unwrap();
+        let (expired, _) = registry.lock().begin_attach(id).unwrap();
+        registry.lock().cancel_attach_reservation(&expired).unwrap();
+        let (token, segment) = registry.lock().begin_attach(id).unwrap();
+        let mut entered = false;
+        let result = install_reserved(&registry, &token, handle, base, SHM_REMAP, &segment,
+                                      |reg, selected| {
+            entered = true;
+            reg.finish_attach(&expired, handle, selected, false)
+        });
+        assert!(entered, "registration failure must occur after MM preparation");
+        assert_eq!(result, Err(ErrNo::EINVAL));
+        assert_eq!(registry.lock().segment_info(id).unwrap(), segment);
+        assert!(registry.lock().attachments_for_space(handle).is_empty());
+        assert_eq!(frame_ref_count(old), Ok(1));
+        for &page in &segment.pages {
+            assert_eq!(frame_ref_count(page), Ok(1));
+        }
+        mm::user_aspace::with_user_aspace_mut(handle, |space| {
+            assert_eq!(space.translate_addr(addr)?, Some(old.start_addr()));
+            assert_eq!(space.leaf_page_perm(addr.floor_page())?, Some(PagePerm::R | PagePerm::U));
+            assert_eq!(space.translate_addr(VirtAddr(base + PAGE_SIZE))?, None);
+            Ok(())
+        }).expect("old mapping survives registration failure");
+
+        let (token, segment) = registry.lock().begin_attach(id).unwrap();
+        let result = install_reserved(&registry, &token, handle, base, SHM_REMAP, &segment,
+                                      |reg, selected| reg.finish_attach(&token, handle, selected, false));
+        assert_eq!(result, Ok(base));
+        assert_eq!(registry.lock().segment_info(id).unwrap().nattch, 1);
+        let info = registry.lock().attachment_info(handle, base).unwrap();
+        unmap_shared_range(handle, &info).unwrap();
+        registry.lock().detach(handle, base).unwrap();
+        assert_eq!(registry.lock().segment_info(id).unwrap().nattch, 0);
+        registry.lock().mark_removed(id).unwrap();
+    });
+    log::info!("[syscall/shm] SHM_REMAP registration rollback passed");
 }

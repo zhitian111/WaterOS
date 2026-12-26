@@ -12,8 +12,9 @@
 | `src/vma.rs` | `VmArea`、`VmaSet`、`VmaBacking` | 地址空间唯一 VMA 模型、查找、切分、权限更新、合并 |
 | `src/address_space.rs` | `AddressSpace<P>`、`PageTable` | 页表所有权、fork 与部分失败清理、拆表与 ASID 交还 |
 | `src/layout.rs`、`src/snapshot.rs` | 用户布局、映射快照 | 选址、区间边界、文件写回、由 VMA 和驻留叶生成快照 |
+| `src/mmap_transaction.rs` | `PreparedMapping` | 在替换旧映射前完成准备，允许 SHM 登记失败时取消 |
 | `src/user_heap_mmap.rs`、`src/advice.rs` | `HeapBrk`、`MmapOps`、madvise | 堆、匿名/文件/设备映射和预取、丢页 |
-| `src/user_aspace.rs`、`src/tlb.rs` | `UserAddressSpaceCell<P>` | 锁、销毁标志、CPU 使用历史和 shootdown 协议 |
+| `src/user_aspace.rs`、`src/user_aspace/registry.rs`、`src/tlb.rs` | `UserAddressSpaceCell<P>`、`Registry` | 句柄发布与注销、访问寿命、CPU 使用历史和 shootdown 协议 |
 | `src/user_access.rs` | `UserMemory<P>` | 跨页拷贝、原子 u32、futex 身份和调试探针 |
 | `src/fault.rs` | `handle_vma_fault` | 按统一 VMA 完成权限检查和按需装页 |
 | `src/mapping.rs` | 映射辅助函数、`mremap_range` | 清零、eager 映射、mremap 驻留页迁移 |
@@ -23,6 +24,27 @@
 `AddressSpace<P>` 持有地址游标和一个 `VmaSet`，其字段 `table: P` 持有根页表与 ASID。页表只记录已经驻留的硬件
 映射、A/D 位与 COW 状态；区间是否存在、权限、private/shared、用途、按需策略和
 backing 均以 VMA 为准。
+
+### 地址空间句柄的生命周期
+
+`user_aspace_ptr` 沿用历史字段名。它是[注册表](src/user_aspace/registry.rs)的非零编号，不可解引用。
+每次发布分配新编号，耗尽返回 `OutOfMemory`。硬件 token 另存，编号既不编码地址也不作为 ASID。
+
+| 持有者 | 生存期与释放点 |
+| --- | --- |
+| ELF 装载器、普通 fork | [装载](src/elf/loader.rs)或 [COW fork](src/user_aspace.rs) 成功后接管新编号。exec 准备失败或 fork 尚未交给进程表就失败时，调用者直接注销。 |
+| 进程表 | PCB 保存 `Arc<AddressSpaceOwner>`。线程使用同一 PCB，`CLONE_VM` 的不同 PCB 共享 owner。exec 替换、创建回滚和 wait 摘下的 PCB 都在进程表锁外释放旧引用。最后一份 owner 触发注销，拒绝新借用。 |
+| 调度 CPU | 切入时在调度锁内登记 `active`。切栈后的 `publish_deferred` 或 exec 更新后，在调度锁外由原 CPU 交还旧活动位。LoongArch 先脱离旧 PGDL。历史 `tlb_cpus` 仍保留所有曾缓存该 ASID 的 CPU。注销且活动位全清才摘表。 |
+| TCB、进程快照、trap、用户拷贝、procfs、futex 与 SHM | 保存编号不延长寿命。每次访问重新查询，零号、过期或后端不符返回 `InvalidAddress`。普通访问只克隆内层槽位，读者进入互斥后可完成本次操作，尚未入锁的读者可能发现页表已被取走。futex 和 SHM 仅用编号区分地址空间。 |
+| 需要刷新 TLB 的写者 | 借用外层控制块直至锁外的本地失效和远端通知结束。即使此时已摘表，页表和 ASID 也不能提前释放。 |
+
+表锁仅在本地关中断时短暂持有。先释放表锁，再取槽位锁。禁止在两把锁中等待远端确认或调用调度器。
+[控制块析构](src/user_aspace.rs)在摘表方或最后一个刷新者执行，先在槽位锁内取出页表，再在锁外注销 SHM 附件、
+写回共享文件、拆表并清空历史 CPU 上的翻译。远端确认失败继续隔离该 ASID。普通读者最后只能释放一个空槽，
+避免由 procfs 在文件操作中接手写回。
+
+启动期 `self_test` 以真实页表循环 16 次，验证 fork、重复注销、活动 CPU、延迟访问、控制块弱引用失效和表项数回到基线。
+宿主 `elf` 组用线程屏障复现读取和摘表交错，`process` 组覆盖共享页表后 exec 和最后一个 PCB 回收。
 
 ### 扩展入口
 
@@ -121,8 +143,28 @@ shared 页误做私有复制。
 - `mremap`：复制单一 VMA 内的源子区间；shared/device/heap/stack 仍返回 `Unsupported`。
 - destroy：共享文件先按 VMA 写回，然后页表销毁按 VMA 判定普通 frame 或 external/device 所有权。
 
-`MREMAP_FIXED` 和底层多页映射目前仍没有完整 PTE 事务：目标预先 unmap 后若分配/复制
-失败，不能恢复旧目标。这是驻留页提交层的现有限制，不再是多张 VMA 表不同步问题。
+### 固定地址替换
+
+匿名、文件、设备及外部页通过 [PreparedMapping](src/mmap_transaction.rs) 共同处理。
+`MAP_FIXED` 在一次地址空间独占访问内完成以下步骤。
+
+1. 确认旧目标可替换，提前复制被切开的 VMA 左右片段，包括 loader、文件偏移和设备租约。
+   目标碰到 SysV SHM 时拒绝替换，调用方必须先走 `shmdt`。
+2. 每张叶表探测一次缺失层数。连续 VPN 共用的上级目录只预留一次。目录和数据帧在准备阶段
+   都由临时对象持有，尚未挂入活动页表。LoongArch 的 lazy VMA 同样需要硬件 refill 路径。
+3. 先回写原有共享文件，再加载新文件页，避免同一文件的别名读到旧内容。准备或登记失败时
+   归还所有预留帧并丢弃临时片段。旧叶始终保留，COW 标志和只读缓存的映射引用无需重建。
+   已经成功写入文件的字节仍然有效，映射回滚不能撤销底层 I/O。
+4. `shmat` 在提交前登记 attachment。登记成功后才安装目录、替换叶、按原 VMA 的所有权
+   释放旧引用并发布新 VMA。提交阶段无需再分配物理帧或调用 loader 装页。调用方离开地址空间
+   临界区后处理 TLB 失效。多个 PTE 的更新仍按页执行。
+
+`self_test` 的[故障注入](src/mmap_transaction/self_test.rs)在当前架构真实页表上分别耗尽目录帧
+和数据帧，模拟片段复制、装页和共享写回失败，并核对旧数据、权限、COW、缓存引用、设备租约和重试。
+SHM 最后登记失败见 [syscall 自检](../../../wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/shm.rs)。
+
+此保证适用于映射接口可返回的错误。内核集合的不可恢复堆分配错误仍走全局失败处理。
+`MREMAP_FIXED` 使用单独的移动流程，目标预先解除后若源检查、分配或复制失败，仍不能恢复旧目标。
 
 ## 5. 帧与 backing 所有权
 

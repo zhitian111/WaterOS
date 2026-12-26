@@ -42,6 +42,9 @@ flowchart TD
 `MAP_SHARED_VALIDATE` 作为一个独立类型解码到共享文件映射，匿名组合返回 EINVAL。
 普通 mmap 接受的历史兼容标志见 `COMPAT_FLAGS`，这些标志不改变映射语义。严格模式遇到未实现的位返回 EOPNOTSUPP。
 
+固定地址请求交给 [MM](../../../../../../wateros-mm/mm-impl/common/README.md#固定地址替换)
+统一处理。不要在 syscall 入口先做 `munmap`，这样会让失败的替换丢失旧数据、权限和缓存引用。
+
 ## fault、fork 和销毁
 
 loader 的 `load_page` 只读取文件有效范围，页尾保持零填充。只读映射可通过内容身份复用物理页；可写

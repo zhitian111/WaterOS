@@ -10,8 +10,8 @@ use crate::registry::ShmRegistry;
 /// shootdown、调度或其他可能阻塞的操作。
 static SHM_REGISTRY: Mutex<ShmRegistry> = Mutex::new(ShmRegistry::new());
 
-/// 返回全局 SHM registry。保留该显式锁接口，是因为 `shmat` 需要先取得段快照、解锁后映射，
-/// 成功才回到 registry 提交 attachment。
+/// 返回全局 SHM registry。`shmat` 取得段快照并解锁后才进入 MM 准备映射。
+/// MM 选定地址后短暂取锁登记 attachment，解锁后才提交页表。
 pub fn registry() -> &'static Mutex<ShmRegistry> {
     &SHM_REGISTRY
 }
@@ -30,7 +30,7 @@ impl MappingGuard {
         Some(Self(handle))
     }
 
-    /// shmat 和 shmdt 必须从准备映射到提交 attachment 全程独占。
+    /// shmat 和 shmdt 在修改 attachment 和页表期间必须始终独占，直到两者都已提交。
     pub fn change(handle : usize) -> Option<Self> {
         let mut registry = SHM_REGISTRY.lock();
         if registry.changes.contains_key(&handle) {

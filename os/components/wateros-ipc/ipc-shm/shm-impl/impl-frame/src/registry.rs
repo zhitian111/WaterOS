@@ -27,7 +27,7 @@ pub struct ShmRegistry {
     key_index: BTreeMap<usize, ShmId>,
     /// 地址空间句柄到 SHM 映射记录。线程、vfork 和 CLONE_VM 共享同一组记录。
     attachments: BTreeMap<usize, Vec<ShmAttachment>>,
-    /// 已经增加 `nattch`、但尚未完成 MM 映射提交的 attach reservation。
+    /// 已经增加 `nattch`、但尚未登记 attachment 的预留记录。
     attach_reservations: BTreeMap<usize, ShmId>,
 }
 
@@ -168,9 +168,8 @@ impl ShmRegistry {
 
     /// `FLOW:` `shmat` 的第一阶段，在 MM 映射前保留一份 `nattch`。
     ///
-    /// `LOCK:` 返回 reservation 与页快照后调用方必须释放 registry 锁再进入 MM；映射失败必须以
-    /// 同一个 reservation 调用 [`Self::cancel_attach_reservation`]，成功后必须交给
-    /// [`Self::finish_attach`]。
+    /// `LOCK:` 调用方必须释放 registry 锁再进入 MM。准备映射后以原 reservation
+    /// 调用 [`Self::finish_attach`]，准备或登记失败都要撤销仍有效的预留。
     pub fn begin_attach(&mut self,
                         shmid: ShmId)
                         -> ShmResult<(ShmAttachReservation, ShmSegmentInfo)> {
@@ -188,8 +187,8 @@ impl ShmRegistry {
         Ok((ShmAttachReservation { id: reservation_id, shmid }, info))
     }
 
-    /// `FLOW:` `begin_attach` 成功且 MM 映射完成后，以同一个 reservation 提交 地址空间 attachment；
-    /// 不再增加 `nattch`。
+    /// `FLOW:` MM 预留完成后，以原 reservation 登记 attachment，不再增加 `nattch`。
+    /// 调用方释放 registry 锁后才可提交页表。
     pub fn finish_attach(
         &mut self,
         reservation: &ShmAttachReservation,
@@ -200,7 +199,7 @@ impl ShmRegistry {
         self.finish_attach_with_metadata(reservation, aspace, base, readonly, 0, 0)
     }
 
-    /// 提交映射并记录 Linux `shm_atime/shm_lpid`。
+    /// 登记 attachment 并记录 Linux `shm_atime/shm_lpid`。
     pub fn finish_attach_with_metadata(&mut self,
                                        reservation : &ShmAttachReservation,
                                        aspace : usize,

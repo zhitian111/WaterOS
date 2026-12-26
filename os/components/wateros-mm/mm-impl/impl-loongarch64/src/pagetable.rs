@@ -304,6 +304,13 @@ impl LoongArch64PageTable {
     /// 沿 VPN 三级索引向下 walk，必要时分配中间页表；返回目标叶子 PTE 槽位。
     #[inline]
     fn walk_create(&mut self, vpn : VirtPageNum) -> MmResult<(&'static mut LoongArch64Pte, usize)> {
+        self.walk_create_from(vpn, alloc_table_frame_zeroed)
+    }
+
+    fn walk_create_from(&mut self,
+                        vpn : VirtPageNum,
+                        mut alloc : impl FnMut() -> MmResult<PhysPageNum>)
+                        -> MmResult<(&'static mut LoongArch64Pte, usize)> {
         let idx = vpn_indexes(vpn);
         let mut ppn = self.root;
 
@@ -318,7 +325,7 @@ impl LoongArch64PageTable {
 
             if pte.0 == 0 {
                 // 目录项为空：分配子表，仅写入 PPN（非叶格式，不设 V/P）
-                let child = alloc_table_frame_zeroed()?;
+                let child = alloc()?;
                 pte.set_table(child);
             } else if flags.is_leaf() {
                 return Err(MmError::AlreadyMapped);
@@ -330,28 +337,29 @@ impl LoongArch64PageTable {
         Err(MmError::InvalidAddress)
     }
 
-    /// 只读 walk：找到叶子或中途停止。
+    /// 返回叶子或首个缺失的目录项。仅探测路径，不能在这里分配物理页。
+    #[inline]
+    fn walk_slot(&self, vpn : VirtPageNum) -> MmResult<(&'static mut LoongArch64Pte, usize)> {
+        let idx = vpn_indexes(vpn);
+        let mut ppn = self.root;
+        for level in (0..LOONGARCH64_LEVELS).rev() {
+            // SAFETY: 根和每一级有效目录均指向当前页表持有的 RAM 帧。
+            let pte = &mut unsafe { table_mut(ppn) }[idx[level]];
+            let flags = pte.flags();
+            if level == 0 || pte.0 == 0 || flags.is_leaf() {
+                return Ok((pte, level));
+            }
+            ppn = pte.ppn();
+        }
+        Err(MmError::InvalidAddress)
+    }
+
     #[inline]
     fn walk_find(&self,
                  vpn : VirtPageNum)
                  -> MmResult<Option<(&'static mut LoongArch64Pte, usize)>> {
-        let idx = vpn_indexes(vpn);
-        let mut ppn = self.root;
-
-        for level in (0..LOONGARCH64_LEVELS).rev() {
-            let table = unsafe { table_mut(ppn) };
-            let pte = &mut table[idx[level]];
-            let flags = pte.flags();
-
-            if pte.0 == 0 {
-                return Ok(None);
-            }
-            if level == 0 || flags.is_leaf() {
-                return Ok(Some((pte, level)));
-            }
-            ppn = pte.ppn();
-        }
-        Ok(None)
+        let (pte, level) = self.walk_slot(vpn)?;
+        Ok((pte.0 != 0).then_some((pte, level)))
     }
 
     fn map_page_to_ppn_with_flags(&mut self,
@@ -374,6 +382,22 @@ impl LoongArch64PageTable {
 unsafe impl PageTable for LoongArch64PageTable {
     const USER_VA_LIMIT : usize = USER_VA_LIMIT;
     const KERNEL_ASID : u16 = crate::asid::KERNEL_ASID;
+    const TABLE_ENTRIES : usize = LOONGARCH64_ENTRIES;
+    const LAZY_NEEDS_PATHS : bool = true;
+
+    fn missing_table_levels(&self, vpn : VirtPageNum) -> MmResult<usize> {
+        let (pte, level) = self.walk_slot(vpn)?;
+        if level != 0 && pte.flags().is_leaf() {
+            return Err(MmError::AlreadyMapped);
+        }
+        Ok(level)
+    }
+
+    fn install_reserved_path(&mut self, vpn : VirtPageNum, frames : &mut Vec<PhysPageNum>) {
+        self.walk_create_from(vpn, || frames.pop().ok_or(MmError::OutOfMemory))
+            .expect("mmap path changed after reservation");
+    }
+
     fn allocate_asid() -> MmResult<u16> { crate::asid::allocate_user() }
     fn release_asid(asid : u16) { crate::asid::release_user(asid) }
     fn allocate(asid : u16) -> MmResult<Self> {

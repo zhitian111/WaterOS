@@ -163,6 +163,7 @@ pub fn test_with_range(start_ppn : PhysPageNum, end_ppn : PhysPageNum) {
 #[cfg(feature = "self_test")]
 pub fn self_test() {
     log::info!("[mm-impl::sv39] self_test begin");
+    impl_common::test_mmap_transaction::<pagetable::Sv39PageTable>();
     user_access::test_copy_to_user_progress();
     log::info!("[mm-impl::sv39] self_test complete; temporary mappings reclaimed");
 }

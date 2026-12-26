@@ -32,15 +32,16 @@
 begin_attach
   -> 校验段，nattch++，登记不可伪造 token，返回 pages 快照
   -> 解锁 registry
-  -> MM 预留 VA，安装 readonly/RW external PTE，flush TLB
-  -> 成功 finish_attach；失败先 unmap 已装 PTE，再 cancel token
+  -> MM 预留 VA 和目录页，finish_attach 登记 attachment
+  -> 登记成功后在 registry 锁外安装 external PTE，离开 MM 后刷新 TLB
+  -> 失败则放弃 MM 预留，离开 MM 后取消 token
 ```
 
 把“正在 MM 映射”计入 nattch 可防并发 RMID 释放帧。token 字段私有，finish/cancel 校验 `(id,shmid)`，必须恰好一次。
 
 `finish_attach` 先构造 pages clone，再向地址空间的 attachment Vec push，最后删除 reservation；clone/push 都可能 heap panic。若改成 fallible 操作，失败必须保留 reservation 供 caller cancel，不能先删 token或少减 nattch。
 
-`SHM_REMAP` 可能先破坏目标旧映射，整个流程不是天然事务，MM 手册中的 FIXED 风险同样适用。
+`SHM_REMAP` 与 [MAP_FIXED](../../../../wateros-mm/mm-impl/common/README.md#固定地址替换) 共用预留流程。登记失败保留目标旧映射。
 
 detach 正确链是 registry `attachment_info` 快照 → 解锁 → `unmap_shared_range` → 重锁 `detach`。若 unmap 失败，attachment/nattch 保留；若 detach 在成功 unmap 后异常失败，则 registry 与页表不一致，`MappingGuard::change` 排除同一地址空间上的并发映射修改。
 

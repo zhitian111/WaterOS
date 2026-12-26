@@ -39,6 +39,14 @@ pub unsafe trait PageTable: AddressSpaceOps + Sized + Send + Sync + 'static {
     fn kernel_reserved_overlap_end(&self, _start : VirtAddr, _end : VirtAddr) -> Option<VirtAddr> {
         None
     }
+    /// 每个目录页的表项数。连续 VPN 跨过同级目录边界时才需再次预留该级目录。
+    const TABLE_ENTRIES : usize;
+    /// 硬件 refill 不能越过空目录时，lazy VMA 也要预留到叶表的路径。
+    const LAZY_NEEDS_PATHS : bool = false;
+    /// 返回当前 VPN 缺少的目录页数。中途遇到大页必须在修改前拒绝。
+    fn missing_table_levels(&self, vpn : VirtPageNum) -> MmResult<usize>;
+    /// 从预留的零页安装目录，不能临时分配。调用者须在同一独占期内预检并备足帧。
+    fn install_reserved_path(&mut self, vpn : VirtPageNum, frames : &mut Vec<PhysPageNum>);
     /// 需要预建 refill 目录的架构在此准备，保留无效的叶 PTE。
     fn ensure_lazy_refill_paths(&mut self, _start : VirtAddr, _end : VirtAddr) -> MmResult<()> {
         Ok(())

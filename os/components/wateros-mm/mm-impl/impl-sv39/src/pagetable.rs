@@ -247,6 +247,13 @@ impl Sv39PageTable {
     /// 沿 VPN 三级索引向下 walk，必要时分配中间页表；返回目标叶子 PTE 槽位。
     #[inline]
     fn walk_create(&mut self, vpn : VirtPageNum) -> MmResult<(&'static mut Sv39Pte, usize)> {
+        self.walk_create_from(vpn, alloc_table_frame_zeroed)
+    }
+
+    fn walk_create_from(&mut self,
+                        vpn : VirtPageNum,
+                        mut alloc : impl FnMut() -> MmResult<PhysPageNum>)
+                        -> MmResult<(&'static mut Sv39Pte, usize)> {
         let idx = vpn_indexes(vpn);
         let mut ppn = self.root;
 
@@ -262,7 +269,7 @@ impl Sv39PageTable {
 
             if !flags.is_valid() {
                 // 中间节点空缺：分配清零子表，PTE 仅置 V（非 R/W/X 叶子）
-                let child = alloc_table_frame_zeroed()?;
+                let child = alloc()?;
                 pte.set(child, Sv39PteFlags::V);
             } else if flags.is_leaf() {
                 // 中途命中叶子：VPN 与已有映射粒度冲突，无法继续向下
@@ -276,28 +283,27 @@ impl Sv39PageTable {
         Err(MmError::InvalidAddress)
     }
 
-    /// 只读 walk：找到叶子或中途停止；无效路径返回 `Ok(None)`。
+    /// 返回叶子或首个缺失的目录项。仅探测路径，不能在这里分配物理页。
     #[inline]
-    fn walk_find(&self, vpn : VirtPageNum) -> MmResult<Option<(&'static mut Sv39Pte, usize)>> {
+    fn walk_slot(&self, vpn : VirtPageNum) -> MmResult<(&'static mut Sv39Pte, usize)> {
         let idx = vpn_indexes(vpn);
         let mut ppn = self.root;
-
         for level in (0..SV39_LEVELS).rev() {
-            let table = unsafe { table_mut(ppn) };
-            let pte = &mut table[idx[level]];
+            // SAFETY: 根和每一级有效目录均指向当前页表持有的 RAM 帧。
+            let pte = &mut unsafe { table_mut(ppn) }[idx[level]];
             let flags = pte.flags();
-
-            if !flags.is_valid() {
-                // 该级未映射，整段 VPN 视为未翻译
-                return Ok(None);
-            }
-            if level == 0 || flags.is_leaf() {
-                // 到达叶子层，或中途大页/叶 PTE
-                return Ok(Some((pte, level)));
+            if level == 0 || !flags.is_valid() || flags.is_leaf() {
+                return Ok((pte, level));
             }
             ppn = pte.ppn();
         }
-        Ok(None)
+        Err(MmError::InvalidAddress)
+    }
+
+    #[inline]
+    fn walk_find(&self, vpn : VirtPageNum) -> MmResult<Option<(&'static mut Sv39Pte, usize)>> {
+        let (pte, level) = self.walk_slot(vpn)?;
+        Ok((pte.flags().is_valid()).then_some((pte, level)))
     }
 }
 
@@ -305,6 +311,21 @@ impl Sv39PageTable {
 unsafe impl PageTable for Sv39PageTable {
     const USER_VA_LIMIT : usize = USER_VA_LIMIT;
     const KERNEL_ASID : u16 = crate::asid::KERNEL_ASID;
+    const TABLE_ENTRIES : usize = SV39_ENTRIES;
+
+    fn missing_table_levels(&self, vpn : VirtPageNum) -> MmResult<usize> {
+        let (pte, level) = self.walk_slot(vpn)?;
+        if level != 0 && pte.flags().is_leaf() {
+            return Err(MmError::AlreadyMapped);
+        }
+        Ok(level)
+    }
+
+    fn install_reserved_path(&mut self, vpn : VirtPageNum, frames : &mut Vec<PhysPageNum>) {
+        self.walk_create_from(vpn, || frames.pop().ok_or(MmError::OutOfMemory))
+            .expect("mmap path changed after reservation");
+    }
+
     fn allocate_asid() -> MmResult<u16> { crate::asid::allocate_user() }
     fn release_asid(asid : u16) { crate::asid::release_user(asid) }
     fn allocate(asid : u16) -> MmResult<Self> {

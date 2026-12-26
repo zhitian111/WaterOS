@@ -137,6 +137,10 @@ mod advice;
 mod layout;
 mod snapshot;
 mod user_heap_mmap;
+mod mmap_transaction;
+pub use mmap_transaction::PreparedMapping;
+#[cfg(feature = "self_test")]
+pub use mmap_transaction::test_mmap_transaction;
 pub use address_space::{AddressSpace, PageTable, UserLeafPage};
 
 mod tlb;

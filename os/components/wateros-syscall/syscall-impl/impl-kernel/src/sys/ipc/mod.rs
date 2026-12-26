@@ -43,4 +43,5 @@ fn futex_error_to_errno(error : FutexError) -> ErrNo {
 #[cfg(feature = "self_test")]
 pub(crate) fn self_test() {
     signalfd::self_test();
+    shm::self_test();
 }

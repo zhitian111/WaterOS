@@ -1438,6 +1438,7 @@ wateros-syscall-impl-kernel  (components/wateros-syscall/syscall-impl/impl-kerne
     - platform/api-v0
     - socket-net
   - self_test
+    - mm/self_test
   - socket-net
     - dep:network
   - user-copy-diagnostics

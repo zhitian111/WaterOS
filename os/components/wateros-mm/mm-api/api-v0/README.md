@@ -23,6 +23,8 @@
 
 - 页大小固定为 `PAGE_SIZE = 4096`。页区间使用半开形式 `[start, end)`；字节长度先检查加法溢出，再用 `floor_page`/`ceil_page` 对齐。
 - `MmapRequest.len`、文件 `offset` 和 `mremap` 大小均为字节，不是页数。
+- `FIXED` 在成功时替换目标，返回错误时保留原 VMA、PTE 和帧引用。`FIXED_NOREPLACE` 拒绝已有映射。
+  SysV SHM 通过 [MM 预留与提交](../../mm-impl/common/README.md#固定地址替换)协调额外登记。
 - `PteChange::Changed` 只表示驻留叶 PTE 发生变化；只更新 lazy VMA 元数据应返回 `None`，避免无意义的 TLB shootdown。
 - `DemandPageLoader::load_shared_page` 返回的 PPN 已为调用者持有一个引用；PTE 安装失败时实现必须释放该引用。
 - `DeviceMapping` 的页归驱动所有，VMA 只持有 `lease` 保活。`munmap`/destroy 只能删 PTE，不能回收到普通帧池。
@@ -38,24 +40,27 @@ sys_mmap
   -> 将 Linux prot/flags/fd 转成 MmapRequest + DemandPageLoader
   -> 当前 task 取得 user_aspace_ptr
   -> with_user_aspace_mut_and_flush...
-  -> MmapOps::{mmap_file_lazy,mmap_device,mmap_external,mmap}
+  -> MmapOps::{mmap_file_lazy,mmap_file_shared,mmap_device,mmap}
   -> VMA/PTE 改动
   -> 按 PteChange 做本地及远端 TLB 失效
 ```
 
 ```text
-task context switch
-  -> notify_aspace_cpu_leave(old_handle, cpu)
-  -> 激活新页表 token
-  -> notify_aspace_cpu_enter(new_handle, cpu)
+task context switch / exec
+  -> 锁内登记新句柄的 CPU 活动位，暂存旧句柄
+  -> 完成切栈或 exec 更新，在调度锁外通知旧句柄 leave
 
-task exit
+最后一份进程所有权释放
   -> drop_user_aspace_on_task_exit(handle)
-  -> 架构实现注册的 destroy(handle)
-  -> 写回共享映射、释放普通映射页/页表/ASID
+  -> destroy 拒绝新访问，活动 CPU 全部离开后摘表
+  -> 写者完成 TLB 通知，读者退出访问闭包
+  -> release_address_space_attachments 后写回共享映射、释放普通映射页和页表
+  -> 确认历史 CPU 已失效，归还 ASID
 ```
 
-生命周期钩子未注册时是 no-op，便于 dummy/早期启动，但正式用户任务运行前 `mm::kernel_mm::init` 必须完成注册。一个非零 raw handle 只能销毁一次，并且销毁前不能再被任何 CPU 使用。
+用户任务运行前由 `kernel_mm::init` 安装钩子。未注册时生命周期通知为空操作。
+`user_aspace_ptr` 是 [MM 句柄](../../mm-impl/common/README.md#地址空间句柄的生命周期)，
+快照不保活，失效后不得再用于启动新任务。
 
 ## 新增内存 syscall 的落地模板
 

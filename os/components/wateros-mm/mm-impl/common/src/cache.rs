@@ -536,3 +536,15 @@ pub fn test_readonly_mmap_page_cache() {
     assert_eq!(loads, 4, "content change must reload a private mmap page");
     frame_dealloc_result(changed).expect("release changed mmap mapping ref");
 }
+
+/// 只移除本次故障注入创建的条目，保留其它缓存用户的帧。
+#[cfg(feature = "self_test")]
+pub(crate) fn remove_test_mmap_page(identity : &VfsFileContentIdentity,
+                                    offset : usize,
+                                    size : usize,
+                                    expected : PhysPageNum) {
+    let key = mmap_readonly_page_key(identity, identity.version(), offset, size);
+    let entry = MMAP_READONLY_PAGE_CACHE.lock().as_mut().unwrap().entries.remove(&key).unwrap();
+    assert_eq!(entry.ppn, expected);
+    frame_dealloc_result(entry.ppn).expect("release test mmap cache reference");
+}

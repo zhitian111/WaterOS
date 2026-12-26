@@ -162,6 +162,7 @@ pub fn test_with_range(start_ppn : PhysPageNum, end_ppn : PhysPageNum) {
 /// 运行 LoongArch 用户访问路径自检；会使用已初始化的帧池，不应在运行期随意调用。
 pub fn self_test() {
     log::info!("[mm-impl::loongarch64] self_test begin");
+    impl_common::test_mmap_transaction::<pagetable::LoongArch64PageTable>();
     user_access::test_copy_to_user_progress();
     log::info!("[mm-impl::loongarch64] self_test complete; temporary mappings reclaimed");
 }

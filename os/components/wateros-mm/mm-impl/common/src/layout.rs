@@ -4,11 +4,9 @@
 use crate::{
     phys_access_addr, AddressSpace, PageTable, VmArea, VmaBacking, VmaKind, VmaSet, VmaSharing,
 };
-use alloc::boxed::Box;
 use api_v0::addr::{PhysPageNum, VirtAddr, VirtPageNum, PAGE_SIZE};
 use api_v0::address_space::AddressSpaceOps;
 use api_v0::error::{MmError, MmResult};
-use api_v0::mmap::DemandPageLoader;
 use api_v0::perm::PagePerm;
 
 impl<P : PageTable> AddressSpace<P> {
@@ -248,22 +246,6 @@ impl<P : PageTable> AddressSpace<P> {
             .overlaps_where(start, end, VmArea::is_device)
     }
 
-    pub(crate) fn register_device_vma(&mut self, vma : VmArea) -> MmResult<()> {
-        if !vma.is_device() {
-            return Err(MmError::InvalidAddress);
-        }
-        self.vmas
-            .insert(vma)
-    }
-
-    pub(crate) fn register_external_vma(&mut self, vma : VmArea) -> MmResult<()> {
-        if !vma.is_external() {
-            return Err(MmError::InvalidAddress);
-        }
-        self.vmas
-            .insert(vma)
-    }
-
     pub(crate) fn remove_vmas(&mut self, start : VirtAddr, end : VirtAddr) -> MmResult<()> {
         self.vmas
             .remove_range(start, end)
@@ -305,38 +287,6 @@ impl<P : PageTable> AddressSpace<P> {
             vpn = VirtPageNum(vpn.0 + 1);
         }
         Ok(changed)
-    }
-
-    pub(crate) fn register_shared_anon_vma(&mut self,
-                                           start : VirtAddr,
-                                           end : VirtAddr,
-                                           perm : PagePerm)
-                                           -> MmResult<()> {
-        self.vmas
-            .insert(VmArea::anonymous(start,
-                                      end,
-                                      perm,
-                                      VmaSharing::Shared,
-                                      VmaKind::Anonymous,
-                                      false))
-    }
-
-    pub(crate) fn register_shared_file_vma(&mut self,
-                                           start : VirtAddr,
-                                           end : VirtAddr,
-                                           perm : PagePerm,
-                                           file_offset : usize,
-                                           loader : Box<dyn DemandPageLoader>)
-                                           -> MmResult<()> {
-        self.vmas
-            .insert(VmArea::file(start,
-                                 end,
-                                 perm,
-                                 VmaSharing::Shared,
-                                 false,
-                                 file_offset,
-                                 0,
-                                 Some(loader)))
     }
 
     pub(crate) fn sync_shared_file_vmas(&mut self,

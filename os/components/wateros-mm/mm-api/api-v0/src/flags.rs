@@ -17,7 +17,7 @@ impl MapFlags {
     pub const PRIVATE: Self = Self(1 << 1);
     /// 共享映射；当前阶段可明确拒绝或延后实现，不得悄悄按 PRIVATE 成功处理。
     pub const SHARED: Self = Self(1 << 2);
-    /// 固定地址映射（若目标已映射则失败；语义子集，与 Linux `MAP_FIXED` 对齐程度见 syscall 层）。
+    /// 固定地址替换。失败保留原映射。已有 SysV SHM 须先经 shmdt 解除。
     pub const FIXED: Self = Self(1 << 4);
     /// 固定地址但禁止替换任何既有映射；用于 `shmat` 未指定 `SHM_REMAP` 的语义。
     pub const FIXED_NOREPLACE: Self = Self(1 << 5);

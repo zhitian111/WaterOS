@@ -98,39 +98,6 @@ pub fn map_zeroed_range_with_alloc<S, A>(aspace : &mut S,
     Ok(())
 }
 
-/// 将一组外部拥有的离散物理页依次安装到 `[start, end)`。
-///
-/// 失败时只撤销本次已经安装的 PTE；物理页生命周期始终由调用方管理。
-pub fn map_external_pages<S>(aspace : &mut S,
-                             start : VirtAddr,
-                             end : VirtAddr,
-                             perm : PagePerm,
-                             pages : &[PhysPageNum])
-                             -> MmResult<()>
-    where S : AddressSpaceOps
-{
-    if start.0 >= end.0 || start.0 % PAGE_SIZE != 0 || end.0 % PAGE_SIZE != 0 {
-        return Err(MmError::InvalidAddress);
-    }
-    let page_count = (end.0 - start.0) / PAGE_SIZE;
-    if pages.len() != page_count {
-        return Err(MmError::InvalidAddress);
-    }
-    let mut vpn = start.floor_page();
-    for &ppn in pages {
-        if let Err(error) = aspace.map_page_to_ppn(vpn, ppn, perm) {
-            let mut rollback = start.floor_page();
-            while rollback.0 < vpn.0 {
-                let _ = aspace.unmap_page_to_ppn(rollback);
-                rollback = VirtPageNum(rollback.0 + 1);
-            }
-            return Err(error);
-        }
-        vpn = VirtPageNum(vpn.0 + 1);
-    }
-    Ok(())
-}
-
 /// 将一个虚拟页映射到新分配的清零帧；映射失败时调用方需依据分配器契约处理已取帧。
 pub fn map_zeroed_page_with_alloc<S, A>(aspace : &mut S,
                                         allocator : &mut A,
@@ -142,78 +109,6 @@ pub fn map_zeroed_page_with_alloc<S, A>(aspace : &mut S,
 {
     let ppn = alloc_zeroed_frame_with_alloc(allocator)?;
     aspace.map_page_to_ppn(vpn, ppn, perm)
-}
-
-/// 将 `[base, end)` 映射到新分配的帧，并从 `backing` 按页填充；每页尾部保持清零。
-pub fn map_range_from_backing<S, A>(aspace : &mut S,
-                                    allocator : &mut A,
-                                    base : VirtAddr,
-                                    end : VirtAddr,
-                                    perm : PagePerm,
-                                    backing : &[u8])
-                                    -> MmResult<()>
-    where S : AddressSpaceOps,
-          A : PhysicalFrameAllocator<FrameId = PhysPageNum>
-{
-    let mut vpn = base.floor_page();
-    let vpn_end = end.ceil_page();
-    let mut page_index = 0usize;
-    while vpn.0 < vpn_end.0 {
-        let ppn = allocator.alloc_frame()?;
-        fill_phys_page(ppn, page_index, backing);
-        aspace.map_page_to_ppn(vpn, ppn, perm)?;
-        vpn = VirtPageNum(vpn.0 + 1);
-        page_index += 1;
-    }
-    Ok(())
-}
-
-/// 将 `[base, end)` 映射到新分配的帧，并调用加载回调逐页填充；失败时撤销此前已建立的范围。
-pub fn map_range_from_loader<S, A, F>(aspace : &mut S,
-                                      allocator : &mut A,
-                                      base : VirtAddr,
-                                      end : VirtAddr,
-                                      perm : PagePerm,
-                                      mut load_page : F)
-                                      -> MmResult<()>
-    where S : AddressSpaceOps,
-          A : PhysicalFrameAllocator<FrameId = PhysPageNum>,
-          F : FnMut(usize, &mut [u8]) -> MmResult<()>
-{
-    let mut vpn = base.floor_page();
-    let vpn_end = end.ceil_page();
-    let mut page_index = 0usize;
-    while vpn.0 < vpn_end.0 {
-        let ppn = alloc_zeroed_frame_with_alloc(allocator)?;
-        let pa = phys_access_addr(ppn.0 * PAGE_SIZE);
-        let page = unsafe { core::slice::from_raw_parts_mut(pa as *mut u8, PAGE_SIZE) };
-        if let Err(e) = load_page(page_index, page) {
-            let _ = allocator.dealloc_frame(ppn);
-            let _ = aspace.unmap_range_with_alloc(allocator, base, vpn.start_addr());
-            return Err(e);
-        }
-        if let Err(e) = aspace.map_page_to_ppn(vpn, ppn, perm) {
-            let _ = allocator.dealloc_frame(ppn);
-            let _ = aspace.unmap_range_with_alloc(allocator, base, vpn.start_addr());
-            return Err(e);
-        }
-        vpn = VirtPageNum(vpn.0 + 1);
-        page_index += 1;
-    }
-    Ok(())
-}
-
-/// 用 `src` 对应页片段填充一个物理页；源数据不足一页时其余字节保持零，页索引乘法溢出由调用方避免。
-pub fn fill_phys_page(ppn : PhysPageNum, page_index : usize, src : &[u8]) {
-    let pa = phys_access_addr(ppn.0 * PAGE_SIZE);
-    let page = unsafe { core::slice::from_raw_parts_mut(pa as *mut u8, PAGE_SIZE) };
-    page.fill(0);
-    let start = page_index * PAGE_SIZE;
-    if start >= src.len() {
-        return;
-    }
-    let end = (start + PAGE_SIZE).min(src.len());
-    page[..end - start].copy_from_slice(&src[start..end]);
 }
 
 /// [`mremap_range`] 支持的 Linux `MREMAP_*` 标志。

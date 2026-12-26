@@ -315,6 +315,12 @@ impl VmArea {
     }
 }
 
+/// 在旧 VMA 仍完整时准备所有需要复制的左右片段。只允许在同一地址空间独占期提交。
+pub(crate) struct PreparedRemoval {
+    keys : Vec<usize>,
+    fragments : Vec<VmArea>,
+}
+
 /// 地址空间唯一的、有序且全局无重叠的 VMA 注册表。
 pub struct VmaSet {
     /// 以 VMA 起点为 key 的范围索引。VMA 全局无重叠，因此包含某地址的 VMA
@@ -671,6 +677,13 @@ impl VmaSet {
         if start.0 >= end.0 {
             return Ok(());
         }
+        let prepared = self.prepare_removal(start, end)?;
+        self.commit_removal(prepared);
+        Ok(())
+    }
+
+    pub(crate) fn prepare_removal(&self, start : VirtAddr, end : VirtAddr)
+                                  -> MmResult<PreparedRemoval> {
         validate_page_range(start, end)?;
         let keys = self.overlapping_keys(start, end);
         let mut fragments = Vec::new();
@@ -685,8 +698,11 @@ impl VmaSet {
                 fragments.push(vma.duplicate_range(end, vma.end)?);
             }
         }
-        self.commit_replacement(&keys, fragments);
-        Ok(())
+        Ok(PreparedRemoval { keys, fragments })
+    }
+
+    pub(crate) fn commit_removal(&mut self, prepared : PreparedRemoval) {
+        self.commit_replacement(&prepared.keys, prepared.fragments);
     }
 
     /// 替换区间内所有 VMA 的权限；跨洞范围由调用方在提交前用 [`Self::covers`] 拒绝。

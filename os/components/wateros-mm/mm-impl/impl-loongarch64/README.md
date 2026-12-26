@@ -123,8 +123,8 @@ walk_create VPN
   level0 -> 返回叶槽
 ```
 
-中间分配失败不会回滚已经挂入的目录；unmap 叶后也不剪枝空目录，全部到 destroy 才
-释放。稀疏映射反复创建/删除会保留页表帧。
+直接调用 `walk_create` 时，后续层分配失败仍会保留已挂入的目录。普通 unmap 后也不剪枝空目录。
+`mmap` 使用独立预留，目录分配失败不会改变页表。稀疏映射反复创建/删除会保留页表帧。
 
 ### 5.2 `ensure_lazy_refill_paths`
 
@@ -205,18 +205,12 @@ kernel_mm::init(_dtb_pa, ram_end, initrd_pages)
 只有确认所有历史 CPU TLB 已失效才能 release ASID。shootdown 失败时 destroy 永久
 退休编号；重复失败最多会耗尽 1023 个编号。
 
-### 7.2 raw handle 与 tombstone
+### 7.2 句柄和 CPU 追踪
 
-`into_handle` 把 `Box<UserAddressSpaceCell>` 变为 `usize`：cell 包含地址空间锁、dropped
-和只增不减的 `tlb_cpus`。LoongArch cell 不另存 token；destroy 使用保守 All flush。
-
-`destroy` 不 `Box::from_raw`，只销毁页表/VMA并把 cell 永久留作 stale-handle tombstone。
-因此每次 fork/exec/exit 都在线性消耗内核 heap。`forkheavy` 出现“用户页都释放但 heap
-used 单调上涨”时应首先统计 tombstone；正确方案是 generation+refcount/epoch 句柄表，
-安全等待引用退出后回收 slot。
-
-`cell(handle)` 只拒绝 0，任意其他坏指针会被 unsafe 解引用；handle 必须永远是内核可信
-对象，不能进入用户 ABI。
+LoongArch 使用[公共句柄表](../common/README.md#地址空间句柄的生命周期)，控制块记录 PGDL/ASID
+token 和历史 `tlb_cpus`。用户 trap 进入内核时允许沿用用户 PGDL，所以在切栈或 exec
+更新完成后，`mark_inactive` 先切回常驻的内核页表，再交还旧活动位。这样最后一个 CPU
+离开后才能拆页表。硬件 TLB 仍可能有旧转换，历史 CPU 集保留到销毁。
 
 ### 7.3 shootdown
 
@@ -276,15 +270,14 @@ trap PME -> kernel_mm_impl::handle_cow_fault
 当前 PTE 若是 user+writable+dirty leaf，仍返回 handled，让包装层 flush。
 
 新页分配后若旧 ref decrement 失败，新页未释放且 PTE未提交；`ensure_private_for_write`
-同样如此。用户 copy/CAS 直接调用会在地址空间锁内换 PPN并仅做 local 全量 flush，没有
-远端 shootdown，多线程可继续看到旧 PPN；应返回 changed 并统一走 page wrapper。
+同样如此。用户 copy/CAS 的 COW 变更由公共用户访问层统一刷新。
 
 ### 8.3 destroy
 
 `destroy_and_take_asid` 先写回所有 shared-file；失败只 warn，然后仍销毁页表、释放用户
 owned 用户叶引用、释放目录、drop loaders/leases；External/Device 叶不交给普通 allocator。
 dirty 数据可能因此丢失。随后 local+remote
-All flush；成功归还 ASID，失败永久退休。cell tombstone不回收。
+All flush。成功归还 ASID，失败隔离编号，随后释放控制块。
 
 `destroy_table` 以 PLV3 判断用户叶，并查询唯一 VMA 排除 External/Device PPN。普通共享页仍由每个
 地址空间释放自己持有的一次引用。
@@ -305,7 +298,8 @@ All flush；成功归还 ASID，失败永久退休。cell tombstone不回收。
 `brk` 增长 eager 分配零页并扩展 `Heap` VMA；stack/brk/mmap 的缺失页都走统一 VMA fault。
 COW 仍由 PME trap 单独处理。
 
-`MAP_FIXED` 先破坏旧目标，失败无完整 rollback；`FIXED_NOREPLACE` 主要只在匿名路径。
+`MAP_FIXED` 按[公共映射流程](../common/README.md#固定地址替换)预留目录和新页。
+`LAZY_NEEDS_PATHS` 确保惰性映射同样预留 refill 目录。`FIXED_NOREPLACE` 用于匿名与 SHM 路径。
 非固定的非空 hint 多数直接拒绝。选址最多扫描 4 GiB，避开 PTE、stack、lazy和
 shared-anon；LoongArch 用户页表没有 Sv39 kernel trampoline window。
 
@@ -364,9 +358,8 @@ u32 atomic 要求 4-byte 对齐且不跨页，使用 SeqCst。CAS 会处理 lazy
 shared futex key 是完整物理地址。`shared_vma_contains` 查询唯一 VMA 的共享属性，
 共享匿名页和共享文件页按相同规则处理。
 
-已知 SMP 缺口与 Sv39 相同：user copy/CAS 触发 `ensure_private_for_write/handle_cow_fault`
-换 PPN后没有走远端 shootdown包装。两架构应以同一 API修复，但各自 local invalidate
-指令不同。
+copy/CAS 经 `with_user_aspace_mut_and_flush_if_changed` 报告 PTE 变化。页表锁在本地失效和
+远端通知前释放，控制块保持到通知完成。
 
 ## 12. 新增 syscall 实例：页驻留查询
 
@@ -398,7 +391,7 @@ COW 必须清 W+D；真正只读没有 COW。检查 trap 是否把 PME路由 COW
 
 ### forkheavy heap 或帧持续上升
 
-分别统计永久 cell tombstone、lazy refill目录、全局 readonly cache、页表中间页和 VMA
+分别统计存活句柄、lazy refill目录、全局 readonly cache、页表中间页和 VMA
 loader。LoongArch 大 lazy VMA即使无 RSS也消费目录帧，不能套用 Sv39基线。
 
 ### ASID 很快 OOM
@@ -426,11 +419,10 @@ offset 和 errno。确认 mount generation 未先推进、没有地址空间/VFS
   解释器存在与缺失、from-bytes限制；
 - user copy：跨页部分完成、权限、溢出、高地址、COW远端可见性、shared futex；
 - 启动：DTB保留、RAM/low-MMIO/PCI窗口、probe所有权、PGDL/ASID CSR一致；
-- 压力：SMP=8 fork/exec/exit，分别记录 heap tombstone、free frames、refill table pages、
+- 压力：SMP=8 fork/exec/exit，分别记录存活句柄、free frames、refill table pages、
   cache resident、ASID retired。
 
-现有自检只覆盖基础 map/protect/unmap、一个 lazy fault、cache refcount 和单地址空间 COW
-copy，不覆盖硬件 refill异常、真实 PME/SMP shootdown、DTB或失败事务。
+`self_test` 会验证地址空间句柄回收。真实硬件 refill、PME 和跨核 shootdown 需要另跑目标架构回归。
 
 ```bash
 cd os
@@ -447,7 +439,7 @@ git diff --check
 - [ ] 写权限同时正确维护 W/D，COW由 PME进入。
 - [ ] 用户地址和 PGDL/PPN不发生位截断或非用户区别名。
 - [ ] PTE换页经 local+remote shootdown，超时不静默成功。
-- [ ] handle cell 能在安全代际协议下回收，不永久 tombstone。
+- [x] 注销后拒绝旧编号，回收控制块并保留在途访问的使用期。
 - [ ] DTB、probe、device、shared/cache帧所有权明确。
 - [ ] 新 VMA 接入选址、refill、fault、fork、munmap、mprotect、madvise、destroy。
 - [ ] 不把内核 RAM 页表复制进用户地址空间。

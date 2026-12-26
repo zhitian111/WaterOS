@@ -60,16 +60,17 @@ shmget
 registry 锁内 begin_attach(shmid)
   -> nattch +1，登记不可伪造 token，返回段快照
 释放 registry 锁
-  -> MM 选择/预留 VA、映射共享页、TLB 处理
-成功 -> registry 锁内 finish_attach(token, aspace, base, readonly)
-失败 -> 先撤销已建 PTE，再 cancel_attach_reservation(token)
+  -> MM 选择 VA，预留目录和 VMA 片段，暂不发布 PTE
+  -> 持地址空间锁短暂取 registry 锁完成 finish_attach
+成功 -> 释放 registry 锁后提交 MM 映射，退出 MM 后处理 TLB
+失败 -> 放弃 MM 预留，退出 MM 后 cancel_attach_reservation(token)
 ```
 
 每个成功的 begin 必须恰好 finish 或 cancel 一次。不能只凭 shmid 结束操作，因为同一段可有
 多个并发 attach。reservation 期间 `nattch` 已增加，故并发 `IPC_RMID` 不会提前释放 pages。
 
-若 finish 自身失败，必须先锁外 unmap，再 cancel；反过来会让最后一个引用先归零，页可能在
-PTE 仍引用时返回 frame allocator。
+若 finish 自身失败，尚未有 PTE 指向新段，因此无需解除新映射。即使使用 `SHM_REMAP`，
+旧映射也保持不变。禁止持 registry 锁获取 MM 锁。
 
 ## 6. shmdt 和退出清理顺序
 

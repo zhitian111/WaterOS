@@ -58,9 +58,10 @@ sys_shmat(shmid, address, flags)
   -> ShmRegistry::begin_attach(shmid)
   -> 锁内增加 nattch，创建唯一 reservation，并复制物理页快照
   -> 释放 SHM registry 锁
-  -> MM 选择/预留用户 VA 并映射共享页
-  -> 成功：finish_attach(token, aspace, base, readonly)
-  -> 失败：cancel_attach_reservation(token)
+  -> MM 准备用户 VA 和页表目录，保留旧映射
+  -> 短暂取 registry 锁，finish_attach_with_metadata 登记 attachment
+  -> 成功则在 registry 锁外提交 MM 映射
+  -> 失败则释放 MM 预留并在 MM 锁外 cancel_attach_reservation(token)
 ```
 
 解除映射和删除：
@@ -96,7 +97,7 @@ attachment 和 reservation 状态位于 `state.rs`，两阶段操作位于 `regi
 - attachment 记录地址空间、ShmId、用户映射基址、长度和映射属性。
 - `begin_attach` 先增加 nattch 并返回唯一 token，使并发 `IPC_RMID` 无法在 MM 映射期间提前
   释放物理页。
-- `finish_attach` 只能消费匹配 token，并把已完成映射登记到 地址空间 attachment 表。
+- `finish_attach` 只能消费匹配 token，在安装页表前将已准备的映射登记到地址空间 attachment 表。
 - `cancel_attach_reservation` 撤销失败映射的临时 nattch，并在满足删除条件时回收段。
 - 普通 fork 在复制页表与增加 `nattch` 之间持有 `MappingGuard::snapshot`。多个快照可以共存。
 - `shmat` 和 `shmdt` 通过 `MappingGuard::change` 独占该地址空间的映射变更，竞争失败返回 `EAGAIN`。
