@@ -109,7 +109,7 @@ pub struct LoadedElf {
     pub image_base: usize,
     /// 镜像虚拟范围大小（字节）。
     pub image_size: usize,
-    /// 用户地址空间对象指针（**仅 `impl-sv39` 路径**；`brk`/`mmap` 等 syscall 通过此指针修改页表；`0` 表示无）。
+    /// 两架构通用的用户地址空间编号。0 表示无，复制编号不会延长生命期，禁止解引用。
     pub user_aspace_ptr: usize,
     /// 初始 program break（堆尾虚拟地址，与 `brk(0)` 初值一致）。
     pub brk_start: usize,

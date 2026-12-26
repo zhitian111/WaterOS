@@ -52,3 +52,13 @@ pub fn mark_active(handle : usize, cpu : impl_common::CpuId) {
 pub fn mark_inactive(handle : usize, cpu : impl_common::CpuId) {
     UserAddressSpace::mark_inactive(handle, cpu)
 }
+
+/// 为组件自检创建独占的临时地址空间。闭包返回时撤销句柄，调用方不得继续使用它。
+#[cfg(feature = "self_test")]
+pub fn with_test_aspace<R>(f : impl FnOnce(usize) -> R) -> R {
+    let space = ActiveAddressSpace::new().expect("self-test requires a temporary address space");
+    let handle = UserAddressSpace::into_handle(space).expect("self-test requires an MM handle");
+    let result = f(handle);
+    UserAddressSpace::destroy(handle);
+    result
+}

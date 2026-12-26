@@ -1,70 +1,55 @@
-//! 句柄由内核发布，handle == 0 表示未绑定。所有非零值都必须来自同一页表后端的
-//! into_handle，不能接受用户输入的地址。页面释放后保留已销毁标志，拒绝过期句柄。
+//! 进程、TCB、用户访问和 procfs 传递的是可过期编号，0 表示未绑定。
+//! 表锁串行化发布、借用和 CPU 记账。写者持有控制块直到 TLB 通知完成，
+//! 页表写回、附属资源回收和 shootdown 均在表锁与地址空间锁外完成。
 
+mod registry;
+
+use self::registry::{HandleSequence, Registry, SpaceSlot};
 use crate::tlb::request_tlb_shootdown_targets;
 use crate::{AddressSpace, PageTable};
+use alloc::sync::Arc;
 use api_v0::addr::VirtAddr;
 use api_v0::address_space::AddressSpaceOps;
 use api_v0::error::{MmError, MmResult};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use wateros_base::sync::MultiprocessorSafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
+use platform::arch::{interrupt, paging};
+use wateros_base::cpu::{CpuId, CpuMask};
 
-/// 用同一个锁串行化地址翻译、VMA 状态与销毁。
+static HANDLES : HandleSequence = HandleSequence::new();
+static SPACES : spin::Mutex<Registry> = spin::Mutex::new(Registry::new());
+
+/// 调度器在关中断且持调度锁时也会访问该表。锁内不能取地址空间锁、
+/// 调用调度器或析构最后一个 Arc。将摘下的引用作为返回值交给锁外调用方。
+fn with_registry<R>(f : impl FnOnce(&mut Registry) -> R) -> R {
+    let state = interrupt::read_global_interrupt_state().expect("MM requires local IRQ state");
+    interrupt::disable_global_interrupt().expect("MM requires local IRQ masking");
+    let result = f(&mut SPACES.lock());
+    interrupt::restore_global_interrupt_state(state).expect("MM requires local IRQ restoration");
+    result
+}
+
+/// 注册表和需要 TLB 失效的操作共同持有控制块。仅普通访问的代码（例如 procfs）
+/// 只借内层槽位，不能在文件系统等调用方的锁上下文中接手回收、写回与 shootdown。
 pub struct UserAddressSpaceCell<P : PageTable> {
-    /// 用户页表及其 VMA/帧状态，所有修改通过该锁串行化。
-    inner : MultiprocessorSafeCell<AddressSpace<P>>,
-    /// 是否已经进入销毁流程；置位后拒绝新的页表访问。
-    dropped : AtomicBool,
-    /// 所有可能缓存该 ASID TLB 项的 hart；ASID 有效期间只增不减。
+    handle : usize,
+    inner : Arc<SpaceSlot<AddressSpace<P>>>,
+    /// 所有可能缓存该 ASID TLB 项的 CPU，与注册表中当前运行的 CPU 集分开记账。
     tlb_cpus : AtomicU64,
     token : usize,
 }
 
-impl<P : PageTable> UserAddressSpaceCell<P> {
-    fn new(aspace : AddressSpace<P>) -> Self {
-        let token = aspace.satp_value();
-        Self { inner : MultiprocessorSafeCell::new(aspace),
-               dropped : AtomicBool::new(false),
-               tlb_cpus : AtomicU64::new(0),
-               token }
-    }
-
-    fn is_dropped(&self) -> bool {
-        self.dropped
-            .load(Ordering::Acquire)
-    }
-
-    fn mark_dropped(&self) -> bool {
-        !self.dropped
-             .swap(true, Ordering::AcqRel)
-    }
-
-    /// 发布尚未调度的用户空间，返回内核内部使用的不透明句柄。
-    pub fn into_handle(aspace : AddressSpace<P>) -> usize {
-        alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Self::new(aspace))) as usize
-    }
-
-    // SAFETY: 句柄只能来自同一实现的 into_handle。即便销毁页表也不会释放这个 cell。
-    unsafe fn cell(handle : usize) -> Option<&'static Self> {
-        (handle != 0).then(|| unsafe { &*(handle as *const Self) })
-    }
-
-    /// 销毁页表并回收 ASID。远端确认失败时隔离该编号，防止下一地址空间复用。
-    pub fn destroy(handle : usize) {
-        let Some(cell) = (unsafe { Self::cell(handle) }) else {
-            return;
-        };
-        if !cell.mark_dropped() {
-            return;
-        }
-        let cached = cell.tlb_cpus
-                         .swap(0, Ordering::AcqRel);
-        let asid = cell.inner
-                       .exclusive_access()
-                       .destroy_and_take_asid();
+impl<P : PageTable> Drop for UserAddressSpaceCell<P> {
+    fn drop(&mut self) {
+        // 最后一个运行 CPU 已离开，写者已完成通知。take 只等待进入闭包的读者，
+        // 在以下清理操作前释放地址空间锁。只有本析构入口可取出页表。
+        let mut space = self.inner
+                            .take()
+                            .expect("address space reclaimed twice");
+        api_v0::user_aspace_lifecycle::release_address_space_attachments(self.handle);
+        let asid = space.destroy_and_take_asid();
         if asid != P::KERNEL_ASID {
-            P::flush_cached_asid(cell.token);
-            if request_tlb_shootdown_targets(wateros_base::cpu::CpuMask::from_bits(cached)) {
+            P::flush_cached_asid(self.token);
+            if self.request_tlb_shootdown() {
                 P::release_asid(asid);
             } else {
                 log::warn!("[tlb] retiring ASID {} because shootdown did not complete",
@@ -72,29 +57,59 @@ impl<P : PageTable> UserAddressSpaceCell<P> {
             }
         }
     }
+}
 
-    /// 记录可能缓存转换的 CPU，首次使用时执行架构要求的本地失效。
-    pub fn mark_active(handle : usize, cpu : wateros_base::cpu::CpuId) {
-        let Some(cell) = (unsafe { Self::cell(handle) }) else {
-            return;
-        };
-        if cell.is_dropped() || cpu.raw() >= u64::BITS as usize {
+impl<P : PageTable> UserAddressSpaceCell<P> {
+    /// 发布新空间，返回不复用的内核句柄。编号耗尽时未发布的地址空间由调用栈回收。
+    pub fn into_handle(aspace : AddressSpace<P>) -> MmResult<usize> {
+        let handle = HANDLES.next()
+                            .ok_or(MmError::OutOfMemory)?;
+        let cell = Arc::new(Self { handle,
+                                   token : aspace.satp_value(),
+                                   inner : Arc::new(SpaceSlot::new(aspace)),
+                                   tlb_cpus : AtomicU64::new(0) });
+        with_registry(|spaces| spaces.publish(handle, cell));
+        Ok(handle)
+    }
+
+    fn acquire(handle : usize) -> MmResult<Arc<Self>> {
+        with_registry(|spaces| spaces.acquire(handle)).ok_or(MmError::InvalidAddress)
+    }
+
+    /// 立即拒绝新借用。尚有 CPU 使用时，最后的 leave 负责摘表。
+    pub fn destroy(handle : usize) { drop(with_registry(|spaces| spaces.retire::<Self>(handle))); }
+
+    /// 调度器持锁时只记账并在首次使用时失效本地旧转换。
+    pub fn mark_active(handle : usize, cpu : CpuId) {
+        if cpu.raw() >= u64::BITS as usize {
             return;
         }
-        let cpu_bit = 1u64 << cpu.raw();
-        let previous = cell.tlb_cpus
-                           .fetch_or(cpu_bit, Ordering::AcqRel);
-        if previous & cpu_bit == 0 {
-            // 首次在本 hart 使用该 ASID：清除可能由复用遗留的项，同时使页表构造
-            // 写入先于后续地址翻译可见。
+        let bit = 1u64 << cpu.raw();
+        let Some(cell) = with_registry(|spaces| spaces.enter::<Self>(handle, bit)) else {
+            return;
+        };
+        if cell.tlb_cpus
+               .fetch_or(bit, Ordering::AcqRel) &
+           bit ==
+           0
+        {
             P::flush_cached_asid(cell.token);
         }
     }
 
-    /// 离开地址空间不保证本地缓存已清空，因此不缩小 shootdown 目标集合。
-    pub fn mark_inactive(_handle : usize, _cpu : wateros_base::cpu::CpuId) {
-        // 页表切换不再全量刷新后，hart 离开地址空间并不代表其 TLB 中已无该 ASID。
-        // 该位保持到地址空间销毁，保证页表修改与 ASID 回收会通知所有缓存 hart。
+    /// 切栈或 exec 更新完成后由本 CPU 在调度锁外调用。LoongArch 的用户 trap
+    /// 仍可能沿用用户 PGDL，必须先切回常驻内核页表，才可交出最后一个活动引用。
+    pub fn mark_inactive(handle : usize, cpu : CpuId) {
+        if cpu.raw() >= u64::BITS as usize {
+            return;
+        }
+        let kernel = api_v0::kernel_satp::get();
+        if !platform::arch::trap::user_trap_requires_kernel_address_space() &&
+           paging::active_address_space_token() != kernel
+        {
+            paging::activate_address_space_token_and_flush(kernel);
+        }
+        drop(with_registry(|spaces| spaces.leave::<Self>(handle, 1u64 << cpu.raw())));
     }
 
     /// 在地址空间锁内构造只读映射快照。
@@ -106,61 +121,53 @@ impl<P : PageTable> UserAddressSpaceCell<P> {
         })
     }
 
-    fn request_tlb_shootdown(handle : usize) {
-        let cached = unsafe { Self::cell(handle) }.map(|cell| {
-                                                      cell.tlb_cpus
-                                                          .load(Ordering::Acquire)
-                                                  })
-                                                  .unwrap_or(0);
-        let _ = request_tlb_shootdown_targets(wateros_base::cpu::CpuMask::from_bits(cached));
+
+    fn request_tlb_shootdown(&self) -> bool {
+        request_tlb_shootdown_targets(CpuMask::from_bits(self.tlb_cpus
+                                                             .load(Ordering::Acquire)))
     }
 
-    #[inline]
-    /// 在有效用户地址空间上执行 `f`；`handle == 0` 返回 [`MmError::InvalidAddress`]。
+    fn access<R>(&self, f : impl FnOnce(&mut AddressSpace<P>) -> MmResult<R>) -> MmResult<R> {
+        self.inner
+            .access(f)
+            .ok_or(MmError::InvalidAddress)?
+    }
+
+    /// 在有效空间上执行闭包。未绑定、已注销和后端不符的句柄均返回 InvalidAddress。
     pub fn with_user_aspace_mut<R>(handle : usize,
                                    f : impl FnOnce(&mut AddressSpace<P>) -> MmResult<R>)
                                    -> MmResult<R> {
-        let cell = unsafe { Self::cell(handle) }.ok_or(MmError::InvalidAddress)?;
-        if cell.is_dropped() {
-            return Err(MmError::InvalidAddress);
-        }
-        let mut guard = cell.inner
-                            .exclusive_access();
-        if cell.is_dropped() {
-            return Err(MmError::InvalidAddress);
-        }
-        f(&mut guard)
+        // 表锁内从控制块借出槽位，临时控制块引用也在此处归还。注册表仍持有
+        // 一份强引用，故此处不能成为最后一次析构。离开表锁后才能取地址空间锁。
+        let slot = with_registry(|spaces| {
+                       spaces.acquire::<Self>(handle)
+                             .map(|cell| cell.inner.clone())
+                   }).ok_or(MmError::InvalidAddress)?;
+        slot.access(f)
+            .ok_or(MmError::InvalidAddress)?
     }
 
     /// 即使闭包返回错误也刷新全部翻译。
     pub fn with_user_aspace_mut_and_flush<R>(handle : usize,
                                              f : impl FnOnce(&mut AddressSpace<P>) -> MmResult<R>)
                                              -> MmResult<R> {
-        let result = Self::with_user_aspace_mut(handle, f);
-        platform::arch::paging::flush_tlb_local(platform::arch::paging::TlbFlushRange::All);
-        Self::request_tlb_shootdown(handle);
-        result
+        Self::with_user_aspace_mut_and_flush_if_changed(handle, |aspace| {
+            f(aspace).map(|result| (result, true))
+        })
     }
 
-    /// 执行 `f`，仅在它报告 PTE 发生变化时失效地址空间。
-    /// 错误仍保留保守刷新，因为 `f` 可能先修改了前面的 PTE，之后才发现后续页非法。
+    /// 错误仍保留保守刷新，因为闭包可能先修改了前面的 PTE，之后才发现后续页非法。
     pub fn with_user_aspace_mut_and_flush_if_changed<R>(handle : usize,
                                                         f : impl FnOnce(&mut AddressSpace<P>)
                                                                -> MmResult<(R, bool)>)
                                                         -> MmResult<R> {
-        match Self::with_user_aspace_mut(handle, f) {
-            Ok((value, false)) => Ok(value),
-            Ok((value, true)) => {
-                platform::arch::paging::flush_tlb_local(platform::arch::paging::TlbFlushRange::All);
-                Self::request_tlb_shootdown(handle);
-                Ok(value)
-            }
-            Err(error) => {
-                platform::arch::paging::flush_tlb_local(platform::arch::paging::TlbFlushRange::All);
-                Self::request_tlb_shootdown(handle);
-                Err(error)
-            }
+        let cell = Self::acquire(handle)?;
+        let result = cell.access(f);
+        if !matches!(result, Ok((_, false))) {
+            paging::flush_tlb_local(paging::TlbFlushRange::All);
+            cell.request_tlb_shootdown();
         }
+        result.map(|(value, _)| value)
     }
 
     /// 执行 `f`，始终在本地失效故障页；仅在 `f` 报告 PTE 变化时通知其它 CPU。
@@ -171,12 +178,11 @@ impl<P : PageTable> UserAddressSpaceCell<P> {
                                                   f : impl FnOnce(&mut AddressSpace<P>)
                                                          -> MmResult<(R, bool)>)
                                                   -> MmResult<R> {
-        let (value, changed) = Self::with_user_aspace_mut(handle, f)?;
-        platform::arch::paging::flush_tlb_local(
-        platform::arch::paging::TlbFlushRange::Page { addr: page },
-    );
+        let cell = Self::acquire(handle)?;
+        let (value, changed) = cell.access(f)?;
+        paging::flush_tlb_local(paging::TlbFlushRange::Page { addr : page });
         if changed {
-            Self::request_tlb_shootdown(handle);
+            cell.request_tlb_shootdown();
         }
         Ok(value)
     }
@@ -188,7 +194,7 @@ impl<P : PageTable> UserAddressSpaceCell<P> {
         }
         let child = Self::with_user_aspace_mut_and_flush(handle, |parent| parent.fork_cow())?;
         let token = child.satp_value();
-        Ok((Self::into_handle(child), token))
+        Ok((Self::into_handle(child)?, token))
     }
 
     /// 其他 CPU 已经解决 COW 时，调用 CPU 可能仍持有只读转换。此时只需本地刷新。
@@ -202,5 +208,49 @@ impl<P : PageTable> UserAddressSpaceCell<P> {
                                        .is_some_and(|perm| perm.user() && perm.writable());
             Ok((changed || stale_writable, changed))
         })
+    }
+}
+
+#[cfg(feature = "self_test")]
+impl<P : PageTable> UserAddressSpaceCell<P> {
+    /// 启动期运行，要求已安装页表和调度器，期间没有并行发布其它用户映像。
+    pub fn test_lifetime() {
+        let cpu = platform::arch::cpu::current_cpu_id();
+        let count = || with_registry(|spaces| spaces.len());
+        let initial = count();
+        let mut stale = 0;
+        for _ in 0..16 {
+            let space = AddressSpace::new().expect("address-space self-test allocation");
+            let parent = Self::into_handle(space).expect("address-space self-test publish");
+            let (child, token) =
+                Self::fork_user_aspace(parent).expect("address-space self-test fork");
+            assert_eq!(count(), initial + 2);
+            assert!(Self::acquire(stale).is_err());
+            let writer = Self::acquire(child).expect("live child handle");
+            let delayed = writer.inner.clone();
+            let weak = Arc::downgrade(&writer);
+            Self::mark_active(child, cpu);
+            Self::destroy(child);
+            Self::destroy(child);
+            assert!(matches!(Self::snapshot_user_mappings(child),
+                             Err(MmError::InvalidAddress)));
+            assert_eq!(count(), initial + 2);
+            Self::mark_inactive(child, cpu);
+            assert_eq!(count(), initial + 1);
+            assert_eq!(writer.access(|a| Ok(a.satp_value())),
+                       Ok(token));
+            drop(writer);
+            assert!(delayed.access(|_| ())
+                           .is_none());
+            assert!(weak.upgrade()
+                        .is_none());
+            let owner = Arc::downgrade(&Self::acquire(parent).expect("live parent handle"));
+            Self::destroy(parent);
+            assert!(owner.upgrade()
+                         .is_none());
+            assert_eq!(count(), initial);
+            stale = child;
+        }
+        log::info!("[mm] address-space lifetime: 16 rounds, live handles back to {initial}");
     }
 }

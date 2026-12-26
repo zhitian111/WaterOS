@@ -51,7 +51,10 @@ TCB 内的 `task_cx`。远端此时不能强制终止旧任务，唤醒或改派
 也走此入口，避免丢失已经等待 `TaskExit` 的线程。首次切入用户、内核或 idle 任务时，
 [runtime](../../../src/runtime.rs) 负责执行相同的收尾。
 
-`set_current_task` 在地址空间变化时通知 MM leave/enter，用于 TLB shootdown 目标集合。任何绕过它更新 CPU current 的新路径都会造成地址空间销毁或 TLB 跟踪错误。
+`set_current_task` 与 `execve_current` 在地址空间变化时先暂存本 CPU 的旧句柄，并在调度锁内通知 MM enter 新句柄。
+切栈后的 `publish_deferred` 或 exec 更新后，由当前 CPU 在调度锁外、恢复中断前调用
+`finish_aspace_leave`。该路径可能切回内核页表、拆除最后一份用户映射并重新访问调度器。
+新切换路径须维持每 CPU 一次登记、一次交还，参见[句柄生命周期](../../../../wateros-mm/mm-impl/common/README.md#地址空间句柄的生命周期)。
 
 ### 为什么切换后要重读 CPU 编号
 

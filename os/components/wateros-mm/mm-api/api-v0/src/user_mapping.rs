@@ -48,7 +48,7 @@ pub struct UserMappingSnapshot {
     pub kind : UserMappingKind,
 }
 
-/// 活动 MM 注册的快照函数。实参为内核不透明地址空间指针，回调必须在内部完成同步并返回独立副本。
+/// 活动 MM 注册的快照函数。实参为内核不透明地址空间编号，回调必须在内部完成同步并返回独立副本。
 pub type SnapshotUserMappingsFn = fn(usize) -> MmResult<Vec<UserMappingSnapshot>>;
 
 /// 当前快照提供者；未注册时公开接口返回 `Unsupported`，而不是空快照以免伪装为无映射。

@@ -245,7 +245,7 @@ fn load<P : ElfTarget>(image : Image<'_>) -> Result<LoadedElf, LoadElfError> {
                       .checked_add(image.header.phoff)
                       .ok_or(LoadElfError::Parse)?;
     let satp = space.satp_value();
-    let user_aspace_ptr = UserAddressSpaceCell::into_handle(space);
+    let user_aspace_ptr = UserAddressSpaceCell::into_handle(space)?;
     runtime::logging::trace!("[elf-load] loaded ELF entry={:#x} token={:#x} image=[{:#x},{:#x})",
                              entry_pc,
                              satp,

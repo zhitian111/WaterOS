@@ -85,7 +85,7 @@ impl BitOrAssign for CloneFlags {
 pub struct AddressSpaceRef {
     // 架构相关硬件 token（RISC-V satp / LoongArch PGDL+ASID）
     token : AddressSpaceHandle,
-    // 内核态指向页表对象的指针（软件视角）
+    // MM 发布的不透明编号，复制快照不会延长使用期。
     user_aspace_ptr : usize,
 }
 

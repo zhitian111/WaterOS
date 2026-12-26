@@ -133,6 +133,7 @@ pub fn execve_current(entry_pc : usize,
                                  stack_info,
                                  cpu::current_cpu_id())
     });
+    crate::dispatch::finish_aspace_leave(cpu::current_cpu_id());
 }
 
 /// 只摘除调度器已确认离开内核栈的非 leader 成员。

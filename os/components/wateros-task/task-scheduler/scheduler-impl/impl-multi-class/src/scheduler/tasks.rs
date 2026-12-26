@@ -105,7 +105,7 @@ impl MultiClassScheduler {
         let cpu = &mut self.cpu_states[cpu_id.raw()];
         let previous_aspace = cpu.current_aspace();
         if previous_aspace != user_aspace_ptr {
-            mm_api::user_aspace_lifecycle::notify_aspace_cpu_leave(previous_aspace, cpu_id);
+            crate::dispatch::defer_aspace_leave(previous_aspace, cpu_id);
             mm_api::user_aspace_lifecycle::notify_aspace_cpu_enter(user_aspace_ptr, cpu_id);
             cpu.set_current_aspace(user_aspace_ptr);
         }

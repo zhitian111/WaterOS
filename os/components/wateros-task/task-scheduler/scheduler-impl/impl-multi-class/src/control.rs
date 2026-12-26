@@ -1,6 +1,6 @@
 //! 任务和 CPU 查询、trap 现场、调度策略与亲和性设置。
 //!
-//! 当前任务标识、地址空间指针和 tick 的原子镜像可在等待条件回调内读取。
+//! 当前任务标识、地址空间编号和 tick 的原子镜像可在等待条件回调内读取。
 //! 完整快照和策略变更会获取调度器锁，不能从同一临界区内调用。
 
 use alloc::vec::Vec;
@@ -24,7 +24,7 @@ pub fn current_task_id() -> Option<TaskId> {
     (task_id != NO_CURRENT_TASK).then_some(task_id)
 }
 
-/// 当前运行任务的用户地址空间指针；内核任务或尚未发布时返回 0。
+/// 当前运行任务的用户地址空间编号；内核任务或尚未发布时返回 0。
 ///
 /// 只读取 scheduler 统一发布的 per-CPU 镜像，不构造完整 `TaskSnapshot`。
 pub fn current_task_user_aspace_ptr() -> usize {

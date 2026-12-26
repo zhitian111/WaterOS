@@ -1,6 +1,6 @@
-//! 用户地址空间在任务退出时的释放钩子（由 mm-impl 注册，task 在 `exit` 时调用）。
+//! 进程所有权和调度 CPU 的生命周期钩子。句柄为 MM 发布的编号，0 表示无用户空间。
 
-/// 释放 `user_aspace_ptr` 指向的用户页表与映射帧；指针只在内核内部有效，回调实现负责其具体类型转换。
+/// 注销用户地址空间。控制块须保留到最后一个 CPU 和在途访问者离开。
 pub type DropUserAspaceFn = fn(usize);
 /// 调度器在 CPU 开始或停止使用地址空间时调用的通知钩子，用于维护 SMP 活跃 CPU 集。
 pub type AspaceCpuHook = fn(usize, base::cpu::CpuId);
@@ -17,7 +17,7 @@ pub fn register_drop_user_aspace_hook(f: DropUserAspaceFn) {
     *DROP_USER_ASPACE.lock() = Some(f);
 }
 
-/// 任务 `exit` 路径调用：立即释放地址空间（子进程、busybox、被 kill 的任务均走此路径）。
+/// 最后一个进程所有者在 exec、回收或创建回滚时调用，须在进程表锁外执行。
 pub fn drop_user_aspace_on_task_exit(aspace_ptr: usize) {
     if aspace_ptr == 0 {
         return;
@@ -35,14 +35,30 @@ pub fn register_aspace_cpu_hooks(enter: AspaceCpuHook, leave: AspaceCpuHook) {
     *ASPACE_CPU_LEAVE.lock() = Some(leave);
 }
 
-/// 通知指定 CPU 即将使用该地址空间；零指针表示内核地址空间，不触发用户页表记账。
+/// 通知指定 CPU 即将使用该地址空间。可在调度锁内执行，不得回调调度器。
 pub fn notify_aspace_cpu_enter(aspace_ptr: usize, cpu: base::cpu::CpuId) {
     if aspace_ptr == 0 { return; }
-    if let Some(f) = *ASPACE_CPU_ENTER.lock() { f(aspace_ptr, cpu); }
+    let hook = *ASPACE_CPU_ENTER.lock();
+    if let Some(f) = hook { f(aspace_ptr, cpu); }
 }
 
-/// 通知指定 CPU 不再使用该地址空间；必须与 enter 在调度/切换边界成对出现以保证 shootdown 正确。
+/// 本 CPU 切栈或 exec 完成后调用。回调可能释放最后一份页表并发起跨核失效，必须在调度锁外执行。
 pub fn notify_aspace_cpu_leave(aspace_ptr: usize, cpu: base::cpu::CpuId) {
     if aspace_ptr == 0 { return; }
-    if let Some(f) = *ASPACE_CPU_LEAVE.lock() { f(aspace_ptr, cpu); }
+    let hook = *ASPACE_CPU_LEAVE.lock();
+    if let Some(f) = hook { f(aspace_ptr, cpu); }
+}
+
+static RELEASE_ATTACHMENTS: spin::Once<fn(usize)> = spin::Once::new();
+
+/// 首次建立外部映射前注册资源释放回调。回调不可再借用该句柄。
+pub fn register_address_space_cleanup(cleanup: fn(usize)) {
+    RELEASE_ATTACHMENTS.call_once(|| cleanup);
+}
+
+/// 仅由 MM 在最后一次访问结束后、拆除页表前调用，调用时不持有任何 MM 锁。
+pub fn release_address_space_attachments(handle: usize) {
+    if let Some(cleanup) = RELEASE_ATTACHMENTS.get() {
+        cleanup(handle);
+    }
 }

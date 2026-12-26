@@ -13,7 +13,7 @@ pub struct TaskTrapSnapshot {
     pub user_pc : usize,
     /// trap 发生或恢复时关联的用户态 SP。
     pub user_sp : usize,
-    /// trap 发生或恢复时关联的用户态地址空间指针。
+    /// trap 发生或恢复时关联的用户态地址空间编号。
     pub user_aspace_ptr : usize,
     /// fault 地址或架构提供的附加 trap 值。
     pub fault_addr : usize,
@@ -108,7 +108,7 @@ pub struct TaskSnapshot {
     pub last_cpu_id : Option<CpuId>,
     /// CPU 亲和性掩码。
     pub affinity : CpuMask,
-    /// 用户地址空间指针（内核任务为 0）。
+    /// 用户地址空间编号（内核任务为 0）。
     pub user_aspace_ptr : usize,
     /// ELF 装载器记录的主程序映像区间；内核任务为 `None`。
     pub user_image : Option<UserImageInfo>,

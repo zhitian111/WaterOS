@@ -51,7 +51,7 @@ task_for_thread: TID -> TaskId
 留给父进程 wait，只有 `detach_waited_child` 可消费。它在锁内合并子树 CPU 用量，并返回持有 PCB 的
 `RetiredProcess`。`into_task_ids` 在锁外取出剩余 TCB 编号并释放 PCB。未发布的 fork 子进程
 回滚时直接在锁外丢弃 `RetiredProcess`，不会给父进程记账。最后一个地址空间强引用释放时
-才进入 [MM 与 IPC 清理](src/address_space.rs)。
+才由 [AddressSpaceOwner](src/address_space.rs) 注销 MM 句柄。MM 在所有 CPU 和在途访问离开后清理 SHM 附件并拆除页表。
 
 `exec_in_progress` 阻止 exec 清理线程组时注册新 member。进程 I/O 计数使用 PCB 内 `Arc<ProcessIoCounters>`，fork 新建、线程共享；每 CPU cache 只减少热路径 registry 查找，不能成为计数所有者。
 

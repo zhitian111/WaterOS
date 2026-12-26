@@ -48,7 +48,7 @@ pub struct UserTask {
     address_space : Option<AddressSpaceHandle>,
     image : Option<UserImageInfo>,
     stack : Option<UserStack>,
-    ///用户页表对象指针
+    /// MM 发布的非持有型用户地址空间编号。
     user_aspace_ptr : Option<usize>,
     /// 首次 `sret` 进入用户态时的栈指针
     initial_user_sp : Option<usize>,
@@ -103,7 +103,7 @@ impl UserTask {
     #[inline]
     pub const fn stack(&self) -> Option<UserStack> { self.stack }
 
-    /// 若已指定 Sv39 用户页表对象指针，则返回其裸地址。
+    /// 若已绑定用户地址空间，返回供 MM 查询的编号，禁止把它当作指针解引用。
     #[inline]
     pub const fn user_aspace_ptr(&self) -> Option<usize> { self.user_aspace_ptr }
 

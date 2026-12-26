@@ -5,8 +5,8 @@
 
 use arch::cpu::{self, current_cpu_id};
 use arch::task::ActiveArchTaskContext as TaskContext;
-use base::cpu::CpuMask;
-use core::sync::atomic::Ordering;
+use base::cpu::{CpuId, CpuMask};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use debug::DebugEventKind;
 use task_api::{TaskExitCode, TaskTick, TaskWaitResult, TaskWaitTarget};
 
@@ -14,6 +14,20 @@ use crate::{
     dispatch_reschedules, publish_schedule_reason, record_task_event, with_scheduler,
     InterruptGuard, ScheduleReason, SwitchPair, CURRENT_TASK_IDS, CURRENT_TICK,
 };
+
+// 调度器已选定新任务但尚未切栈时，旧 CPU 仍可能使用老页表。每个 CPU 在
+// 本地关中断的切换区间只挂起一次 leave。恢复后按实际 CPU 提交，不能用旧栈上的 CPU 号。
+static LEAVING_ASPACE : [AtomicUsize; crate::MAX_CPUS] =
+    [const { AtomicUsize::new(0) }; crate::MAX_CPUS];
+
+pub(super) fn defer_aspace_leave(handle : usize, cpu_id : CpuId) {
+    LEAVING_ASPACE[cpu_id.raw()].store(handle, Ordering::Release);
+}
+
+pub(super) fn finish_aspace_leave(cpu_id : CpuId) {
+    let handle = LEAVING_ASPACE[cpu_id.raw()].swap(0, Ordering::AcqRel);
+    mm_api::user_aspace_lifecycle::notify_aspace_cpu_leave(handle, cpu_id);
+}
 
 unsafe extern "C" {
     fn __switch(current_task_cx_ptr : *mut TaskContext, next_task_cx_ptr : *const TaskContext);
@@ -57,6 +71,7 @@ fn publish_deferred(guard : InterruptGuard) {
         scheduler.finish_switch(cpu_id);
         scheduler.take_pending_reschedule_cpus()
     });
+    finish_aspace_leave(cpu_id);
     guard.release();
     dispatch_reschedules(targets, cpu_id);
 }
