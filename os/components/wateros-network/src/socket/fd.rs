@@ -160,6 +160,8 @@ impl VfsIoHandle for TcpSocketHandle {
             .map_err(map_send_stack_err)
     }
 
+    fn poll_rescan_ticks(&self, _events : i16) -> Option<u64> { None }
+
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
         let snapshot = self.socket
                            .poll_snapshot()
@@ -234,6 +236,8 @@ impl VfsIoHandle for UdpSocketHandle {
             .send(buf)
             .map_err(map_send_stack_err)
     }
+
+    fn poll_rescan_ticks(&self, _events : i16) -> Option<u64> { None }
 
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
         let snapshot = self.socket

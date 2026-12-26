@@ -4,7 +4,7 @@ use smoltcp::iface::SocketHandle;
 use smoltcp::socket::{tcp, udp};
 use smoltcp::wire::{IpAddress, IpListenEndpoint};
 
-use super::global::{with_stack, with_stack_mut};
+use super::global::{with_stack, with_stack_if_ready, with_stack_mut};
 use super::poll::{poll, poll_socket_events};
 use super::state::NetworkStack;
 use super::tcp::{tcp_is_accept_ready, tcp_is_connected};
@@ -446,8 +446,7 @@ pub fn socket_kind(handle : SocketHandle) -> Result<SocketKind, NetworkError> {
 /// 枚举当前 TCP/UDP socket，供 `/proc/net` 等只读管理接口使用。
 pub fn network_socket_table_snapshot()
                                      -> Result<alloc::vec::Vec<NetworkSocketSnapshot>, NetworkError> {
-    with_stack_mut(NetworkError::StackUnavailable,
-                   |stack| Ok(stack.socket_table_snapshot()))
+    with_stack_if_ready(|stack| stack.socket_table_snapshot()).ok_or(NetworkError::StackUnavailable)
 }
 
 /// 将 socket 绑定到本机地址/端口。None 表示 0.0.0.0 wildcard。
@@ -471,8 +470,8 @@ pub fn socket_connect(handle : SocketHandle, ip : [u8; 4], port : u16) -> Result
 
 /// 在同一次协议栈临界区内取得 poll/read/write 所需的完整状态。
 pub fn socket_poll_snapshot(handle : SocketHandle) -> Result<SocketPollSnapshot, NetworkError> {
-    with_stack_mut(NetworkError::StackUnavailable,
-                   |stack| stack.poll_snapshot(handle))
+    // smoltcp 的查询需要可变借用，但查询本身不得使观察者反复唤醒。
+    with_stack_if_ready(|stack| stack.poll_snapshot(handle)).ok_or(NetworkError::StackUnavailable)?
 }
 
 /// 从 socket 发送数据（TCP 和已 connect 的 UDP）。

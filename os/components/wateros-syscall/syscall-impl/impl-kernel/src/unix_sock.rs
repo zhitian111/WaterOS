@@ -19,7 +19,7 @@ use vfs::api::{
 };
 use vfs::UnixStreamPairEnd;
 
-use crate::socket_block::socket_blocking_tick;
+use crate::socket_block::wait_for_socket;
 use crate::user_copy::{copy_from_user, copy_to_user, copy_to_user_progress, copy_to_user_struct};
 use crate::vfs_util::vfs_error_to_errno;
 
@@ -79,7 +79,7 @@ struct DgramInboxState {
 
 struct DgramInbox {
     state : Mutex<DgramInboxState>,
-    read_wait : task::WaitQueue,
+    read_wait : ipc::waitqueue::WaitQueue,
 }
 
 impl DgramInbox {
@@ -88,7 +88,7 @@ impl DgramInbox {
                                                     active_reservation : None,
                                                     next_reservation_id : 1,
                                                     closed : false }),
-               read_wait : task::WaitQueue::new_named("unix-dgram-read") }
+               read_wait : ipc::waitqueue::WaitQueue::new_named("unix-dgram-read") }
     }
 
     fn push(&self, packet : DgramPacket) -> Result<(), ErrNo> {
@@ -106,7 +106,7 @@ impl DgramInbox {
              .push_back(packet);
         drop(state);
         self.read_wait
-            .wake_all();
+            .wake_all_and_poll();
         Ok(())
     }
 
@@ -138,7 +138,7 @@ impl DgramInbox {
             }
             drop(state);
             let result = self.read_wait
-                             .wait_current_while(|| {
+                             .wait_interruptible_while(None, || {
                                  let state = self.state.lock();
                                  !state.closed &&
                                  (state.active_reservation
@@ -165,7 +165,7 @@ impl DgramInbox {
             .lock()
             .closed = true;
         self.read_wait
-            .wake_all();
+            .wake_all_and_poll();
     }
 }
 
@@ -231,7 +231,7 @@ impl DgramReadLease {
         drop(state);
         self.inbox
             .read_wait
-            .wake_all();
+            .wake_all_and_poll();
         Ok(finish)
     }
 }
@@ -255,7 +255,7 @@ impl Drop for DgramReadLease {
         drop(state);
         self.inbox
             .read_wait
-            .wake_all();
+            .wake_all_and_poll();
     }
 }
 
@@ -459,14 +459,19 @@ pub(crate) fn listen(sock : UnixSockRef, _backlog : usize) -> Result<(), ErrNo> 
 pub(crate) fn connect(sock : UnixSockRef, addr_ptr : usize, addrlen : usize) -> Result<(), ErrNo> {
     let addr = parse_sockaddr_un(addr_ptr, addrlen)?;
     let mut inner = sock.inner.lock();
-    match inner.sock_type {
+    let result = match inner.sock_type {
         UnixSockType::Stream => connect_stream(&mut inner, &addr.key),
         UnixSockType::Dgram => {
             inner.dgram_peer = Some(addr.key);
             inner.dgram_peer_inbox = None;
             Ok(())
         }
+    };
+    drop(inner);
+    if result.is_ok() {
+        ipc::waitqueue::IO_CHANGES.notify();
     }
+    result
 }
 
 fn connect_stream(inner : &mut UnixSockInner, key : &[u8]) -> Result<(), ErrNo> {
@@ -530,6 +535,7 @@ pub(crate) fn accept(sock : UnixSockRef, nonblocking : bool) -> Result<Box<dyn V
              .ok_or(ErrNo::EINVAL)?
     };
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         let server_end = {
             let mut bound = BOUND.lock();
             let entry = bound.get_mut(&key)
@@ -556,11 +562,7 @@ pub(crate) fn accept(sock : UnixSockRef, nonblocking : bool) -> Result<Box<dyn V
         let nonblocking = sock.inner
                               .lock()
                               .nonblocking;
-        if nonblocking {
-            return Err(ErrNo::EAGAIN);
-        }
-        let task_id = task::current_task_id().unwrap_or(0);
-        socket_blocking_tick(false, task_id)?;
+        wait_for_socket(observed, nonblocking, None)?;
     }
 }
 
@@ -847,6 +849,8 @@ impl VfsIoHandle for UnixSocketHandle {
         }
         Err(VfsError::Unsupported)
     }
+
+    fn poll_rescan_ticks(&self, _events : i16) -> Option<u64> { None }
 
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
         Ok(self.poll_snapshot(events)?.revents)

@@ -1,4 +1,4 @@
-//! 套接字暂无可订阅的对象队列，阻塞路径按 tick 复查，非阻塞立即 EAGAIN。
+//! 套接字与多路复用共享变化序号。阻塞时只等待状态发布或原始截止时间。
 
 use api_v0::ErrNo;
 use network::{stack, SocketRef};
@@ -41,12 +41,17 @@ pub(crate) fn finish_tcp_send(socket : &SocketRef, sent : usize, yield_threshold
     }
 }
 
-pub(crate) fn socket_blocking_tick(nonblocking : bool, task_id : usize) -> Result<(), ErrNo> {
-    if nonblocking {
+/// 观察必须早于本次操作。等待时不能持有套接字或文件表锁。
+pub(crate) fn wait_for_socket(observed : ipc::waitqueue::Observation,
+                              nonblocking : bool,
+                              timeout : Option<u64>)
+                              -> Result<(), ErrNo> {
+    if nonblocking || timeout == Some(0) {
         return Err(ErrNo::EAGAIN);
     }
-    if ipc::waitqueue::sleep_interruptible_for_ticks(task_id, 1) ==
-       task::TaskWaitResult::Interrupted
+    let task_id = task::current_task_id().ok_or(ErrNo::ESRCH)?;
+    if ipc::signal::has_interrupting_signal(task_id).unwrap_or(false) ||
+       observed.wait(timeout) == task::TaskWaitResult::Interrupted
     {
         return Err(ErrNo::EINTR);
     }

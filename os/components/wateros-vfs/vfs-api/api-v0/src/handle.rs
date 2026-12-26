@@ -628,6 +628,13 @@ pub trait VfsIoHandle: Send + VfsHandleAny {
         Err(VfsError::Unsupported)
     }
 
+    /// 监视该对象时，在没有变化通知的情况下，多少个调度 tick 后必须重扫。
+    /// None 仅适用于状态变化会主动通知 I/O 观察者的对象；旧后端默认保守复查。
+    /// 在 OFD 锁内调用，只能读取已有状态，不能阻塞或进入调度器。
+    fn poll_rescan_ticks(&self, _events: i16) -> Option<u64> {
+        Some(1)
+    }
+
     /// 非阻塞读取事件状态，不消费事件。默认沿用现有 poll 就绪位。
     fn poll_snapshot(&mut self, events: i16) -> VfsResult<VfsPollSnapshot> {
         self.poll_revents(events).map(|revents| VfsPollSnapshot {

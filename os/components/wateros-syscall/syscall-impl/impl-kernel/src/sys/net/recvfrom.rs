@@ -7,7 +7,7 @@ use api_v0::UserRet;
 use network::{SocketKind, SocketReceiveLease, SocketRecvError, SocketRecvFinish};
 
 use crate::fallible_buf::SYSCALL_IO_MAX;
-use crate::socket_block::socket_blocking_tick;
+use crate::socket_block::wait_for_socket;
 use crate::socket_fd;
 use crate::user_copy::copy_to_user_progress;
 use super::address::AddressOutput;
@@ -120,8 +120,8 @@ fn receive_blocking(socket : &network::SocketRef,
                     max_len : usize,
                     nonblocking : bool)
                     -> Result<Option<SocketReceiveLease>, ErrNo> {
-    let task_id = task::current_task_id().unwrap_or(0);
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         drive_network_stack();
         match socket.prepare_receive(max_len) {
             Ok(lease) => return Ok(Some(lease)),
@@ -129,7 +129,7 @@ fn receive_blocking(socket : &network::SocketRef,
             Err(SocketRecvError::Busy | SocketRecvError::Empty) => {}
             Err(error) => return Err(recv_error_to_errno(error)),
         }
-        socket_blocking_tick(nonblocking, task_id)?;
+        wait_for_socket(observed, nonblocking, None)?;
     }
 }
 

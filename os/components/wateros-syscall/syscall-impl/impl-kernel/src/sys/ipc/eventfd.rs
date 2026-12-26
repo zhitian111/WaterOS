@@ -108,7 +108,7 @@ impl EventFdState {
         }
         inner.read_reservation = None;
         drop(inner);
-        self.wait.wake_all();
+        self.wait.wake_all_and_poll();
         Ok(())
     }
 
@@ -119,7 +119,7 @@ impl EventFdState {
         {
             inner.read_reservation = None;
             drop(inner);
-            self.wait.wake_all();
+            self.wait.wake_all_and_poll();
         }
     }
 
@@ -149,7 +149,7 @@ impl EventFdState {
 
 impl Drop for EventFdState {
     fn drop(&mut self) {
-        self.wait.wake_all();
+        self.wait.wake_all_and_poll();
         let _ = self.wait
                     .try_release_empty();
     }
@@ -211,7 +211,7 @@ impl VfsIoHandle for EventFdHandle {
                     drop(inner);
                     self.state
                         .wait
-                        .wake_all();
+                        .wake_all_and_poll();
                     return Ok(8);
                 }
                 if inner.nonblocking {
@@ -253,6 +253,8 @@ impl VfsIoHandle for EventFdHandle {
                            semaphore:
                                self.semaphore }))
     }
+
+    fn poll_rescan_ticks(&self, _events : i16) -> Option<u64> { None }
 
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
         Ok(self.state

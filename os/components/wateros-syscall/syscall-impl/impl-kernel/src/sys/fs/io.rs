@@ -3,7 +3,7 @@
 extern crate alloc;
 use crate::fallible_buf::{try_kbuf, SYSCALL_IO_MAX};
 use crate::socket_block::drive_network_stack;
-use crate::socket_block::socket_blocking_tick;
+use crate::socket_block::wait_for_socket;
 use crate::socket_fd;
 use crate::user_copy::UserIoVec;
 use crate::user_copy::{
@@ -65,14 +65,13 @@ pub(crate) fn sys_read(args : SyscallArgs) -> UserRet {
 fn acquire_read_lease(fd_lease : &vfs::fd::FdIoLease,
                       transfer_len : usize)
                       -> Result<Box<dyn VfsReadLease>, ErrNo> {
-    let socket_wait = socket_fd::lookup_lease(fd_lease).map(|socket| {
-                          (socket_fd::is_nonblocking_socket(&socket),
-                           task::current_task_id().unwrap_or(0))
-                      });
+    let socket = socket_fd::lookup_lease(fd_lease);
     let lease = loop {
-        if socket_wait.is_some() {
+        let socket_wait = socket.as_ref().map(|socket| {
+            let observed = ipc::waitqueue::IO_CHANGES.observe();
             drive_network_stack();
-        }
+            (observed, socket_fd::is_nonblocking_socket(socket))
+        });
         let prepared = match fd_lease.prepare_read(transfer_len) {
             Ok(prepared) => prepared,
             Err(VfsError::Busy) => {
@@ -90,9 +89,10 @@ fn acquire_read_lease(fd_lease : &vfs::fd::FdIoLease,
     Ok(lease)
 }
 
-fn wait_for_read_retry(socket_wait : Option<(bool, usize)>) -> Result<(), ErrNo> {
-    if let Some((nonblocking, task_id)) = socket_wait {
-        socket_blocking_tick(nonblocking, task_id)
+fn wait_for_read_retry(socket_wait : Option<(ipc::waitqueue::Observation, bool)>)
+                       -> Result<(), ErrNo> {
+    if let Some((observed, nonblocking)) = socket_wait {
+        wait_for_socket(observed, nonblocking, None)
     } else {
         task::yield_now();
         Ok(())

@@ -7,7 +7,7 @@ use api_v0::SyscallArgs;
 use api_v0::UserRet;
 use network::{Ipv4Endpoint, SocketConnectError, SocketKind, SocketRef, SocketState};
 
-use crate::socket_block::socket_blocking_tick;
+use crate::socket_block::wait_for_socket;
 use crate::socket_fd;
 use crate::user_copy::copy_from_user_struct;
 
@@ -77,8 +77,9 @@ pub(crate) fn sys_connect(args : SyscallArgs) -> UserRet {
 }
 
 fn wait_connected(socket : &SocketRef) -> UserRet {
-    let task_id = task::current_task_id().unwrap_or(0);
-    for _ in 0..TCP_CONNECT_WAIT_TICKS {
+    let end = task::current_tick().saturating_add(TCP_CONNECT_WAIT_TICKS as u64);
+    loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         drive_network_stack();
         let snapshot = match socket.poll_snapshot() {
             Ok(snapshot) => snapshot,
@@ -94,9 +95,12 @@ fn wait_connected(socket : &SocketRef) -> UserRet {
             };
             return UserRet::from_error(errno);
         }
-        if let Err(errno) = socket_blocking_tick(false, task_id) {
+        let ticks = end.saturating_sub(task::current_tick());
+        if ticks == 0 {
+            return UserRet::from_error(ErrNo::ETIMEDOUT);
+        }
+        if let Err(errno) = wait_for_socket(observed, false, Some(ticks)) {
             return UserRet::from_error(errno);
         }
     }
-    UserRet::from_error(ErrNo::ETIMEDOUT)
 }

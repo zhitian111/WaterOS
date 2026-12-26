@@ -17,7 +17,7 @@ VFS；AF_UNIX 目前由 impl-kernel 根目录的 `unix_sock.rs` 维护地址绑�
 | `sendmsg.rs` | iovec、mmsg、flags 和当前 ancillary 子集 |
 | `sockname.rs` / `sockopt.rs` / `shutdown.rs` | 查询、option、半关闭 |
 | `../../socket_fd.rs` | fd handle 到 `SocketRef`、共享 status flags |
-| `../../socket_block.rs` | NONBLOCK/EINTR/tick sleep 的统一重试 |
+| `../../socket_block.rs` | 非阻塞、信号打断、等待变化及超时重试 |
 | `../../unix_sock.rs` | AF_UNIX bound path、accept queue、datagram inbox |
 
 ## socket 创建与回滚
@@ -40,8 +40,10 @@ family/type/protocol 的区别对应 `EAFNOSUPPORT/EPROTONOSUPPORT/ESOCKTNOSUPPO
 
 `socket_block.rs::drive_network_stack` 统一读取平台时间和派发事件，`finish_tcp_send` 负责分段回送与让出。
 smoltcp 需要 `stack::poll/poll_socket_events` 推进状态。connect/accept/send/recv/poll 在每次条件检查前后
-按统一路径驱动网络栈；不可完成时，NONBLOCK 返回 `EAGAIN/EINPROGRESS`，阻塞模式按 tick 睡眠并检查
-signal。任何 socket/stack 锁必须在睡眠和用户复制前释放。
+驱动网络栈。不可完成时 NONBLOCK 返回 `EAGAIN/EINPROGRESS`。阻塞操作在尝试之前取得
+`IO_CHANGES` 序号，随后在锁外通过 `wait_for_socket` 可中断等待。connect 与 recvmsg
+按剩余预算而非重试次数判断超时。recvmmsg 保留最初的单调时钟截止时间。
+任何 socket/stack 锁必须在睡眠和用户复制前释放。
 
 接收是消费型操作：使用 handle read lease 或等价 reservation，复制失败不能丢 datagram/stream 数据。
 发送大缓冲分段，避免用户长度直接形成同尺寸内核分配；返回部分发送时保留已经成功的字节数。

@@ -20,19 +20,22 @@ generic64 的 libc 通过 `ppoll` 和 `pselect6` 进入 `poll_multiplex.rs`。`p
 
 ```mermaid
 flowchart TD
-    A[导入 pollfd/fd_set 和 timeout] --> B[驱动 network stack]
+    A[导入 pollfd/fd_set 和 timeout] --> B[观察 I/O 序号并驱动网络栈]
     B --> C[逐 fd 调 poll_revents]
     C --> D{ready > 0?}
     D -->|是| E[回写用户数组并返回数量]
     D -->|否| F{deadline 到期或 signal?}
     F -->|到期| G[返回 0]
     F -->|signal| H[返回 EINTR]
-    F -->|否| I[对 pipe 等可订阅对象短等待/最多一 tick]
+    F -->|否| I[锁内复查序号与信号并按最近期限等待]
     I --> B
 ```
 
-每轮完成全量扫描后，只通过临时句柄等待一个可订阅方向，最多一个 tick。没有对象可等时，
-按同一上限可中断睡眠。就绪扫描和用户复制都在调度器锁外。零超时也会完成一次扫描并
+每轮在扫描前观察 `IO_CHANGES`，扫描结束后计算调用截止时间和各后端 `poll_rescan_ticks`
+的最小值，释放所有临时租约后才等待。序号已变化时直接重扫。适用于多 fd 和空列表。
+epoll 增删改关注项、取消预留和提交交付也发布变化。管道、Unix 与网络套接字、eventfd、
+inotify 依赖通知，timerfd 加入到期时间。仅支持电平查询的旧后端默认每 tick 复查。
+就绪扫描和用户复制都在调度器锁外。零超时也会完成一次扫描并
 清除无事件的输出位。select 按 read/write/except 三个集合中的就绪位总数返回结果。
 
 ## epoll 语义

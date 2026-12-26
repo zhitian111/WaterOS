@@ -8,7 +8,7 @@ use api_v0::UserRet;
 use network::{Ipv4Endpoint, SocketKind, SocketRef, SocketSendError, SocketState};
 
 use crate::fallible_buf::{try_kbuf, SYSCALL_IO_MAX};
-use crate::socket_block::socket_blocking_tick;
+use crate::socket_block::wait_for_socket;
 use crate::socket_fd;
 use crate::user_copy::{copy_from_user, copy_from_user_struct};
 
@@ -112,8 +112,8 @@ fn send_tcp_blocking(socket : &SocketRef,
                      flags : usize)
                      -> Result<usize, ErrNo> {
     let nonblocking = socket_fd::is_nonblocking_socket(socket) || (flags & MSG_DONTWAIT) != 0;
-    let task_id = task::current_task_id().unwrap_or(0);
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         drive_network_stack();
         let snapshot = socket.poll_snapshot().map_err(|_| ErrNo::ENOTSOCK)?;
         if snapshot.may_send && snapshot.send_capacity > 0 {
@@ -141,7 +141,7 @@ fn send_tcp_blocking(socket : &SocketRef,
             }
             return Err(ErrNo::EPIPE);
         }
-        crate::socket_block::socket_blocking_tick(nonblocking, task_id)?;
+        wait_for_socket(observed, nonblocking, None)?;
     }
 }
 
@@ -151,8 +151,8 @@ pub(super) fn send_udp_blocking(socket : &SocketRef,
                                 flags : usize)
                                 -> Result<usize, ErrNo> {
     let nonblocking = socket_fd::is_nonblocking_socket(socket) || (flags & MSG_DONTWAIT) != 0;
-    let task_id = task::current_task_id().unwrap_or(0);
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         drive_network_stack();
         let result = match destination {
             Some((ip, port)) => socket.send_to(data, Ipv4Endpoint { address : ip,
@@ -166,7 +166,7 @@ pub(super) fn send_udp_blocking(socket : &SocketRef,
                 return Ok(n);
             }
             Err(SocketSendError::WouldBlock) => {
-                socket_blocking_tick(nonblocking, task_id)?;
+                wait_for_socket(observed, nonblocking, None)?;
             }
             Err(err) => return Err(socket_send_error_to_errno(err)),
         }

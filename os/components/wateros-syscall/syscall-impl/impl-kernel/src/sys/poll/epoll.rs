@@ -51,7 +51,10 @@ pub(crate) fn sys_epoll_ctl(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EPERM);
     }
     match epoll_fd::control(&instance, op, target_fd, &target, event) {
-        Ok(()) => UserRet::from_success(0),
+        Ok(()) => {
+            ipc::waitqueue::IO_CHANGES.notify();
+            UserRet::from_success(0)
+        }
         Err(e) => UserRet::from_error(e),
     }
 }
@@ -118,6 +121,7 @@ fn do_epoll_wait(epfd : usize,
     };
 
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         match scan_epoll_ready(&instance, events_ptr, maxevents) {
             Ok(0) => {}
             Ok(n) => return UserRet::from_success(n),
@@ -131,19 +135,11 @@ fn do_epoll_wait(epfd : usize,
                                 .snapshot();
         let targets = interests.into_iter()
                                .filter_map(|(_, interest)| {
-                                   // 已消费的边沿仍然处于就绪电平，按电平等待会立即返回并忙等。
-                                   if interest.events & EPOLLET != 0 &&
-                                      interest.edge_state
-                                              .revents !=
-                                      0
-                                   {
-                                       return None;
-                                   }
                                    Some((interest.target
                                                  .upgrade()?,
                                          epoll_to_poll_events(interest.events)))
                                });
-        if let Err(error) = deadline.wait_next(targets) {
+        if let Err(error) = deadline.wait_next(observed, targets) {
             return UserRet::from_error(error);
         }
     }
@@ -199,6 +195,7 @@ fn scan_epoll_ready(instance : &epoll_fd::Instance,
         if !copied {
             instance.lock()
                     .cancel(key, &interest);
+            ipc::waitqueue::IO_CHANGES.notify();
             return if ready == 0 {
                 Err(ErrNo::EFAULT)
             } else {
@@ -208,6 +205,7 @@ fn scan_epoll_ready(instance : &epoll_fd::Instance,
         ready += 1;
         instance.lock()
                 .commit(key, &interest, snapshot, true);
+        ipc::waitqueue::IO_CHANGES.notify();
     }
     Ok(ready)
 }

@@ -42,7 +42,7 @@ recv/read
   -> finish_recv(copied, complete) 或 lease Drop cancel
 ```
 
-smoltcp 时间必须单调，`last_poll_millis` 防止时钟失败路径倒退。当前没有网卡事件直达 socket waitqueue，阻塞 syscall 依赖后台 poller和 tick 重试；增加事件唤醒时必须避免在网卡中断或 stack 锁内直接进入 scheduler 锁。
+smoltcp 时间必须单调，`last_poll_millis` 防止时钟失败路径倒退。设备中断只通知工作任务。可变操作成功或 `Interface::poll` 报告状态变化后，先释放栈锁再通知工作任务。工作任务在同步握手状态后唤醒 I/O 观察者。只读查询和暂时无法收发的尝试不能自行触发新一轮重查。
 
 ## 容量与语义陷阱
 

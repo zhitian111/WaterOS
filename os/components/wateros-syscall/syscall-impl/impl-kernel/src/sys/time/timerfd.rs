@@ -114,19 +114,19 @@ impl TimerFdInner {
 struct TimerFdState {
     clock : TimerFdClock,
     inner : Mutex<TimerFdInner>,
-    wait : task::wait_queue::WaitQueue,
+    wait : ipc::waitqueue::WaitQueue,
 }
 
 impl TimerFdState {
     fn new(clock : TimerFdClock, nonblocking : bool) -> Self {
         Self { clock,
                inner : Mutex::new(TimerFdInner::new(nonblocking)),
-               wait : task::wait_queue::WaitQueue::new_named("timerfd") }
+               wait : ipc::waitqueue::WaitQueue::new_named("timerfd") }
     }
 
     fn reserve_read(&self) -> VfsResult<TimerReadReservation> {
         loop {
-            let (nonblocking, wait_ticks) = {
+            let (nonblocking, generation, wait_ticks) = {
                 let now = self.clock.now_ns()?;
                 let mut inner = self.inner.lock();
                 inner.refresh(now);
@@ -145,30 +145,30 @@ impl TimerFdState {
                                  .map(|deadline| {
                                      ns_duration_to_ticks(deadline.saturating_sub(now)).max(1)
                                  });
-                (inner.nonblocking, ticks)
+                (inner.nonblocking, inner.generation, ticks)
             };
             if nonblocking {
                 return Err(VfsError::WouldBlock);
             }
 
-            let wait_result = if let Some(ticks) = wait_ticks {
-                self.wait.wait_current_while_for_ticks(ticks, || self.should_wait())
-            } else {
-                self.wait.wait_current_while(|| self.should_wait())
-            };
+            // settime 可能落在计算超时与挂接队列之间。代次不符时必须重新计算截止时间。
+            let wait_result = self.wait.wait_interruptible_while(wait_ticks, || {
+                self.should_wait(generation)
+            });
             if wait_result == task::TaskWaitResult::Interrupted {
                 return Err(VfsError::Interrupted);
             }
         }
     }
 
-    fn should_wait(&self) -> bool {
+    fn should_wait(&self, generation : u64) -> bool {
         let Ok(now) = self.clock.now_ns() else {
             return false;
         };
         let mut inner = self.inner.lock();
         inner.refresh(now);
-        inner.read_reservation.is_some() || inner.pending_expirations == 0
+        inner.generation == generation &&
+        (inner.read_reservation.is_some() || inner.pending_expirations == 0)
     }
 
     fn finish_read(&self,
@@ -186,7 +186,7 @@ impl TimerFdState {
         }
         inner.read_reservation = None;
         drop(inner);
-        self.wait.wake_all();
+        self.wait.wake_all_and_poll();
         Ok(())
     }
 
@@ -199,7 +199,7 @@ impl TimerFdState {
             }
             inner.read_reservation = None;
             drop(inner);
-            self.wait.wake_all();
+            self.wait.wake_all_and_poll();
         }
     }
 
@@ -237,7 +237,7 @@ impl TimerFdState {
             inner.refresh(now);
             old
         };
-        self.wait.wake_all();
+        self.wait.wake_all_and_poll();
         Ok(old)
     }
 
@@ -251,7 +251,7 @@ impl TimerFdState {
 
 impl Drop for TimerFdState {
     fn drop(&mut self) {
-        self.wait.wake_all();
+        self.wait.wake_all_and_poll();
         let _ = self.wait.try_release_empty();
     }
 }
@@ -299,6 +299,15 @@ impl VfsIoHandle for TimerFdHandle {
 
     fn duplicate(&self) -> VfsResult<Box<dyn VfsIoHandle>> {
         Ok(Box::new(Self { state : self.state.clone() }))
+    }
+
+    fn poll_rescan_ticks(&self, events : i16) -> Option<u64> {
+        if events & POLLIN == 0 {
+            return None;
+        }
+        let Ok(now) = self.state.clock.now_ns() else { return Some(1) };
+        let inner = self.state.inner.lock();
+        inner.next_expiration_ns.map(|end| ns_duration_to_ticks(end.saturating_sub(now)).max(1))
     }
 
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> { self.state.ready(events) }

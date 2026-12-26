@@ -197,7 +197,7 @@ trace 日志，以及可选 `user-copy-diagnostics`。后者在 RISC-V 和 Loong
   `EINTR` 都会重启。
 - epoll 的兴趣表与 AF_UNIX 地址登记是本层为 ABI/生命周期维护的状态；网络协议栈、VFS fd
   表、pipe/futex 等待队列及其唤醒正确性仍由各自组件负责。
-- poll 的等待实现会按 tick 反复扫描，并非宣称具备 Linux 所有事件驱动或公平性语义；文档仅
-  描述 `poll_engine.rs` 现有的重扫、信号和 deadline 处理。
+- poll 通过 [变化序号和截止时间](syscall-impl/impl-kernel/src/sys/poll/README.md)重扫；
+  尚未提供变化通知的后端仍按 tick 复查，不承诺多等待者的公平性。
 - README 未把静态检查或自检等同于 RISC-V、LoongArch 实机/QEMU ABI 回归；运行时兼容性须由
   具体 workload 验证。

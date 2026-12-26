@@ -87,10 +87,9 @@ sequenceDiagram
 
 驱动帧不会由中断直接交给 socket。`SmoltcpAdapter::drain_rx_staging` 在 smoltcp 请求接收 token 时，
 从驱动读取至多 32 帧并复制进暂存队列；`NetworkStack::poll_at_millis` 再调用 `Interface::poll`
-（`adapter.rs`、`stack/poll.rs`）。启动后 `network_poller_task` 每 tick 驱动这两个步骤；syscall 的
-`acquire_read_lease` 和 `recvfrom::receive_blocking` 也在各自重试循环中主动调用
-`drive_network_stack`，随后尝试租约；数据为空或已有租约时走 `socket_blocking_tick`，非阻塞 fd 则
-返回 `EAGAIN`（`os/src/main.rs`、`sys/fs/io.rs`、`sys/net/recvfrom.rs`）。
+（`adapter.rs`、`stack/poll.rs`）。启动后，设备 IRQ、套接字活动和协议定时器驱动 `network_poller_task`。
+`acquire_read_lease` 和 `recvfrom::receive_blocking` 也在重试前调用 `drive_network_stack`。
+无数据或已有租约时，阻塞读通过 `wait_for_socket` 等待 I/O 状态变化，非阻塞读返回 `EAGAIN`。
 
 `prepare_recv` 设置递增 reservation id 后，以 `peek_slice`/`peek` 复制到租约缓冲，并不消费协议栈
 队列。完成的用户复制才让 `finish_recv` 消费准确字节数；用户内存 fault 或租约析构会清除预留而不
@@ -145,9 +144,8 @@ timeout，失败转为 `Closed` 并保留 `ConnectionRefused` 或 `TimedOut` 供
   `poll_at_millis` 与 `poll_socket_events`，随后按 `poll_delay_millis` 给出的协议超时等待。
   网卡硬 IRQ 只 ACK transport 并唤醒任务；socket 状态变化在释放协议栈锁后也通知任务。
   事件序号与调度器条件等待防止检查到休眠之间丢失唤醒。未注册网卡 IRQ 时保留每 tick 回退。
-  同时，网络
-  syscall/poll 路径会显式调用 `drive_network_stack` 再以 scheduler tick 重试。当前仍没有从网卡事件到
-  socket wait queue 的专属唤醒链；socket 读者仍通过调度重试检查已经处理的入站数据。
+  工作任务完成协议处理、释放栈锁后发布 `IO_CHANGES`。前台推进取走入站包且 smoltcp
+  报告状态变化时也通知工作任务，避免另一 CPU 仍在睡眠。只读快照不会产生通知。
 
 ## 初始化、配置与可观测性
 
@@ -181,5 +179,5 @@ git diff --check -- components/wateros-network/README.md
   smoltcp 回灌路径；队列溢出明确丢包。
 - `setsockopt` 中的 send/receive buffer 值保存在 `SocketMeta` 供查询，但实际 TCP/UDP 缓冲区在创建时
   固定分配；配置记录不意味着运行时重分配（`stack/state.rs`、`stack/sockopt.rs`）。
-- 后台 poller 由顶层启动代码拥有，syscall 重试由 syscall 层拥有；本组件没有从网卡事件到 socket
-  wait queue 的直接唤醒机制，因此不能声称 socket 读由网卡事件直接唤醒。
+- 后台 poller 由顶层启动代码拥有，syscall 重试由 syscall 层拥有；工作任务通知的是
+  共享 I/O 队列，观察者需重查具体套接字，不能从唤醒次数推断报文数。

@@ -90,7 +90,7 @@ struct InotifyInner {
 
 struct InotifyState {
     inner : Mutex<InotifyInner>,
-    wait : task::wait_queue::WaitQueue,
+    wait : ipc::waitqueue::WaitQueue,
 }
 
 impl InotifyState {
@@ -101,7 +101,7 @@ impl InotifyState {
                                              next_wd : 1,
                                              nonblocking,
                                              overflow_queued : false }),
-            wait : task::wait_queue::WaitQueue::new_named("inotify"),
+            wait : ipc::waitqueue::WaitQueue::new_named("inotify"),
         });
         let mut instances = INSTANCES.lock();
         instances.retain(|entry| entry.strong_count() != 0);
@@ -140,7 +140,7 @@ impl InotifyState {
         }
         queue_event_locked(&mut inner, wd, IN_IGNORED, 0, "");
         drop(inner);
-        self.wait.wake_all();
+        self.wait.wake_all_and_poll();
         Ok(())
     }
 
@@ -186,7 +186,7 @@ impl InotifyState {
         let wake = !inner.queue.is_empty();
         drop(inner);
         if wake {
-            self.wait.wake_all();
+            self.wait.wake_all_and_poll();
         }
     }
 
@@ -235,14 +235,14 @@ impl InotifyState {
         let wake = !inner.queue.is_empty();
         drop(inner);
         if wake {
-            self.wait.wake_all();
+            self.wait.wake_all_and_poll();
         }
     }
 }
 
 impl Drop for InotifyState {
     fn drop(&mut self) {
-        self.wait.wake_all();
+        self.wait.wake_all_and_poll();
         let _ = self.wait.try_release_empty();
     }
 }
@@ -323,6 +323,8 @@ impl VfsIoHandle for InotifyHandle {
         Ok(Box::new(Self { state : self.state.clone() }))
     }
 
+    fn poll_rescan_ticks(&self, _events : i16) -> Option<u64> { None }
+
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
         Ok(if events & POLLIN != 0 && self.state.has_events() { POLLIN } else { 0 })
     }
@@ -392,7 +394,7 @@ impl VfsPreparedRead for InotifyPreparedRead {
                 return Err(VfsError::WouldBlock);
             }
             drop(inner);
-            let result = self.state.wait.wait_current_while(|| !self.state.has_events());
+            let result = self.state.wait.wait_interruptible_while(None, || !self.state.has_events());
             if result == task::TaskWaitResult::Interrupted && !self.state.has_events() {
                 return Err(VfsError::Interrupted);
             }
@@ -477,7 +479,7 @@ fn restore_events(state : &Arc<InotifyState>, mut events : Vec<QueuedEvent>) {
         inner.queue.push_front(event);
     }
     drop(inner);
-    state.wait.wake_all();
+    state.wait.wake_all_and_poll();
 }
 
 pub(crate) fn sys_inotify_init1(args : SyscallArgs) -> UserRet {

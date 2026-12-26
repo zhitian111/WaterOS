@@ -107,6 +107,8 @@ extern "C" fn network_poller_task(_arg : usize) -> ! {
         };
         platform::arch::interrupt::restore_global_interrupt_state(interrupt_state)
             .expect("restore interrupts after network poll");
+        // 协议栈和设备锁均已释放。前台查询只重扫，唤醒不直接转移套接字所有权。
+        ipc::waitqueue::IO_CHANGES.notify();
         device_irq::wait_network(observed, timeout);
     }
 }

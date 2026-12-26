@@ -49,8 +49,10 @@ prepare_read(max_len)
 `poll_snapshot`，必须同时提供独立的快照实现，避免循环调用。
 
 对同一监听项、同一事件掩码，`has_new_events` 检查新增就绪位或仍就绪方向的序号变化。
-序号允许回绕，只判断是否改变。查询无副作用，阻塞通过独立句柄的
-`poll_wait_for_ticks` 进行。无法等待该方向的句柄应返回 `Unsupported`。
+序号允许回绕，只判断是否改变。查询无副作用。`poll_rescan_ticks(events)` 给出无通知时最晚重扫间隔。
+旧句柄默认 `Some(1)`，可保持原实现。只有所有就绪变化都能在对象锁外发布到
+[共享 I/O 队列](../../../wateros-ipc/ipc-waitqueue/readme.md)时才返回 `None`。定时器还应报告下次
+到期的 tick 数。`poll_wait_for_ticks` 仍可用于单对象兼容调用，不能串行等待多个对象。
 
 ## 路径与设备映射
 

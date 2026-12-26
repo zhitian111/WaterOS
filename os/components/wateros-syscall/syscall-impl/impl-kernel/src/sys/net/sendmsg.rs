@@ -3,7 +3,7 @@
 use super::address::SockAddrIn;
 use super::recvfrom::recv_error_to_errno;
 use api_v0::ErrNo;
-use crate::socket_block::drive_network_stack;
+use crate::socket_block::{drive_network_stack, wait_for_socket};
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
 use network::{
@@ -113,7 +113,7 @@ pub(crate) fn sys_sendmmsg(args : SyscallArgs) -> UserRet {
     UserRet::from_success(sent)
 }
 
-/// 批量接收消息。带 timeout 时用非阻塞 `recvmsg` 加 scheduler sleep 驱动，
+/// 批量接收消息。带 timeout 时用非阻塞 `recvmsg` 和就绪变化通知，
 /// 从而不会让单次内部接收越过调用者给出的期限。
 pub(crate) fn sys_recvmmsg(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
@@ -135,6 +135,8 @@ pub(crate) fn sys_recvmmsg(args : SyscallArgs) -> UserRet {
     let entry_size = core::mem::size_of::<MsgHdr>() + core::mem::size_of::<usize>();
     let msg_len_offset = core::mem::size_of::<MsgHdr>();
     let base_flags = flags & !MSG_WAITFORONE;
+    let nonblocking = base_flags & MSG_DONTWAIT != 0 ||
+                       socket_fd::lookup(fd).is_some_and(|socket| socket_fd::is_nonblocking_socket(&socket));
     let mut received = 0usize;
 
     while received < vlen {
@@ -148,6 +150,7 @@ pub(crate) fn sys_recvmmsg(args : SyscallArgs) -> UserRet {
                                 (received > 0 && flags & MSG_WAITFORONE != 0);
         let recv_flags = base_flags |
                          if force_nonblocking { MSG_DONTWAIT } else { 0 };
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         match recvmsg_one_via_syscall(fd, entry_ptr, recv_flags) {
             Ok(message_len) => {
                 let Some(msg_len_ptr) = entry_ptr.checked_add(msg_len_offset) else {
@@ -159,12 +162,17 @@ pub(crate) fn sys_recvmmsg(args : SyscallArgs) -> UserRet {
                 received += 1;
             }
             Err(ErrNo::EAGAIN) if received > 0 && flags & MSG_WAITFORONE != 0 => break,
-            Err(ErrNo::EAGAIN) if deadline.is_some() => {
-                if recvmmsg_deadline_expired(deadline) {
+            Err(ErrNo::EAGAIN) if deadline.is_some() && !nonblocking => {
+                let Ok(now) = platform::wall_clock::monotonic_ns() else {
+                    return partial_or_error(received, ErrNo::EIO);
+                };
+                let remaining = deadline.unwrap_or(now).saturating_sub(now);
+                if remaining == 0 {
                     break;
                 }
-                if task::sleep_for_ticks(1) == task::TaskWaitResult::Interrupted {
-                    return partial_or_error(received, ErrNo::EINTR);
+                let ticks = crate::poll_engine::ns_duration_to_ticks(remaining);
+                if let Err(error) = wait_for_socket(observed, false, Some(ticks)) {
+                    return partial_or_error(received, error);
                 }
             }
             Err(ErrNo::EAGAIN) if received > 0 => break,
@@ -461,7 +469,9 @@ fn recvmsg_receive_blocking(socket : &SocketRef,
                             -> Result<Option<SocketReceiveLease>, ErrNo> {
     let nonblocking = socket_fd::is_nonblocking_socket(socket) || (flags & MSG_DONTWAIT) != 0;
     let wait_ticks = socket_recv_wait_ticks(socket, SOCKET_RECVMSG_WAIT_TICKS);
-    for _ in 0..wait_ticks {
+    let end = task::current_tick().saturating_add(wait_ticks as u64);
+    loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         drive_network_stack();
         match socket.prepare_receive(max_len) {
             Ok(lease) => return Ok(Some(lease)),
@@ -469,12 +479,9 @@ fn recvmsg_receive_blocking(socket : &SocketRef,
             Err(SocketRecvError::Busy | SocketRecvError::Empty) => {}
             Err(error) => return Err(recv_error_to_errno(error)),
         }
-        if nonblocking {
-            return Err(ErrNo::EAGAIN);
-        }
-        task::sleep_for_ticks(1);
+        let remaining = end.saturating_sub(task::current_tick());
+        wait_for_socket(observed, nonblocking, Some(remaining))?;
     }
-    Err(ErrNo::EAGAIN)
 }
 
 

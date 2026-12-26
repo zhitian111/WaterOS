@@ -127,6 +127,9 @@ impl SharedIoHandle {
 
     /// 摘除槽位后在注册表锁外调用。若有其它描述符或租约，延迟至最后一次释放。
     pub fn close(self) -> VfsResult<()> {
-        Arc::into_inner(self.0).map_or(Ok(()), |mut inner| inner.close_once())
+        // 槽位已经在注册表锁外摘除。即使别名仍持有 OFD，poll 也须重新解析原 fd。
+        let result = Arc::into_inner(self.0).map_or(Ok(()), |mut inner| inner.close_once());
+        waitqueue::IO_CHANGES.notify();
+        result
     }
 }

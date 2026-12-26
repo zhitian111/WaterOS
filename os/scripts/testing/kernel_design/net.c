@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "check.h"
 #include <arpa/inet.h>
 #include <poll.h>
@@ -36,10 +37,19 @@ int main(int argc, char **argv) {
     CHECK(memcmp(reply, argv[2], size) == 0);
     CHECK(connect(fd, (struct sockaddr *)&host, sizeof(host)) == 0);
     CHECK(write(fd, argv[2], size) == (ssize_t)size);
-    CHECK(poll(&event, 1, 2000) == 1 && (event.revents & POLLIN));
+    /* Direct blocking read must progress even without a poll caller. */
     memset(reply, 0, sizeof(reply));
     CHECK(read(fd, reply, sizeof(reply)) == (ssize_t)size);
     CHECK(memcmp(reply, argv[2], size) == 0);
+    struct iovec vec = {reply, sizeof(reply)};
+    struct mmsghdr batch = {.msg_hdr = {.msg_iov = &vec, .msg_iovlen = 1}};
+    struct timespec deadline = {.tv_nsec = 20000000};
+    CHECK(recvmmsg(fd, &batch, 1, 0, &deadline) == 0);
+    CHECK(write(fd, argv[2], size) == (ssize_t)size);
+    memset(reply, 0, sizeof(reply));
+    deadline = (struct timespec){.tv_sec = 2};
+    CHECK(recvmmsg(fd, &batch, 1, 0, &deadline) == 1);
+    CHECK(batch.msg_len == size && memcmp(reply, argv[2], size) == 0);
     CHECK(close(fd) == 0);
     return 0;
 }

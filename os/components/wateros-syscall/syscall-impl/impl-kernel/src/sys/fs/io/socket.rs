@@ -1,6 +1,6 @@
 //! 向已打开的网络套接字写入已从用户态复制的缓冲区。阻塞重试期间保留 SocketRef。
 
-use crate::socket_block::{drive_network_stack, finish_tcp_send, socket_blocking_tick};
+use crate::socket_block::{drive_network_stack, finish_tcp_send, wait_for_socket};
 use crate::socket_fd;
 use api_v0::ErrNo;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -13,8 +13,8 @@ static UDP_BULK_WRITE_COUNT : AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn write_tcp_socket_blocking(socket : &SocketRef, buf : &[u8]) -> Result<usize, ErrNo> {
     let nonblocking = socket_fd::is_nonblocking_socket(socket);
-    let task_id = task::current_task_id().unwrap_or(0);
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         drive_network_stack();
         let snapshot = socket.poll_snapshot()
                              .map_err(|_| ErrNo::ENOTSOCK)?;
@@ -37,14 +37,14 @@ pub(super) fn write_tcp_socket_blocking(socket : &SocketRef, buf : &[u8]) -> Res
         if !snapshot.is_connected {
             return Err(ErrNo::EPIPE);
         }
-        socket_blocking_tick(nonblocking, task_id)?;
+        wait_for_socket(observed, nonblocking, None)?;
     }
 }
 
 pub(super) fn write_udp_socket_blocking(socket : &SocketRef, buf : &[u8]) -> Result<usize, ErrNo> {
     let nonblocking = socket_fd::is_nonblocking_socket(socket);
-    let task_id = task::current_task_id().unwrap_or(0);
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         drive_network_stack();
         match socket.send(buf) {
             Ok(n) => {
@@ -60,7 +60,7 @@ pub(super) fn write_udp_socket_blocking(socket : &SocketRef, buf : &[u8]) -> Res
                 return Ok(n);
             }
             Err(SocketSendError::WouldBlock) => {
-                socket_blocking_tick(nonblocking, task_id)?;
+                wait_for_socket(observed, nonblocking, None)?;
             }
             Err(err) => {
                 return Err(crate::sys::net::sendto::socket_send_error_to_errno(err));

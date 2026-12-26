@@ -17,7 +17,12 @@ use super::types::{SocketConnectError, SocketState};
 pub fn poll() { poll_at_millis(0); }
 
 /// 使用调用方提供的单调毫秒时间驱动协议栈。
-pub fn poll_at_millis(millis : i64) { with_stack_if_ready(|stack| stack.poll_at_millis(millis)); }
+pub fn poll_at_millis(millis : i64) {
+    // syscall 也可能先于工作任务取走入站包。仅在状态改变后请求一次后台派发。
+    if with_stack_if_ready(|stack| stack.poll_at_millis(millis)) == Some(true) {
+        super::activity::notify_activity();
+    }
+}
 
 /// poll 后调用：更新 socket 状态，并回收已完成 TCP 关闭状态机的底层 socket。
 pub fn poll_socket_events() { with_stack_if_ready(NetworkStack::poll_socket_events); }
@@ -34,16 +39,15 @@ pub fn poll_delay_millis(millis : i64) -> Option<u64> {
 }
 
 impl NetworkStack {
-    fn poll_at_millis(&mut self, millis : i64) {
+    fn poll_at_millis(&mut self, millis : i64) -> bool {
         let millis = millis.max(self.last_poll_millis);
         self.last_poll_millis = millis;
         let Self { adapter,
                    iface,
                    sockets,
                    .. } = self;
-        iface.poll(Instant::from_millis(millis),
-                   adapter,
-                   sockets);
+        iface.poll(Instant::from_millis(millis), adapter, sockets) ==
+            smoltcp::iface::PollResult::SocketStateChanged
     }
 
     fn poll_socket_events(&mut self) {

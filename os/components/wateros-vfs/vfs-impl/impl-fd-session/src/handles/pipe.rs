@@ -85,6 +85,8 @@ impl VfsIoHandle for PipeReadHandle {
             .map_err(map_pipe_err)
     }
 
+    fn poll_rescan_ticks(&self, _events : i16) -> Option<u64> { None }
+
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
         self.poll_snapshot(events)
             .map(|snapshot| snapshot.revents)
@@ -174,6 +176,8 @@ impl VfsIoHandle for PipeWriteHandle {
             .write(buf)
             .map_err(map_pipe_err)
     }
+
+    fn poll_rescan_ticks(&self, _events : i16) -> Option<u64> { None }
 
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
         self.poll_snapshot(events)

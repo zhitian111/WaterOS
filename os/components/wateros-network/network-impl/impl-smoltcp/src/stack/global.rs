@@ -44,7 +44,9 @@ pub(super) fn with_stack_mut<R, E>(unavailable : E,
                      .ok_or(unavailable)?;
     let result = f(stack);
     drop(guard);
-    super::activity::notify_activity();
+    if result.is_ok() {
+        super::activity::notify_activity();
+    }
     result
 }
 

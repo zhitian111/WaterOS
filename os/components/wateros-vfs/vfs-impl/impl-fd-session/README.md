@@ -164,7 +164,8 @@ TTY output 先经 line discipline `transform_output` 再写 console。input prep
 
 字符设备 `poll_wait_for_ticks` 对控制台 TTY 使用输入 waitqueue，按 poll 可读条件原子复查；
 其它字符设备使用一个 tick 的睡眠回退。没有 POLLIN 请求时返回 Unsupported，由上层采用
-通用等待策略。poll/select/epoll 必须通过 detached handle 调用此方法，睡眠不能持 OFD、
+通用等待策略。多路复用统一读 `poll_rescan_ticks`，在释放临时租约后等待共享 I/O 通知。
+摘除或覆盖 fd 槽时，即使其它别名仍持有 OFD，也要通知扫描者。睡眠不能持 OFD、
 registry 或底层设备锁。UART IRQ 只通知输入任务，行规程和唤醒 reader 在任务上下文执行。
 
 RTC 仅将 ioctl 下传 driver；read Unsupported/EOF 由当前兼容逻辑处理。设备 `stat` 与 `fstat` 都用 path hash 合成 inode，避免工具误判节点被替换。

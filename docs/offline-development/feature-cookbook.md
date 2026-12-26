@@ -135,7 +135,7 @@ EventFdHandle
 | `metadata` | 提供稳定 node type/mode/inode |
 | `duplicate` | 供 detached I/O 等确需临时句柄的操作使用。常规 dup/fork 复制 OFD 引用 |
 | `poll_revents` | 无副作用地报告 readiness |
-| `poll_wait_for_ticks` | 在无锁状态睡眠并重新验证条件 |
+| `poll_rescan_ticks` | 报告多对象等待的重扫间隔。返回 `None` 前须确保状态变更会通知 `IO_CHANGES` |
 | `open_status_flags` / setter | 支持 `fcntl(O_NONBLOCK)` 等 OFD flags |
 | `open_accmode` | 让 transfer/fcntl 路径正确校验访问模式 |
 

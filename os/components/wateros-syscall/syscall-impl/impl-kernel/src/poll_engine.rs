@@ -105,52 +105,30 @@ impl PollDeadline {
         }
     }
 
-    /// 一次全量扫描后至多等待一个 tick。当前调度器一次只能挂接一个等待目标，
-    /// 其他 fd 依靠下一轮全量扫描。禁止在 scheduler 的条件闭包中再次扫描或用户复制。
+    /// 每轮扫描前记录变化序号。只在锁外等待，条件闭包中不再查询 FD。
     pub(crate) fn wait_next(&self,
+                            observed : ipc::waitqueue::Observation,
                             targets : impl Iterator<Item = (vfs::fd::FdIoLease, i16)>)
                             -> Result<(), ErrNo> {
-        let ticks = self.remaining_ticks()
-                        .min(1);
-        if ticks == 0 {
+        let mut rescan = None;
+        for (target, events) in targets {
+            let ticks = target.with_io(|handle| Ok(handle.poll_rescan_ticks(events)))
+                              .unwrap_or(Some(1));
+            if let Some(ticks) = ticks {
+                rescan = Some(ticks.min(rescan.unwrap_or(u64::MAX)));
+            }
+        }
+        let remaining = self.remaining_ticks();
+        if remaining == 0 {
             return Ok(());
         }
         let task_id = task::current_task_id().ok_or(ErrNo::ESRCH)?;
         if ipc::signal::has_interrupting_signal(task_id).unwrap_or(false) {
             return Err(ErrNo::EINTR);
         }
-        for (target, events) in targets {
-            if events & (POLLIN | POLLOUT) == 0 ||
-               target.resource_kind() == vfs::api::VfsResourceKind::Socket
-            {
-                continue;
-            }
-            if self.expired() {
-                return Ok(());
-            }
-            // 只能持有独立的临时句柄跨调度。未提供对象等待的类型由下方限时睡眠覆盖。
-            let before = task::current_tick();
-            match target.with_io_detached(|handle| {
-                            handle.poll_wait_for_ticks(events, ticks, &mut || true)
-                        }) {
-                // 有些只支持单方向的旧句柄会在未尝试等待时直接返回成功。
-                // 若没有经过 tick 且仍未就绪，尝试下一个对象，避免原地反复扫描。
-                Ok(())
-                    if task::current_tick() != before ||
-                       poll_revents_lease(&target, events) != 0 =>
-                {
-                    return Ok(())
-                }
-                Ok(()) => continue,
-                Err(vfs::api::VfsError::Interrupted) => return Err(ErrNo::EINTR),
-                Err(vfs::api::VfsError::Unsupported | vfs::api::VfsError::BadFd) => continue,
-                Err(error) => return Err(crate::vfs_util::vfs_error_to_errno(error)),
-            }
-        }
-        if !self.expired() &&
-           ipc::waitqueue::sleep_interruptible_for_ticks(task_id, ticks) ==
-           task::TaskWaitResult::Interrupted
-        {
+        let ticks = remaining.min(rescan.unwrap_or(u64::MAX));
+        let timeout = (ticks != u64::MAX).then_some(ticks);
+        if observed.wait(timeout) == task::TaskWaitResult::Interrupted {
             return Err(ErrNo::EINTR);
         }
         Ok(())
@@ -311,6 +289,7 @@ fn scan_pollfds(pollfds : &mut PollSet) -> usize {
 
 fn poll_until_ready(mut pollfds : PollSet, deadline : PollDeadline) -> Result<usize, ErrNo> {
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         let ready = scan_pollfds(&mut pollfds);
         if ready != 0 || deadline.expired() {
             // 只在返回时写回 revents，负 fd 与未就绪项也必须清零。
@@ -332,7 +311,7 @@ fn poll_until_ready(mut pollfds : PollSet, deadline : PollDeadline) -> Result<us
             }
             return Ok(ready);
         }
-        deadline.wait_next(pollfds.entries
+        deadline.wait_next(observed, pollfds.entries
                                   .iter()
                                   .filter_map(|pfd| {
                                       let fd = usize::try_from(pfd.fd).ok()?;
@@ -580,6 +559,7 @@ pub(crate) fn do_pselect_with_deadline(nfds : usize,
         Err(e) => return UserRet::from_error(e),
     };
     loop {
+        let observed = ipc::waitqueue::IO_CHANGES.observe();
         match scan_fd_sets(&inputs, &deadline) {
             Ok(Some(n)) => return UserRet::from_success(n),
             Ok(None) => {}
@@ -592,7 +572,7 @@ pub(crate) fn do_pselect_with_deadline(nfds : usize,
                                           }
                                           Some((vfs::fd::current_io_lease(fd).ok()?, events))
                                       });
-        if let Err(error) = deadline.wait_next(targets) {
+        if let Err(error) = deadline.wait_next(observed, targets) {
             return UserRet::from_error(error);
         }
     }

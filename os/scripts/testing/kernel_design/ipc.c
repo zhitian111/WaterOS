@@ -2,6 +2,7 @@
 #include "check.h"
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <sys/epoll.h>
@@ -10,6 +11,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -116,6 +118,47 @@ static void check_waits(void) {
     CHECK(syscall(SYS_futex, &word, wait_private, 1, &ts, NULL, 0) == -1 && errno == EINVAL);
 }
 
+struct replacement {
+    int original, ready, ep;
+};
+
+static void *replace_and_arm(void *arg) {
+    struct replacement *r = arg;
+    usleep(20000);
+    CHECK(dup2(r->ready, r->original) == r->original);
+    usleep(20000);
+    struct epoll_event event = {.events = EPOLLIN, .data.u64 = 90};
+    CHECK(epoll_ctl(r->ep, EPOLL_CTL_ADD, r->original, &event) == 0);
+    return NULL;
+}
+
+static void check_change_notifications(void) {
+    int idle[2];
+    CHECK(pipe(idle) == 0);
+    /* A surviving alias prevents last-close/HUP from masking a missing slot notification. */
+    int alias = dup(idle[0]);
+    struct replacement r = {idle[0], eventfd(1, 0), epoll_create1(0)};
+    CHECK(alias >= 0 && r.ready >= 0 && r.ep >= 0);
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, replace_and_arm, &r) == 0);
+    struct pollfd set[] = {{alias, POLLIN, 0}, {r.original, POLLIN, 0}};
+    CHECK(poll(set, 2, -1) == 1 && !set[0].revents && set[1].revents == POLLIN);
+    struct epoll_event out;
+    CHECK(epoll_wait(r.ep, &out, 1, -1) == 1 && out.data.u64 == 90);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(close(alias) == 0 && close(r.original) == 0 && close(idle[1]) == 0);
+    CHECK(close(r.ready) == 0 && close(r.ep) == 0);
+
+    int timer = timerfd_create(CLOCK_MONOTONIC, 0);
+    struct itimerspec spec = {.it_value = {.tv_nsec = 20000000}};
+    CHECK(timer >= 0 && timerfd_settime(timer, 0, &spec, NULL) == 0);
+    struct pollfd p = {timer, POLLIN, 0};
+    CHECK(poll(&p, 1, -1) == 1 && p.revents == POLLIN);
+    uint64_t count;
+    CHECK(read(timer, &count, sizeof(count)) == sizeof(count) && count == 1);
+    CHECK(poll(&p, 1, 1) == 0 && close(timer) == 0);
+}
+
 static volatile sig_atomic_t received;
 static void on_signal(int signo) { received = signo; }
 
@@ -170,6 +213,7 @@ static void check_pending_source(void) {
 int main(void) {
     check_edges();
     check_waits();
+    check_change_notifications();
     check_interrupt();
     check_pending_source();
     puts("ipc PASS");

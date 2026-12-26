@@ -38,6 +38,11 @@ python3 scripts/testing/kernel_design_smoke.py --arch la --case fd --smp 2
 `compat` 额外使用工具链动态库，
 RISC-V 使用 musl 的 `libc.so`，LoongArch 使用 GNU 的 `libc.so.6` 和 `ld-linux-loongarch-lp64d.so.1`。
 
+`ipc` 还覆盖无超时的多对象等待。并发线程用 `dup2` 替换第二个 fd，同时保留旧对象的别名，
+再向等待中的空 epoll 加入已就绪对象。timerfd 单独验证按下次到期时间唤醒。
+`lifecycle` 让 `wait4` 和 `waitid` 竞争停止与继续事件，覆盖坏地址、重试、消息队列删除、
+信号量等待计数迁移与超时。`net` 覆盖直接阻塞读和限时 `recvmmsg`。
+
 `net` 通过 QEMU user 网络访问宿主回环地址。测试时在 `127.0.0.1` 绑定一个动态 UDP 端口，
 只响应这次生成的校验串。guest 向 `10.0.2.2` 发送该串并验证来源、长度和内容。
 宿主检查确实发生了收发。无需开启端口转发，也不访问外网。单次等待 2 秒，最多发送 4 次。
