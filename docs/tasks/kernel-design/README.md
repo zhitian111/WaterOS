@@ -2,7 +2,7 @@
 
 [任务索引](../README.md) · [接手指南](07-handoff.md) · [启动手册](../../workflows/initramfs.md) · [内核接口回归](../../workflows/kernel-design.md)
 
-当前维护先看 [AI 源码索引](../../agents/README.md)、[设计决策](../../decisions/README.md)与[技术债清单](maintenance.md)。
+当前维护先看 [AI 源码索引](../../agents/README.md)、[设计决策](../../decisions/README.md)与[维护基线](maintenance.md)。
 各阶段记录迁移前后的职责、失败时的行为、回归命令和仍然存在的限制。
 
 | 阶段 | 范围 | 验收重点 |
@@ -17,7 +17,7 @@
 
 本轮维护覆盖 [工具链与构建](../../tools/makefile.md)、[资源生存期和锁](../../offline-development/data-structure-lifetimes.md)、
 [宿主检验](../../workflows/host-tests.md)与[真实故障回归](../../workflows/kernel-design.md)。
-本轮的[验证记录及覆盖范围](maintenance.md#本轮验证记录)与早期七阶段分开记录。
+本轮的[验证记录及覆盖范围](maintenance.md#基线验证记录)与早期七阶段分开记录。
 早期阶段中的文件名和命令保留当时语境。
 
 第七阶段按改动范围查阅 [IPC 等待](07-ipc.md)、[系统调用与 ABI](07-abi.md)、

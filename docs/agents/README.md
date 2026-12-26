@@ -1,6 +1,6 @@
 # AI 维护入口
 
-[内核工作约定](../../os/AGENTS.md) · [设计决策及代价](../decisions/README.md) · [锁与生命周期](../offline-development/data-structure-lifetimes.md) · [尚未收敛的工作](../tasks/kernel-design/maintenance.md)
+[内核工作约定](../../os/AGENTS.md) · [设计决策及代价](../decisions/README.md) · [锁与生命周期](../offline-development/data-structure-lifetimes.md) · [维护基线、保证范围与复测命令](../tasks/kernel-design/maintenance.md)
 
 先核对 `os/Cargo.toml`、`os/Makefile` 和 `make show-config ARCH=rv PROFILE=pre`。
 按问题选择下表一行，沿调用者找到实际生效的实现，再看该组件手册。涉及共享资源时同时追踪
@@ -20,7 +20,7 @@
 | SysV 资源 | [`release_attachments`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/shm.rs)、[`release_undo`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/sys/ipc/sysv_sem.rs) | SHM 随地址空间释放，SEM_UNDO 在共享组最后一个成员离开时补偿 | `lifecycle` |
 | 系统调用和权限 | [`dispatch_syscall_by_nr`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/syscall_nr_dispatch.rs)、[`may_access_inode`](../../os/components/wateros-cred/cred-impl/impl-root/src/access.rs) | 审查编号、布局、errno 及真实和有效身份，见[新增 syscall](../offline-development/adding-a-syscall.md) | `abi credentials` |
 | 虚拟内存与装载 | [`fill_page`](../../os/components/wateros-mm/mm-impl/common/src/elf.rs)、[共用地址空间](../../os/components/wateros-mm/mm-impl/common/src/user_aspace.rs) | 共同策略在 common，架构实现负责页表细节。检查跨段页面和 COW | `mm compat`、宿主 `elf` |
-| 网络与 poll | [`drive_network_stack`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/socket_block.rs)、[`EpollInterest`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/epoll_fd.rs) | 推进协议栈时释放对象锁，epoll 观察者不延长目标寿命 | `net fd ipc` |
+| 网络与 poll | [`drive_network_stack`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/socket_block.rs)、[`EpollInterest`](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/epoll_fd.rs) | 推进协议栈时释放对象锁。先观察变化序号再检查，睡前复查。epoll 观察者不延长目标寿命 | `net fd ipc` |
 
 表中的 Rust 符号链接由 [文档检查](../../os/scripts/maintenance/check_offline_docs.py) 核对。
 重命名定义时同步链接文字和路径。检查只证明文件里存在同名声明，跨层调用和行为仍要读源码并跑回归。

@@ -45,6 +45,8 @@ make run ARCH=rv PROFILE=pre
 
 `self_test` 从顶层传到 `wateros-vfs` 后同时开启 `api-v0/self_test` 和已选实现的自检。
 启动时使用临时 ramfs 做真实文件操作，即使此时初始根尚未挂载也会执行。默认构建关闭该开关。
+syscall 的 `impl-kernel/self_test` 还会开启 `mm/self_test`，用真实页表验证
+[固定地址替换](../../os/components/wateros-mm/mm-impl/common/README.md#固定地址替换)与 SHM 登记失败后的重试。
 
 ## Makefile 负责什么
 

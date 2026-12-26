@@ -13,5 +13,7 @@
 - 对应修改运行 `make test-host`、`make rv_check` 和 `make la_check`。内核路径改动另跑相关
   [QEMU 用例](../docs/workflows/kernel-design.md)。启动改动跑 `make test-boot ARCH=rv SMP=2`，再换 `la`。
   宿主测试无法验证切栈、页表、真实 I/O 或调度时序。
+- 对照[基线与复测命令](../docs/tasks/kernel-design/maintenance.md#基线验证记录)区分已验证行为和限制。
+  根目录 `make all` 会清理 `os/kernel-*` 并覆盖交付物，验证交付时使用独立副本。
 - 仅在临时盘、副本或快照上测试。保留本地配置、第三方 fork 和生成物。
   变更同步到当前手册及可执行回归，历史实验保留原结论。交付列出命令、实际结果与未覆盖范围。
