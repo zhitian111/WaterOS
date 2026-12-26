@@ -17,7 +17,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use api_v0::{
-    ProcessCaps, ProcessId, ProcessResult, ProcessSnapshot, ProcessTaskSnapshot, SeccompWhitlist,
+    ProcessId, ProcessResult, ProcessSnapshot, ProcessTaskSnapshot, SeccompWhitlist,
     TaskClearTid, TaskId, ThreadId,
 };
 use arch::interrupt::ArchInterruptState;
@@ -316,26 +316,6 @@ pub fn set_process_white_list(pid : ProcessId, whitelist : SeccompWhitlist) -> P
     with_process_registry(|registry| registry.set_seccomp_whitelist(pid, whitelist));
     Ok(())
 }
-/// 查询进程 capability 三集合。
-pub fn process_caps(pid : ProcessId) -> Option<ProcessCaps> {
-    with_process_registry(|registry| registry.process_caps(pid))
-}
-
-/// 设置进程 capability 三集合。
-pub fn set_process_caps(pid : ProcessId, caps : ProcessCaps) -> ProcessResult<()> {
-    with_process_registry(|registry| registry.set_process_caps(pid, caps))
-}
-
-/// 查询进程 KEEPCAPS 标志（PR_GET_KEEPCAPS）。
-pub fn process_keep_caps(pid : ProcessId) -> Option<bool> {
-    with_process_registry(|registry| registry.process_keep_caps(pid))
-}
-
-/// 设置进程 KEEPCAPS 标志（PR_SET_KEEPCAPS）。
-pub fn set_process_keep_caps(pid : ProcessId, enabled : bool) -> ProcessResult<()> {
-    with_process_registry(|registry| registry.set_process_keep_caps(pid, enabled))
-}
-
 /// 列出 registry 中全部进程 pid。
 pub fn all_process_pids() -> Vec<ProcessId> {
     with_process_registry(|registry| registry.all_process_pids())

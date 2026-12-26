@@ -6,9 +6,10 @@ use alloc::string::String;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use cred::api::{Gid, ProcessCredentials};
+use cred::api::ProcessCredentials;
+use super::permission::{allowed, check_directory_create, check_parent_create, check_parent_search, owner_or_fowner, R_OK, W_OK};
 use vfs::active_impl;
-use vfs::api::{FinalSymlink, SingleRootReadView, VfsError, VfsMetadata, VfsNodeType, VfsOpenOps};
+use vfs::api::{FinalSymlink, SingleRootReadView, VfsError, VfsNodeType, VfsOpenOps};
 
 use super::path_at::{resolve_path_at, resolve_symlinks};
 use crate::user_copy::copy_user_path_cstr;
@@ -135,24 +136,30 @@ fn open_resolved_path_unchecked(resolved : &str, flags : u32, mode : u32) -> Use
                            matches!(active_impl::backend().metadata(open_path.as_str()),
                                     Err(VfsError::NotFound));
 
-    let vf = linux_open_flags_to_vfs(flags);
-    if let Err(e) = check_existing_open_permission(open_path.as_str(),
-                                                   flags,
-                                                   creates_new_file)
-    {
-        return UserRet::from_error(e);
-    }
+    let cred = cred::current_credentials();
+    let create_gid = if creates_new_file {
+        match check_parent_create(&open_path, &cred) {
+            Ok(parent) if parent.mode & 0o2000 != 0 => Some(parent.gid),
+            Ok(_) => Some(cred.fs_gid.0),
+            Err(error) => return UserRet::from_error(error),
+        }
+    } else {
+        if let Err(error) = check_existing_open_permission(&open_path, flags, &cred) {
+            return UserRet::from_error(error);
+        }
+        None
+    };
 
+    let vf = linux_open_flags_to_vfs(flags);
     let backend = active_impl::backend();
     let handle = match backend.open(open_path.as_str(), vf) {
         Ok(h) => h,
         Err(e) => return UserRet::from_error(vfs_error_to_errno(e)),
     };
-    if creates_new_file {
-        let cred = cred::current_credentials();
+    if let Some(gid) = create_gid {
         if let Err(e) = vfs::chown_absolute(open_path.as_str(),
-                                            Some(cred.effective_uid.0),
-                                            Some(cred.effective_gid.0))
+                                            Some(cred.fs_uid.0),
+                                            Some(gid))
         {
             return UserRet::from_error(vfs_error_to_errno(e));
         }
@@ -202,7 +209,7 @@ fn open_tmpfile(directory : &str, flags : u32, mode : u32) -> UserRet {
         return UserRet::from_error(ErrNo::EINVAL);
     }
     let cred = cred::current_credentials();
-    let parent = match super::dir::check_directory_create(directory, &cred) {
+    let parent = match check_directory_create(directory, &cred) {
         Ok(parent) => parent,
         Err(error) => return UserRet::from_error(error),
     };
@@ -210,12 +217,12 @@ fn open_tmpfile(directory : &str, flags : u32, mode : u32) -> UserRet {
     let gid = if parent.mode & 0o2000 != 0 {
         parent.gid
     } else {
-        cred.effective_gid.0
+        cred.fs_gid.0
     };
     let handle = match vfs::open_tmpfile_absolute(directory,
                                                   linux_open_flags_to_vfs(flags),
                                                   create_mode,
-                                                  cred.effective_uid.0,
+                                                  cred.fs_uid.0,
                                                   gid,
                                                   flags & O_EXCL == 0)
     {
@@ -306,30 +313,20 @@ mod tests {
     fn unsupported_status_flags_remain_rejected() {
         assert!(validate_open_flags(O_WRONLY | O_ASYNC).is_err());
         assert!(validate_open_flags(O_WRONLY | O_DIRECT).is_err());
-        assert!(validate_open_flags(O_WRONLY | O_NOATIME).is_err());
+    }
+
+    #[test]
+    fn noatime_authorization_requires_metadata() {
+        assert!(validate_open_flags(O_WRONLY | O_NOATIME).is_ok());
     }
 }
 
 fn check_existing_open_permission(path : &str,
                                   flags : u32,
-                                  creates_new_file : bool)
+                                  cred : &ProcessCredentials)
                                   -> Result<(), ErrNo> {
-    if flags & O_NOATIME != 0 {
-        // Linux：`O_NOATIME` 仅限属主或 `CAP_FOWNER`（root 放行）。systemd-tmpfiles
-        // 通过 `fd_reopen`（open /proc/self/fd/N）带该标志重新打开文件设置属性。
-        let cred = cred::current_credentials();
-        let owner = active_impl::backend().metadata(path)
-                                          .map(|meta| meta.uid)
-                                          // 目标尚不存在：新建文件属主即调用者。
-                                          .unwrap_or(cred.effective_uid.0);
-        if cred.effective_uid.0 != 0 &&
-           cred.effective_uid.0 != owner &&
-           !cred::has_cap(&cred, cred::Capability::Fowner)
-        {
-            return Err(ErrNo::EPERM);
-        }
-    }
-    if creates_new_file || flags & O_PATH != 0 {
+    check_parent_search(path, cred)?;
+    if flags & O_PATH != 0 {
         return Ok(());
     }
     let meta = match active_impl::backend().metadata(path) {
@@ -337,6 +334,9 @@ fn check_existing_open_permission(path : &str,
         Err(VfsError::NotFound) => return Ok(()),
         Err(e) => return Err(vfs_error_to_errno(e)),
     };
+    if flags & O_NOATIME != 0 && !owner_or_fowner(cred, &meta) {
+        return Err(ErrNo::EPERM);
+    }
     let access_mode = flags & O_ACCMODE;
     let wants_read = access_mode == 0 || access_mode == O_RDWR;
     let wants_write = access_mode == O_WRONLY || access_mode == O_RDWR || flags & O_TRUNC != 0;
@@ -346,37 +346,10 @@ fn check_existing_open_permission(path : &str,
     if flags & O_CREAT != 0 && meta.node_type == VfsNodeType::Directory {
         return Err(ErrNo::EISDIR);
     }
-    let cred = cred::current_credentials();
-    if can_access_existing(&meta, &cred, wants_read, wants_write) {
+    let mask = (if wants_read { R_OK } else { 0 }) | (if wants_write { W_OK } else { 0 });
+    if allowed(cred, &meta, mask) {
         Ok(())
     } else {
         Err(ErrNo::EACCES)
     }
-}
-
-fn can_access_existing(meta : &VfsMetadata,
-                       cred : &ProcessCredentials,
-                       wants_read : bool,
-                       wants_write : bool)
-                       -> bool {
-    if cred.effective_uid.0 == 0 {
-        return true;
-    }
-    let mode = u32::from(meta.mode);
-    let (read_bit, write_bit) = if cred.effective_uid.0 == meta.uid {
-        (0o400, 0o200)
-    } else if cred_has_group(cred, Gid(meta.gid)) {
-        (0o040, 0o020)
-    } else {
-        (0o004, 0o002)
-    };
-    (!wants_read || mode & read_bit != 0) && (!wants_write || mode & write_bit != 0)
-}
-
-fn cred_has_group(cred : &ProcessCredentials, gid : Gid) -> bool {
-    cred.effective_gid == gid ||
-    cred.supplementary_groups
-        .iter()
-        .take(cred.supplementary_group_len)
-        .any(|group| *group == gid)
 }

@@ -161,14 +161,6 @@ impl SemaphoreRegistry {
 
 static SEMAPHORES : Mutex<SemaphoreRegistry> = Mutex::new(SemaphoreRegistry::new());
 
-fn identity() -> (u32, u32) {
-    let credentials = cred::current_credentials();
-    (credentials.effective_uid
-                .0,
-     credentials.effective_gid
-                .0)
-}
-
 fn process_id() -> i32 {
     task::current_process_snapshot().map(|process| {
                                         process.pid
@@ -186,26 +178,19 @@ fn now_seconds() -> i64 {
                                        .unwrap_or(0)
 }
 
-fn has_access(set : &SemaphoreSet, alter : bool, uid : u32, gid : u32) -> bool {
-    if uid == 0 {
-        return true;
+fn permissions(object : &SemaphoreSet) -> super::permission::IpcPermission {
+    super::permission::IpcPermission {
+        uid : object.uid, gid : object.gid, cuid : object.cuid, cgid : object.cgid,
+        mode : object.mode as usize,
     }
-    let shift = if uid == set.uid || uid == set.cuid {
-        6
-    } else if gid == set.gid || gid == set.cgid {
-        3
-    } else {
-        0
-    };
-    let required = if alter { 0o2 } else { 0o4 };
-    ((set.mode >> shift) & required) != 0
 }
 
 pub(crate) fn sys_semget(args : SyscallArgs) -> UserRet {
     let key = args.arg(0) as i32;
     let nsems = args.arg(1);
     let flags = args.arg(2);
-    let (uid, gid) = identity();
+    let caller = cred::current_credentials();
+    let (uid, gid) = (caller.effective_uid.0, caller.effective_gid.0);
     let timestamp = now_seconds();
     let result = {
         let mut registry = SEMAPHORES.lock();
@@ -223,9 +208,9 @@ pub(crate) fn sys_semget(args : SyscallArgs) -> UserRet {
                         Some(set) if nsems <= set.values.len() => {
                             let requested = flags & 0o666;
                             let read_ok =
-                                requested & 0o444 == 0 || has_access(set, false, uid, gid);
+                                requested & 0o444 == 0 || permissions(set).allows(&caller, 4);
                             let write_ok =
-                                requested & 0o222 == 0 || has_access(set, true, uid, gid);
+                                requested & 0o222 == 0 || permissions(set).allows(&caller, 2);
                             if read_ok && write_ok {
                                 Ok(id)
                             } else {
@@ -363,7 +348,7 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
         Err(error) => return UserRet::from_error(error),
     };
     let pid = process_id();
-    let (uid, gid) = identity();
+    let caller = cred::current_credentials();
     let mut observed = false;
 
     loop {
@@ -380,7 +365,7 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
                                            });
             };
             observed = true;
-            if !has_access(set, true, uid, gid) {
+            if !permissions(set).allows(&caller, 2) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
             let mut scratch = [0i32; SEMMSL];
@@ -547,7 +532,7 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
     let semnum = args.arg(1);
     let command = args.arg(2) & !IPC_64;
     let argument = args.arg(3);
-    let (uid, gid) = identity();
+    let caller = cred::current_credentials();
     match command {
         IPC_INFO | SEM_INFO => {
             // stress-ng 等用 IPC_INFO/SEM_INFO 探测系统信号量限制。
@@ -593,7 +578,7 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
             else {
                 return UserRet::from_error(ErrNo::EINVAL);
             };
-            if uid != 0 && uid != set.uid && uid != set.cuid {
+            if !permissions(set).administer(&caller) {
                 return UserRet::from_error(ErrNo::EPERM);
             }
             let set = registry.by_id
@@ -619,7 +604,7 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
                     Some(set) => set,
                     None => return UserRet::from_error(ErrNo::EINVAL),
                 };
-                if command != SEM_STAT_ANY && !has_access(set, false, uid, gid) {
+                if command != SEM_STAT_ANY && !permissions(set).allows(&caller, 4) {
                     return UserRet::from_error(ErrNo::EACCES);
                 }
                 set_snapshot(set)
@@ -646,7 +631,7 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
                 Some(set) => set,
                 None => return UserRet::from_error(ErrNo::EINVAL),
             };
-            if uid != 0 && uid != set.uid && uid != set.cuid {
+            if !permissions(set).administer(&caller) {
                 return UserRet::from_error(ErrNo::EPERM);
             }
             set.uid = update.perm.uid;
@@ -663,7 +648,7 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
                 Some(set) => set,
                 None => return UserRet::from_error(ErrNo::EINVAL),
             };
-            if !has_access(set, false, uid, gid) {
+            if !permissions(set).allows(&caller, 4) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
             if semnum >= set.values.len() {
@@ -691,7 +676,7 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
                 Some(set) => set,
                 None => return UserRet::from_error(ErrNo::EINVAL),
             };
-            if !has_access(set, true, uid, gid) {
+            if !permissions(set).allows(&caller, 2) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
             if semnum >= set.values.len() {
@@ -716,7 +701,7 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
                     Some(set) => set,
                     None => return UserRet::from_error(ErrNo::EINVAL),
                 };
-                if !has_access(set, false, uid, gid) {
+                if !permissions(set).allows(&caller, 4) {
                     return UserRet::from_error(ErrNo::EACCES);
                 }
                 set.values
@@ -734,12 +719,12 @@ pub(crate) fn sys_semctl(args : SyscallArgs) -> UserRet {
                 _ => UserRet::from_error(ErrNo::EFAULT),
             }
         }
-        SETALL => set_all(id, argument, uid, gid),
+        SETALL => set_all(id, argument, caller),
         _ => UserRet::from_error(ErrNo::EINVAL),
     }
 }
 
-fn set_all(id : i32, pointer : usize, uid : u32, gid : u32) -> UserRet {
+fn set_all(id : i32, pointer : usize, caller : cred::ProcessCredentials) -> UserRet {
     if pointer == 0 {
         return UserRet::from_error(ErrNo::EFAULT);
     }
@@ -751,7 +736,7 @@ fn set_all(id : i32, pointer : usize, uid : u32, gid : u32) -> UserRet {
             Some(set) => set,
             None => return UserRet::from_error(ErrNo::EINVAL),
         };
-        if !has_access(set, true, uid, gid) {
+        if !permissions(set).allows(&caller, 2) {
             return UserRet::from_error(ErrNo::EACCES);
         }
         set.values.len()

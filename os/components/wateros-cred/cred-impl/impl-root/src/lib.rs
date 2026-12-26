@@ -1,11 +1,17 @@
 #![no_std]
-#![allow(static_mut_refs)]
-//! impl-root：初始 root + privileged set*id 策略。
-//!
-//! 状态存储与凭证策略位于 [`registry`]，面向上层的生命周期 hook 位于 [`hooks`]。
+//! impl-root 初始化首个任务的身份，随后按照凭证快照执行权限检查。
 
+mod access;
+mod capability;
 mod hooks;
 mod registry;
+mod setid;
 
+#[cfg(any(test, feature = "self_test"))]
+mod tests;
+
+pub use access::*;
 pub use hooks::*;
 pub use registry::PerTaskCredRegistry;
+#[cfg(feature = "self_test")]
+pub use tests::self_test;

@@ -61,7 +61,7 @@ pub(crate) fn sys_acct(args: SyscallArgs) -> UserRet {
 }
 
 fn do_acct(path_ptr: usize) -> Result<(), ErrNo> {
-    if cred::current_credentials().effective_uid.0 != 0 {
+    if !cred::has_cap(&cred::current_credentials(), cred::Capability::SysPacct) {
         return Err(ErrNo::EPERM);
     }
     if path_ptr == 0 {
@@ -112,7 +112,7 @@ pub(crate) fn record_current_process_exit(exit_code: isize) {
         return;
     };
     let leader = process.leader_task_id;
-    let cred = cred::credentials_for(leader);
+    let cred = cred::current_credentials();
     let record = build_record(process.pid.raw(), leader, exit_code, &cred);
     if let Err(e) = append_record(path.as_str(), &record) {
         log::warn!("[syscall] acct append {} failed: {:?}", path, e);

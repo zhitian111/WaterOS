@@ -1,16 +1,5 @@
 use super::*;
 
-/// Linux capability 子集；与 `capget(2)` 返回的 effective/permitted 位对齐。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Capability {
-    /// `CAP_CHOWN`：任意修改文件 uid/gid。
-    Chown,
-    /// `CAP_FOWNER`：忽略文件属主限制（`O_NOATIME` 打开等）。
-    Fowner,
-    /// `CAP_SYS_ADMIN`：trusted/security xattr 等管理操作。
-    SysAdmin,
-}
-
 /// per-task 凭证生命周期后端。
 pub trait CredentialBackend {
     /// 读取指定任务的凭证；无条目时由 impl 决定（impl-root：panic）。调用者应只
@@ -23,39 +12,28 @@ pub trait CredentialBackend {
     /// fork 后复制父凭证到子任务。
     fn fork_cred(&mut self, parent : TaskId, child : TaskId);
 
-    /// execve 后更新凭证（首版 no-op；将来解析 S_ISUID/S_ISGID）。
-    fn on_exec(&mut self, tid : TaskId);
+    /// 同组线程共享凭证，单独继承线程标志。
+    fn share_cred(&mut self, parent : TaskId, child : TaskId);
+
+    /// 在不可回退的 exec 提交阶段更新凭证，使用最终可执行文件的属性。
+    fn on_exec(&mut self, tid : TaskId, file : ExecFile);
 
     /// 任务 reap 后删除侧表条目。
     fn drop_task_cred(&mut self, tid : TaskId);
 }
 
-/// per-task 凭证 ID 更新后端。
+/// 对同一份凭证完成授权与更新，拒绝时不得留下部分修改。
 pub trait CredentialMutation {
-    /// 更新 uid 三元组；`None` 表示 Linux set*id API 的 `-1` 保持不变。
-    fn set_resuid(&mut self,
-                  tid : TaskId,
-                  real_uid : Option<Uid>,
-                  effective_uid : Option<Uid>,
-                  saved_uid : Option<Uid>);
-
-    /// 更新 gid 三元组；`None` 表示 Linux set*id API 的 `-1` 保持不变。
-    fn set_resgid(&mut self,
-                  tid : TaskId,
-                  real_gid : Option<Gid>,
-                  effective_gid : Option<Gid>,
-                  saved_gid : Option<Gid>);
-
-    /// 替换 supplementary 组列表。
-    fn set_supplementary_groups(&mut self, tid : TaskId, groups : &[Gid]);
+    fn apply(&mut self, tid : TaskId, change : CredentialChange<'_>)
+             -> Result<(), CredentialError>;
 }
 
-/// 权限与 capability 检查（P1 占位）。
+/// 仅根据传入快照检查权限，不再次查询调度器或凭证表。
 pub trait AccessCheck {
-    /// 是否拥有指定 capability（impl-root 当前恒 true）。
+    /// effective 集合是否包含指定 capability。
     fn has_cap(&self, cred : &ProcessCredentials, cap : Capability) -> bool;
 
-    /// 是否允许对 inode 元数据执行 access 类操作（impl-root 当前恒 true）。
+    /// 按 fs UID/GID 和 effective 能力检查权限，mode 包含文件类型位，mask 使用 R/W/X = 4/2/1。
     fn may_access_inode(&self,
                         cred : &ProcessCredentials,
                         inode_uid : Uid,

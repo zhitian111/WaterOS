@@ -4,9 +4,9 @@
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use cred::api::ProcessCredentials;
+use super::permission::check_parent_search;
 use vfs::active_impl;
-use vfs::api::{SingleRootReadView, VfsError, VfsNodeType};
+use vfs::api::SingleRootReadView;
 
 use super::path_at::{resolve_path_at, resolve_symlinks, AT_FDCWD};
 use crate::user_copy::{copy_to_user_struct, copy_user_path_cstr};
@@ -83,14 +83,15 @@ pub(crate) fn sys_statfs(args : SyscallArgs) -> UserRet {
         Ok(path) => path,
         Err(e) => return UserRet::from_error(e),
     };
-    let cred = cred::current_credentials();
-    if let Err(e) = check_parent_search(resolved.as_str(), &cred) {
-        return UserRet::from_error(e);
-    }
     let resolved = match resolve_symlinks(resolved.as_str(), FinalSymlink::Follow) {
         Ok(path) => path,
         Err(e) => return UserRet::from_error(e),
     };
+
+    let cred = cred::current_credentials();
+    if let Err(e) = check_parent_search(resolved.as_str(), &cred) {
+        return UserRet::from_error(e);
+    }
 
     if let Err(e) = active_impl::backend().metadata(resolved.as_str()) {
         return UserRet::from_error(vfs_error_to_errno(e));
@@ -104,40 +105,6 @@ pub(crate) fn sys_statfs(args : SyscallArgs) -> UserRet {
     }
 }
 
-fn check_parent_search(path : &str, cred : &ProcessCredentials) -> Result<(), ErrNo> {
-    if cred.effective_uid.0 == 0 {
-        return Ok(());
-    }
-
-    let parts : alloc::vec::Vec<&str> = path.trim_start_matches('/')
-                                            .split('/')
-                                            .filter(|part| !part.is_empty())
-                                            .collect();
-    if parts.len() <= 1 {
-        return Ok(());
-    }
-
-    let mut current = alloc::string::String::from("/");
-    for part in &parts[..parts.len() - 1] {
-        if current != "/" {
-            current.push('/');
-        }
-        current.push_str(part);
-        match active_impl::backend().metadata(current.as_str()) {
-            Ok(meta) if meta.node_type == VfsNodeType::Directory => {
-                if meta.mode & 0o111 == 0 {
-                    return Err(ErrNo::EACCES);
-                }
-            }
-            Ok(_) => return Err(ErrNo::ENOTDIR),
-            Err(VfsError::NotFound) => return Err(ErrNo::ENOENT),
-            Err(e) => return Err(vfs_error_to_errno(e)),
-        }
-    }
-    Ok(())
-}
-
-// 本方法代码由AI完成
 pub(crate) fn sys_fstatfs(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let buf_ptr = args.arg(1);

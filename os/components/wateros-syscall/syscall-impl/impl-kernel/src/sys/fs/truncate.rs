@@ -6,7 +6,7 @@ extern crate alloc;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use cred::api::{Gid, ProcessCredentials};
+use super::permission::{allowed, check_parent_search, W_OK};
 use vfs::active_impl;
 use vfs::api::{SingleRootReadView, VfsError, VfsNodeType};
 
@@ -61,7 +61,7 @@ pub(crate) fn sys_truncate(args : SyscallArgs) -> UserRet {
             if meta.node_type != VfsNodeType::File {
                 return UserRet::from_error(ErrNo::EINVAL);
             }
-            if !can_write_file(&meta, &cred) {
+            if !allowed(&cred, &meta, W_OK) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
         }
@@ -89,66 +89,6 @@ fn exceeds_fsize_rlimit(len : u64) -> bool {
     len > limit.cur
 }
 
-fn can_write_file(meta : &vfs::api::VfsMetadata, cred : &ProcessCredentials) -> bool {
-    if cred.effective_uid.0 == 0 {
-        return true;
-    }
-    let mode = u32::from(meta.mode);
-    if cred.effective_uid.0 == meta.uid {
-        return mode & 0o200 != 0;
-    }
-    if cred_has_group(cred, Gid(meta.gid)) {
-        return mode & 0o020 != 0;
-    }
-    mode & 0o002 != 0
-}
-
-fn cred_has_group(cred : &ProcessCredentials, gid : Gid) -> bool {
-    cred.effective_gid == gid ||
-    cred.supplementary_groups
-        .iter()
-        .take(cred.supplementary_group_len)
-        .any(|group| *group == gid)
-}
-
-fn check_parent_search(path : &str, cred : &ProcessCredentials) -> Result<(), ErrNo> {
-    if cred.effective_uid.0 == 0 {
-        return Ok(());
-    }
-
-    let parts : alloc::vec::Vec<&str> = path.trim_start_matches('/')
-                                            .split('/')
-                                            .filter(|part| !part.is_empty())
-                                            .collect();
-    if parts.len() <= 1 {
-        return Ok(());
-    }
-
-    let mut current = alloc::string::String::from("/");
-    for part in &parts[..parts.len() - 1] {
-        if current != "/" {
-            current.push('/');
-        }
-        current.push_str(part);
-        let meta = active_impl::backend().metadata(current.as_str())
-                                         .map_err(vfs_error_to_errno)?;
-        if meta.node_type != VfsNodeType::Directory {
-            return Err(ErrNo::ENOTDIR);
-        }
-        let mode = u32::from(meta.mode);
-        let executable = if cred.effective_uid.0 == meta.uid {
-            mode & 0o100 != 0
-        } else if cred_has_group(cred, Gid(meta.gid)) {
-            mode & 0o010 != 0
-        } else {
-            mode & 0o001 != 0
-        };
-        if !executable {
-            return Err(ErrNo::EACCES);
-        }
-    }
-    Ok(())
-}
 pub(crate) fn sys_ftruncate(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let len = args.arg(1);

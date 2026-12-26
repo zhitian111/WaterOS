@@ -76,6 +76,10 @@ fn apply_process_rlimit_for(pid : task::ProcessId,
     if resource == RLIMIT_NOFILE && limit.max > NR_OPEN {
         return Err(ErrNo::EPERM);
     }
+    if limit.max > process_rlimit_for(pid, resource).max &&
+       !cred::has_cap(&cred::current_credentials(), cred::Capability::SysResource) {
+        return Err(ErrNo::EPERM);
+    }
     task::set_process_resource_limit(
         pid,
         resource,
@@ -118,17 +122,13 @@ fn can_set_rlimit(pid : task::ProcessId) -> bool {
         return true;
     }
     let caller = cred::current_credentials();
-    if caller.effective_uid.0 == 0 {
+    if cred::has_cap(&caller, cred::Capability::SysResource) {
         return true;
     }
     let Some(leader) = task::leader_task_for_process(pid) else {
         return false;
     };
-    let target = cred::credentials_for(leader);
-    caller.real_uid.0 == target.real_uid.0 ||
-    caller.real_uid.0 == target.effective_uid.0 ||
-    caller.effective_uid.0 == target.real_uid.0 ||
-    caller.effective_uid.0 == target.effective_uid.0
+    cred::try_credentials_for(leader).is_some_and(|target| caller.matches_target_ids(&target))
 }
 
 /// `getrlimit(resource, rlim)` — 获取资源限制。

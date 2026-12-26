@@ -7,9 +7,9 @@ use alloc::format;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use cred::api::{Gid, ProcessCredentials};
+use super::permission::{check_directory_create, check_sticky_parent, parent_path};
 use vfs::active_impl;
-use vfs::api::{FinalSymlink, SingleRootReadView, VfsError, VfsMetadata, VfsNodeType};
+use vfs::api::{FinalSymlink, SingleRootReadView, VfsError, VfsNodeType};
 
 use super::path_at::{resolve_path_at, resolve_symlinks};
 use crate::user_copy::copy_user_path_cstr;
@@ -234,16 +234,13 @@ fn path_is_beneath(path : &str, parent : &str) -> bool {
 
 fn check_rename_permission(old_path : &str, new_path : &str, exchange : bool) -> Result<(), ErrNo> {
     let cred = cred::current_credentials();
-    if cred.effective_uid.0 == 0 {
-        return Ok(());
-    }
     let old_parent = parent_path(old_path);
     let new_parent = parent_path(new_path);
-    let old_parent_meta = check_parent_write_search(old_parent, &cred)?;
+    let old_parent_meta = check_directory_create(old_parent, &cred)?;
     let new_parent_meta = if new_parent == old_parent {
         old_parent_meta.clone()
     } else {
-        check_parent_write_search(new_parent, &cred)?
+        check_directory_create(new_parent, &cred)?
     };
     let old_meta = active_impl::backend().metadata(old_path)
                                          .map_err(vfs_error_to_errno)?;
@@ -258,62 +255,6 @@ fn check_rename_permission(old_path : &str, new_path : &str, exchange : bool) ->
         Err(e) => return Err(vfs_error_to_errno(e)),
     }
     Ok(())
-}
-
-fn check_parent_write_search(path : &str,
-                             cred : &ProcessCredentials)
-                             -> Result<VfsMetadata, ErrNo> {
-    let meta = match active_impl::backend().metadata(path) {
-        Ok(meta) if meta.node_type == VfsNodeType::Directory => meta,
-        Ok(_) => return Err(ErrNo::ENOTDIR),
-        Err(VfsError::NotFound) => return Err(ErrNo::ENOENT),
-        Err(e) => return Err(vfs_error_to_errno(e)),
-    };
-    if can_write_search_directory(&meta, cred) {
-        Ok(meta)
-    } else {
-        Err(ErrNo::EACCES)
-    }
-}
-
-fn check_sticky_parent(parent_meta : &VfsMetadata,
-                       child_meta : &VfsMetadata,
-                       cred : &ProcessCredentials)
-                       -> Result<(), ErrNo> {
-    if parent_meta.mode & 0o1000 == 0 ||
-       cred.effective_uid.0 == parent_meta.uid ||
-       cred.effective_uid.0 == child_meta.uid
-    {
-        Ok(())
-    } else {
-        Err(ErrNo::EPERM)
-    }
-}
-
-fn can_write_search_directory(meta : &VfsMetadata, cred : &ProcessCredentials) -> bool {
-    let mode = u32::from(meta.mode);
-    let required = if cred.effective_uid.0 == meta.uid {
-        0o300
-    } else if cred_has_group(cred, Gid(meta.gid)) {
-        0o030
-    } else {
-        0o003
-    };
-    mode & required == required
-}
-
-fn cred_has_group(cred : &ProcessCredentials, gid : Gid) -> bool {
-    cred.effective_gid == gid ||
-    cred.supplementary_groups
-        .iter()
-        .take(cred.supplementary_group_len)
-        .any(|group| *group == gid)
-}
-
-fn parent_path(path : &str) -> &str {
-    path.rsplit_once('/')
-        .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
-        .unwrap_or("/")
 }
 
 fn rename_exchange(old_path : &str, new_path : &str) -> Result<(), ErrNo> {

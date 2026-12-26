@@ -3,7 +3,7 @@
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use task::ProcessCaps;
+use cred::{CredentialChange, ProcessCaps};
 use task::ProcessId;
 use task::ThreadId;
 
@@ -33,21 +33,16 @@ struct CapUserData {
     inheritable : u32,
 }
 
-fn cap_target_process(pid : i32) -> Option<ProcessId> {
-    if pid == 0 {
-        return task::current_process_task_snapshot().map(|snapshot| snapshot.pid);
-    }
-    let raw = pid as usize;
-    let process_pid = ProcessId::from_raw(raw);
-    if task::process_snapshot(process_pid).is_some() {
-        return Some(process_pid);
-    }
-    let task_id = task::task_id_for_thread(ThreadId::from_raw(raw))?;
-    task::process_task_snapshot(task_id).map(|snapshot| snapshot.pid)
-}
-
-fn cap_target_exists(pid : i32) -> bool {
-    cap_target_process(pid).is_some()
+/// 先解析用户 PID/TID，凭证表一律使用内核 TaskId。
+fn cap_target(pid : i32) -> Option<(task::TaskId, ProcessId)> {
+    let tid = if pid == 0 {
+        task::current_task_id()?
+    } else if let Some(group) = task::process_snapshot(ProcessId::from_raw(pid as usize)) {
+        group.leader_task_id
+    } else {
+        task::task_id_for_thread(ThreadId::from_raw(pid as usize))?
+    };
+    Some((tid, task::process_task_snapshot(tid)?.pid))
 }
 
 fn cap_version_ok(version : u32) -> bool {
@@ -72,60 +67,19 @@ fn cap_data_words(version : u32) -> usize {
     }
 }
 
-/// 读取目标进程的 capability 三集合；`pid == 0` 表示当前进程。
-fn process_caps_of(pid : i32) -> CapUserData {
-    let target = cap_target_process(pid);
-    match target.and_then(|process_pid| task::process_caps(process_pid)) {
-        Some(caps) => CapUserData { effective : caps.effective,
-                                    permitted : caps.permitted,
-                                    inheritable : caps.inheritable },
-        None => CapUserData { effective : 0,
-                              permitted : 0,
-                              inheritable : 0 },
-    }
-}
-
-/// 当前进程的 capability 状态（含 bounding）；缺失时按 root 兜底。
-fn current_process_caps() -> ProcessCaps {
-    task::current_process_task_snapshot().map(|snapshot| snapshot.pid)
-                                         .and_then(|pid| task::process_caps(pid))
-                                         .unwrap_or(ProcessCaps::ROOT)
-}
-
 pub(crate) fn cap_bset_read(cap : usize) -> UserRet {
-    // WaterOS 只支持低 32 位 capability；超出范围按 Linux 语义返回 EINVAL
-    // （libcap 的 cap_last_cap() 二分探测依赖这一点）。
-    if cap >= 32 {
+    if cap > ProcessCaps::CAP_LAST_CAP as usize {
         return UserRet::from_error(ErrNo::EINVAL);
     }
-    let in_set = ((current_process_caps().bounding >> cap) & 1) as usize;
-    UserRet::from_success(in_set)
+    let caps = cred::current_credentials().caps;
+    UserRet::from_success(((caps.bounding >> cap) & 1) as usize)
 }
 
 pub(crate) fn cap_bset_drop(cap : usize) -> UserRet {
-    if cap >= 32 {
+    if cap > ProcessCaps::CAP_LAST_CAP as usize {
         return UserRet::from_error(ErrNo::EINVAL);
     }
-    let Some(current_pid) = task::current_process_task_snapshot().map(|snapshot| snapshot.pid)
-    else {
-        return UserRet::from_error(ErrNo::ESRCH);
-    };
-    let caps = task::process_caps(current_pid).unwrap_or(ProcessCaps::ROOT);
-    let cred = cred::current_credentials();
-    // Linux cap_bset_drop：需要 euid==0 或 effective 持有 CAP_SETPCAP。
-    if cred.effective_uid.0 != 0 && caps.effective & ProcessCaps::CAP_SETPCAP == 0 {
-        return UserRet::from_error(ErrNo::EPERM);
-    }
-    // 从 bounding 去掉后，同步把各集合中该 cap 剪掉（Linux 会 prune）。
-    let bit = 1u32 << cap;
-    let stored = ProcessCaps { effective : caps.effective & !bit,
-                               permitted : caps.permitted & !bit,
-                               inheritable : caps.inheritable & !bit,
-                               bounding : caps.bounding & !bit };
-    if task::set_process_caps(current_pid, stored).is_err() {
-        return UserRet::from_error(ErrNo::EPERM);
-    }
-    UserRet::from_success(0)
+    super::apply(CredentialChange::DropBounding(cap as u32))
 }
 
 pub(crate) fn sys_capget(args : SyscallArgs) -> UserRet {
@@ -150,9 +104,10 @@ pub(crate) fn sys_capget(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EINVAL);
     }
 
-    if !cap_target_exists(hdr.pid) {
+    let Some(snapshot) = cap_target(hdr.pid).and_then(|(tid, _)| cred::try_credentials_for(tid))
+    else {
         return UserRet::from_error(ErrNo::ESRCH);
-    }
+    };
 
     // Linux 允许 `capget(&hdr, NULL)` 作为版本探测：只确认版本受支持，
     // 不写数据即返回成功（libcap-ng 的 capng_apply 依赖此语义）。
@@ -162,7 +117,12 @@ pub(crate) fn sys_capget(args : SyscallArgs) -> UserRet {
 
     // 合法版本的 capget 不重写 header。尤其 pid=0 必须保持为 0；内部 TaskId
     // 不是 Linux PID，把它写回会让随后复用 header 的 capset 错设其它目标。
-    let caps = process_caps_of(hdr.pid);
+    let caps = CapUserData { effective : snapshot.caps
+                                                 .effective,
+                             permitted : snapshot.caps
+                                                 .permitted,
+                             inheritable : snapshot.caps
+                                                   .inheritable };
     if copy_to_user_struct(data_ptr, &caps).is_err() {
         return UserRet::from_error(ErrNo::EFAULT);
     }
@@ -171,7 +131,9 @@ pub(crate) fn sys_capget(args : SyscallArgs) -> UserRet {
         let zero = CapUserData { effective : 0,
                                  permitted : 0,
                                  inheritable : 0 };
-        let ptr = data_ptr + word * core::mem::size_of::<CapUserData>();
+        let Some(ptr) = data_ptr.checked_add(word * core::mem::size_of::<CapUserData>()) else {
+            return UserRet::from_error(ErrNo::EFAULT);
+        };
         if copy_to_user_struct(ptr, &zero).is_err() {
             return UserRet::from_error(ErrNo::EFAULT);
         }
@@ -200,15 +162,14 @@ pub(crate) fn sys_capset(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(ErrNo::EINVAL);
     }
 
-    if !cap_target_exists(hdr.pid) {
+    let Some((_, target_pid)) = cap_target(hdr.pid) else {
         return UserRet::from_error(ErrNo::ESRCH);
-    }
-
-    let current_pid =
-        task::current_process_task_snapshot().map(|snapshot| snapshot.pid)
-                                             .unwrap_or(ProcessId::from_raw(usize::MAX));
-    // Linux 允许用同一线程组中的 TID 指定当前进程；统一映射后再判断归属。
-    if cap_target_process(hdr.pid) != Some(current_pid) {
+    };
+    let Some(current) = task::current_process_task_snapshot() else {
+        return UserRet::from_error(ErrNo::ESRCH);
+    };
+    // 同一线程组共享凭证；只允许通过本组 PID/TID 修改当前组。
+    if target_pid != current.pid {
         return UserRet::from_error(ErrNo::EPERM);
     }
 
@@ -216,14 +177,12 @@ pub(crate) fn sys_capset(args : SyscallArgs) -> UserRet {
         Ok(c) => c,
         Err(e) => return UserRet::from_error(e),
     };
-    // 自洽性：effective 必须是 requested permitted 的子集（Linux capset 强制）。
-    if caps.effective & !caps.permitted != 0 {
-        return UserRet::from_error(ErrNo::EPERM);
-    }
     // WaterOS 只支持低 32 位 capability（word 0）；V2/V3 的第二个
     // CapUserData（cap 32..63）请求非零时明确拒绝，避免静默忽略。
     if cap_data_words(hdr.version) > 1 {
-        let word1_ptr = data_ptr + core::mem::size_of::<CapUserData>();
+        let Some(word1_ptr) = data_ptr.checked_add(core::mem::size_of::<CapUserData>()) else {
+            return UserRet::from_error(ErrNo::EFAULT);
+        };
         let word1 : CapUserData = match copy_from_user_struct(word1_ptr) {
             Ok(c) => c,
             Err(e) => return UserRet::from_error(e),
@@ -233,35 +192,7 @@ pub(crate) fn sys_capset(args : SyscallArgs) -> UserRet {
         }
     }
 
-    let current = task::process_caps(current_pid).unwrap_or(ProcessCaps::ROOT);
-    // 所有集合都不能超出 bounding set（Linux 对 root 同样生效）。
-    if caps.permitted & !current.bounding != 0 || caps.inheritable & !current.bounding != 0 {
-        return UserRet::from_error(ErrNo::EPERM);
-    }
-    // Linux cap_capset：特权与否看 effective 是否持有 CAP_SETPCAP，不是
-    // euid==0。root 默认有 CAP_SETPCAP 可任意设置；但可先 capset 去掉
-    // SETPCAP 再进入受限场景（LTP capset03 就是这样测的）。
-    let privileged = current.effective & ProcessCaps::CAP_SETPCAP != 0;
-    if !privileged {
-        // permitted 只减不增（Linux）；配合 PR_SET_KEEPCAPS，setuid 之后仍可
-        // 重设 permitted 子集（setpriv 的 “reactivate capabilities” 流程）。
-        if caps.permitted & !current.permitted != 0 {
-            return UserRet::from_error(ErrNo::EPERM);
-        }
-        // inheritable 只减不增（Linux capset 语义：非特权进程不能新增
-        // inheritable cap，避免通过 exec 传递）。
-        if caps.inheritable & !current.inheritable != 0 {
-            return UserRet::from_error(ErrNo::EPERM);
-        }
-    }
-
-    let stored = ProcessCaps { effective : caps.effective,
-                               permitted : caps.permitted,
-                               inheritable : caps.inheritable,
-                               bounding : current.bounding };
-    if task::set_process_caps(current_pid, stored).is_err() {
-        return UserRet::from_error(ErrNo::EPERM);
-    }
-
-    UserRet::from_success(0)
+    super::apply(CredentialChange::CapSet { effective : caps.effective,
+                                            permitted : caps.permitted,
+                                            inheritable : caps.inheritable })
 }

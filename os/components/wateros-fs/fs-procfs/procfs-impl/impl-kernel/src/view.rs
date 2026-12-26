@@ -433,9 +433,9 @@ impl ProcFsView for KernelProcFs {
             // WCOREDUMP/CLD_DUMPED 仍由信号默认动作与 RLIMIT_CORE 决定。
             ProcNode::SysKernelCorePattern => Ok(b"core\n".to_vec()),
             ProcNode::SysKernelTainted => Ok(b"0\n".to_vec()),
-            // 与 task::ProcessCaps::CAP_LAST_CAP（WaterOS 只支持低 32 位
-            // capability）保持一致；libcap 靠此探测 cap_last_cap。
-            ProcNode::SysKernelCapLastCap => Ok(b"31\n".to_vec()),
+            ProcNode::SysKernelCapLastCap => {
+                Ok(alloc::format!("{}\n", cred::ProcessCaps::CAP_LAST_CAP).into_bytes())
+            }
             ProcNode::SysKernelOsType => Ok(b"Linux\n".to_vec()),
             ProcNode::SysKernelOsRelease => Ok(b"6.6.0-wateros\n".to_vec()),
             ProcNode::SysKernelVersion => Ok(b"#1 SMP WaterOS\n".to_vec()),

@@ -1,35 +1,22 @@
-# Credential API v0 开发手册
+# Credential API v0
 
-[Credential 总览](../../README.md) · [Syscall cred 手册](../../../../components/wateros-syscall/syscall-impl/impl-kernel/src/sys/cred/README.md)
+[组件总览](../../README.md) · [后端手册](../../cred-impl/impl-root/README.md) · [系统调用适配](../../../wateros-syscall/syscall-impl/impl-kernel/src/sys/cred/README.md)
 
-本 crate 定义 UID/GID 快照、生命周期、修改与权限检查契约，不保存 task 状态，也不做用户拷贝或 errno 转换。`TaskId` 只是数值别名，调用方必须使用内核调度实体 ID，不能传 PID/TID 后依赖数值碰巧一致。
+本契约只使用值类型和内核 `TaskId`，不依赖具体 task、VFS 或 Linux errno。
 
-## 数据结构
+- [types.rs](src/types.rs) 的 `ProcessCredentials` 保存 real/effective/saved/fs UID/GID、
+  最多 32 个附加组、`caps` 和 `keep_caps`。`TaskCredentials` 另含线程私有的 `no_new_privs`。
+  `in_group` 仅检查 fs GID 与附加组数组中的有效部分。
+- [capability.rs](src/capability.rs) 定义 `Capability` 的 Linux 位号和从 task API 迁入的
+  `ProcessCaps`。能力有效集必须包含于许可集，许可集和可继承集均受 bounding 限制。
+- [change.rs](src/change.rs) 用 `CredentialChange` 描述一次操作，`IdChange` 区分
+  set、setre 和 setres。`None` 表示用户传入的 32 位 -1 哨兵。`ExecFile` 描述最终 ELF 的属主、
+  属组与 mode。
+- [traits.rs](src/traits.rs) 中 `CredentialBackend` 处理 spawn、复制、共享、exec 和回收。
+  `CredentialMutation::apply` 将授权和修改合并为一次提交，失败时返回
+  `MissingTask`、`InvalidArgument` 或 `PermissionDenied`，保持原状态。
+  `AccessCheck` 根据已取得的快照判断权限。
 
-`ProcessCredentials` 保存 real/effective/saved/fs UID/GID，以及最多 32 个 supplementary GID。各 ID 用途不同：real 表示登录身份，effective 通常参与特权判断，saved 支持恢复身份，fs ID 用于文件权限。新增 syscall 时不要把四者统一读写，除非对应 Linux 操作明确要求。
-
-当前 mutation helper 是 privileged 语义：
-
-- `set_uid/set_gid` 同时更新 real/effective/saved/fs。
-- `set_reuid/set_regid` 的 `None` 对应用户 ABI `-1`，任一字段变化后 saved/fs 跟随 effective。
-- `set_resuid/set_resgid` 独立修改三元组，fs 始终跟随 effective。
-- `set_supplementary_groups` 假定上游已保证长度不超过 32；直接调用前必须检查。
-
-API 不负责判断非特权进程能否执行上述变化。增加完整 set*id 规则时，应先定义校验/错误返回接口，不能继续用无返回值 mutation 后在 syscall 层部分猜测。
-
-## Trait 边界
-
-`CredentialBackend` 管 spawn/fork/exec/reap；`CredentialMutation` 管快照变化；`AccessCheck` 是 capability/inode 授权入口。真实 `impl-root::has_cap` 仅对 effective UID 0 返回 true，API 源码中“恒 true”的旧注释不是当前行为；`may_access_inode` 才是尚未落实、当前恒 true 的占位。
-
-新增字段或能力必须定义：root 默认、fork 复制、CLONE_THREAD 共享、exec 保留/重置、最后线程回收、快照暴露以及 VFS 调用点。API 错误属于领域错误，Linux errno 留给 syscall。
-
-## 增加 credential syscall 示例
-
-例如实现 `setfsuid`：
-
-1. 在快照/API 中增加只修改 fs UID 的方法，并定义旧值返回和权限失败的表达。
-2. impl-root 在有效 owner 的共享快照上修改，使线程组共享者立即可见。
-3. syscall 校验 32 位输入和授权，调用 API，按 ABI 返回旧 fsuid。
-4. 文件权限路径确认读取 `fs_uid` 而不是 effective UID。
-5. 测试 root、非 root、fork 隔离、clone 共享、exec 与 task reap 后的缺失条目。
-
+调用者应将旧的 `set_resuid` 等无条件写接口迁移到 `apply_current`，并显式处理结果。
+以前的 `on_exec(tid)` 需要补充文件属性。新增字段时同时定义首任务值、fork 与线程继承、
+exec 转换、查询、回收和自检。

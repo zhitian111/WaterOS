@@ -1,21 +1,22 @@
+//! setuid/setgid 系列的目标 ID 规划与能力转换。
+use super::access::has_cap;
+use api_v0::{Capability, CredentialError, Gid, IdChange, ProcessCredentials, Uid};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct IdTriplet {
+struct IdTriplet {
     /// real UID/GID。
-    pub(crate) real : u32,
+    real : u32,
     /// effective UID/GID，用于权限检查。
-    pub(crate) effective : u32,
+    effective : u32,
     /// saved-set UID/GID，用于无特权恢复。
-    pub(crate) saved : u32,
+    saved : u32,
 }
 
 fn is_current_id(current : IdTriplet, requested : u32) -> bool {
     requested == current.real || requested == current.effective || requested == current.saved
 }
 
-pub(crate) fn plan_set_id(current : IdTriplet,
-                          requested : u32,
-                          privileged : bool)
-                          -> Option<IdTriplet> {
+fn plan_set_id(current : IdTriplet, requested : u32, privileged : bool) -> Option<IdTriplet> {
     if privileged {
         return Some(IdTriplet { real : requested,
                                 effective : requested,
@@ -28,11 +29,11 @@ pub(crate) fn plan_set_id(current : IdTriplet,
                      ..current })
 }
 
-pub(crate) fn plan_set_re_id(current : IdTriplet,
-                             requested_real : Option<u32>,
-                             requested_effective : Option<u32>,
-                             privileged : bool)
-                             -> Option<IdTriplet> {
+fn plan_set_re_id(current : IdTriplet,
+                  requested_real : Option<u32>,
+                  requested_effective : Option<u32>,
+                  privileged : bool)
+                  -> Option<IdTriplet> {
     if !privileged {
         if requested_real.is_some_and(|id| id != current.real && id != current.effective) {
             return None;
@@ -55,12 +56,12 @@ pub(crate) fn plan_set_re_id(current : IdTriplet,
     Some(next)
 }
 
-pub(crate) fn plan_set_res_id(current : IdTriplet,
-                              requested_real : Option<u32>,
-                              requested_effective : Option<u32>,
-                              requested_saved : Option<u32>,
-                              privileged : bool)
-                              -> Option<IdTriplet> {
+fn plan_set_res_id(current : IdTriplet,
+                   requested_real : Option<u32>,
+                   requested_effective : Option<u32>,
+                   requested_saved : Option<u32>,
+                   privileged : bool)
+                   -> Option<IdTriplet> {
     if !privileged &&
        [requested_real,
         requested_effective,
@@ -74,6 +75,77 @@ pub(crate) fn plan_set_res_id(current : IdTriplet,
     Some(IdTriplet { real : requested_real.unwrap_or(current.real),
                      effective : requested_effective.unwrap_or(current.effective),
                      saved : requested_saved.unwrap_or(current.saved) })
+}
+
+fn plan<T : Copy>(current : IdTriplet,
+                  change : IdChange<T>,
+                  raw : fn(T) -> u32,
+                  privileged : bool)
+                  -> Result<IdTriplet, CredentialError> {
+    let next = match change {
+                   IdChange::Set(id) => plan_set_id(current, raw(id), privileged),
+                   IdChange::SetRe(r, e) => plan_set_re_id(current,
+                                                           r.map(raw),
+                                                           e.map(raw),
+                                                           privileged),
+                   IdChange::SetRes(r, e, s) => plan_set_res_id(current,
+                                                                r.map(raw),
+                                                                e.map(raw),
+                                                                s.map(raw),
+                                                                privileged),
+               }.ok_or(CredentialError::PermissionDenied)?;
+    if [next.real,
+        next.effective,
+        next.saved].contains(&u32::MAX)
+    {
+        return Err(CredentialError::InvalidArgument);
+    }
+    Ok(next)
+}
+
+pub(super) fn user(cred : &mut ProcessCredentials,
+                   change : IdChange<Uid>)
+                   -> Result<(), CredentialError> {
+    let old = IdTriplet { real : cred.real_uid.0,
+                          effective : cred.effective_uid.0,
+                          saved : cred.saved_uid.0 };
+    let next = plan(old,
+                    change,
+                    |uid| uid.0,
+                    has_cap(cred, Capability::Setuid))?;
+    if is_current_id(old, 0) && !is_current_id(next, 0) {
+        // 只有最后一个 root 身份消失才丢弃 permitted，允许暂时切换 euid 后恢复。
+        if !cred.keep_caps {
+            cred.caps.permitted = 0;
+        }
+        cred.caps.effective = 0;
+    } else if old.effective == 0 && next.effective != 0 {
+        cred.caps.effective = 0;
+    } else if old.effective != 0 && next.effective == 0 {
+        cred.caps.effective = cred.caps.permitted;
+    }
+    cred.real_uid = Uid(next.real);
+    cred.effective_uid = Uid(next.effective);
+    cred.saved_uid = Uid(next.saved);
+    cred.fs_uid = cred.effective_uid;
+    Ok(())
+}
+
+pub(super) fn group(cred : &mut ProcessCredentials,
+                    change : IdChange<Gid>)
+                    -> Result<(), CredentialError> {
+    let old = IdTriplet { real : cred.real_gid.0,
+                          effective : cred.effective_gid.0,
+                          saved : cred.saved_gid.0 };
+    let next = plan(old,
+                    change,
+                    |gid| gid.0,
+                    has_cap(cred, Capability::Setgid))?;
+    cred.real_gid = Gid(next.real);
+    cred.effective_gid = Gid(next.effective);
+    cred.saved_gid = Gid(next.saved);
+    cred.fs_gid = cred.effective_gid;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -143,4 +215,3 @@ mod tests {
                                     saved : 600 }));
     }
 }
-// setuid/setgid 系列系统调用的目标 ID 规划与权限校验。

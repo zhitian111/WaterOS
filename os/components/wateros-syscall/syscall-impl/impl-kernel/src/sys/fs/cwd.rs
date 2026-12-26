@@ -4,35 +4,15 @@ use alloc::string::String;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use cred::api::{Gid, ProcessCredentials};
+use super::permission::{allowed, check_parent_search, X_OK};
 use vfs::active_impl;
-use vfs::api::{SingleRootReadView, VfsError, VfsMetadata, VfsNodeType};
+use vfs::api::{SingleRootReadView, VfsError, VfsNodeType};
 
 use super::path_at::{resolve_path_at, resolve_symlinks, AT_FDCWD};
 use vfs::api::FinalSymlink;
 use crate::user_copy::{copy_to_user, copy_user_path_cstr};
 use crate::vfs_util::vfs_error_to_errno;
 
-fn can_search_directory(meta: &VfsMetadata, cred: &ProcessCredentials) -> bool {
-    if cred.effective_uid.0 == 0 {
-        return true;
-    }
-    let mode = u32::from(meta.mode);
-    let required = if cred.effective_uid.0 == meta.uid {
-        0o100
-    } else if cred_has_group(cred, Gid(meta.gid)) {
-        0o010
-    } else {
-        0o001
-    };
-    mode & required != 0
-}
-
-fn cred_has_group(cred: &ProcessCredentials, gid: Gid) -> bool {
-    cred.effective_gid == gid || cred.supplementary_groups.iter().any(|g| *g == gid)
-}
-
-// 本方法代码由AI完成
 pub(crate) fn sys_chdir(args: SyscallArgs) -> UserRet {
     let path_ptr = args.arg(0);
     let path = match copy_user_path_cstr(path_ptr, crate::user_copy::USER_PATH_MAX) {
@@ -55,7 +35,10 @@ pub(crate) fn sys_chdir(args: SyscallArgs) -> UserRet {
         Err(e) => return UserRet::from_error(vfs_error_to_errno(e)),
     };
     let cred = cred::current_credentials();
-    if !can_search_directory(&meta, &cred) {
+    if let Err(error) = check_parent_search(&resolved, &cred) {
+        return UserRet::from_error(error);
+    }
+    if !allowed(&cred, &meta, X_OK) {
         return UserRet::from_error(ErrNo::EACCES);
     }
     let task_id = match vfs::fd::current_task_id() {
@@ -71,7 +54,7 @@ pub(crate) fn sys_chdir(args: SyscallArgs) -> UserRet {
 }
 
 pub(crate) fn sys_chroot(args : SyscallArgs) -> UserRet {
-    if cred::current_credentials().effective_uid.0 != 0 {
+    if !cred::has_cap(&cred::current_credentials(), cred::Capability::SysChroot) {
         return UserRet::from_error(ErrNo::EPERM);
     }
     let path = match copy_user_path_cstr(args.arg(0), crate::user_copy::USER_PATH_MAX) {
@@ -114,7 +97,7 @@ pub(crate) fn sys_fchdir(args : SyscallArgs) -> UserRet {
         Ok(_) => return UserRet::from_error(ErrNo::ENOTDIR),
         Err(error) => return UserRet::from_error(vfs_error_to_errno(error)),
     };
-    if !can_search_directory(&meta, &cred::current_credentials()) {
+    if !allowed(&cred::current_credentials(), &meta, X_OK) {
         return UserRet::from_error(ErrNo::EACCES);
     }
     let task_id = match vfs::fd::current_task_id() {

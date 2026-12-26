@@ -17,7 +17,7 @@ mod wait;
 pub use base::cpu::{CpuId, CpuMask};
 pub use kernel::{KernelStack, KernelTaskEntry, TaskBootstrap};
 pub use process::{
-    AddressSpaceRef, CloneFlags, ProcessCaps, ProcessError, ProcessId, ProcessResult,
+    AddressSpaceRef, CloneFlags, ProcessError, ProcessId, ProcessResult,
     ProcessSnapshot, ProcessState, ProcessTaskRole, ProcessTaskSnapshot, ProcessTaskState,
     ResourceLimit, TaskClearTid, ThreadId,
 };

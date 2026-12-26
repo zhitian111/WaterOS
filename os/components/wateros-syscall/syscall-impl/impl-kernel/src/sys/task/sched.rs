@@ -243,10 +243,10 @@ pub(crate) fn sys_sched_setaffinity(args : SyscallArgs) -> UserRet {
 
 fn can_change_affinity(target : task::TaskId) -> bool {
     let caller = cred::current_credentials();
-    if caller.effective_uid.0 == 0 {
+    if cred::has_cap(&caller, cred::Capability::SysNice) {
         return true;
     }
-    let target = cred::credentials_for(target);
+    let Some(target) = cred::try_credentials_for(target) else { return false; };
     caller.effective_uid.0 == target.real_uid.0 ||
     caller.effective_uid.0 == target.effective_uid.0
 }

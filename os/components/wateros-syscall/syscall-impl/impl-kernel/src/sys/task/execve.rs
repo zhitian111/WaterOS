@@ -9,7 +9,8 @@ use alloc::vec::Vec;
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use cred::api::{Gid, ProcessCredentials, Uid};
+use cred::api::{ExecFile, Gid, Uid};
+use super::super::fs::permission::{allowed, check_parent_search, X_OK};
 use mm::api::executable::ExecResolveError;
 use mm::api::kernel_bringup::{
     LoadElfError, LoadProgramError, PrepareUserStackError, RootVolumeReadError,
@@ -50,7 +51,7 @@ fn do_execve(path_ptr : usize, argv_ptr : usize, envp_ptr : usize) -> Result<(),
     // execve 和其他 pathname syscall 一样，必须先完成 NAME_MAX、路径前缀和
     // 搜索权限检查。直接把字符串交给 ELF loader 会把这些错误折叠成
     // ENOENT/EIO/ENOEXEC，破坏 Linux 规定的 errno 优先级。
-    let abs_path = preflight_executable_path(path.as_str())?;
+    let (abs_path, mut exec_file) = preflight_executable_path(path.as_str())?;
 
     let mut arg_budget = EXEC_ARG_MAX - EXEC_STACK_OVERHEAD;
     let argv = read_string_array(argv_ptr, &mut arg_budget)?;
@@ -70,6 +71,16 @@ fn do_execve(path_ptr : usize, argv_ptr : usize, envp_ptr : usize) -> Result<(),
     let new_elf = loaded_program.elf;
     let final_argv = loaded_program.argv;
     let executable_path = loaded_program.executable_path;
+    // 脚本只使用最终解释器的身份位。属性读取和执行权限检查在提交点前完成。
+    if executable_path != abs_path {
+        exec_file = match executable_file(&executable_path) {
+            Ok(file) => file,
+            Err(error) => {
+                mm::kernel_mm::drop_user_aspace(new_elf.user_aspace_ptr);
+                return Err(error);
+            }
+        };
+    }
     let final_argv_refs : Vec<&str> = final_argv.iter()
                                                 .map(String::as_str)
                                                 .collect();
@@ -121,31 +132,7 @@ fn do_execve(path_ptr : usize, argv_ptr : usize, envp_ptr : usize) -> Result<(),
 
     let current_tid = current_signal_task;
     super::resources::exec(current_tid, &killed_threads);
-    // S_ISUID/S_ISGID：exec 时把有效 uid/gid 换成文件属主（su/sudo/mount 等
-    // setuid-root 程序依赖）。Linux 同步更新 saved；WaterOS 简化模型只动
-    // effective/saved（real 保持不变）。
-    if let Ok(meta) = vfs::active_impl::backend().metadata(executable_path.as_str()) {
-        let mode = u32::from(meta.mode);
-        if mode & 0o4000 != 0 {
-            let file_uid = Uid(meta.uid);
-            cred::set_resuid(None, Some(file_uid), Some(file_uid));
-        }
-        if mode & 0o2000 != 0 {
-            let file_gid = Gid(meta.gid);
-            cred::set_resgid(None, Some(file_gid), Some(file_gid));
-        }
-        // 提权到 root 时同步能力（WaterOS 简化模型：root 具备 ROOT caps）。
-        if mode & 0o4000 != 0 && meta.uid == 0 {
-            if let Some(pid) = task::current_process_task_snapshot().map(|snapshot| snapshot.pid) {
-                let _ = task::set_process_caps(pid, task::ProcessCaps::ROOT);
-            }
-        }
-    }
-    // Linux：KEEPCAPS 标志在 exec 后失效。
-    if let Some(pid) = task::current_process_task_snapshot().map(|snapshot| snapshot.pid) {
-        let _ = task::set_process_keep_caps(pid, false);
-    }
-    cred::on_exec(current_tid);
+    cred::on_exec(current_tid, exec_file);
     if let Err(e) = vfs::cwd::set_task_exe_path(current_tid, executable_path.as_str()) {
         log::warn!("[execve] set_task_exe_path failed (continuing): {:?}",
                    e);
@@ -181,7 +168,7 @@ fn do_execve(path_ptr : usize, argv_ptr : usize, envp_ptr : usize) -> Result<(),
     Ok(())
 }
 
-fn preflight_executable_path(path : &str) -> Result<String, ErrNo> {
+fn preflight_executable_path(path : &str) -> Result<(String, ExecFile), ErrNo> {
     let resolved = super::super::fs::path_at::resolve_path_at(super::super::fs::path_at::AT_FDCWD,
                                                               path)?;
     // 先展开中间符号链接（/bin -> usr/bin、/bin/sh -> dash）再检查父目录
@@ -190,88 +177,22 @@ fn preflight_executable_path(path : &str) -> Result<String, ErrNo> {
     // 一直未暴露）。
     let resolved =
         super::super::fs::path_at::resolve_symlinks(resolved.as_str(), FinalSymlink::Follow)?;
+    let file = executable_file(&resolved)?;
+    Ok((resolved, file))
+}
+
+fn executable_file(resolved : &str) -> Result<ExecFile, ErrNo> {
     let credentials = cred::current_credentials();
-    check_parent_search(resolved.as_str(), &credentials)?;
-    let metadata = vfs::active_impl::backend().metadata(resolved.as_str())
+    check_parent_search(resolved, &credentials)?;
+    let metadata = vfs::active_impl::backend().metadata(resolved)
                                               .map_err(|error| match error {
                                                   VfsError::NotAFile => ErrNo::ENOTDIR,
                                                   other => vfs_error_to_errno(other),
                                               })?;
-    if metadata.node_type != VfsNodeType::File ||
-       !may_execute(metadata.mode,
-                    metadata.uid,
-                    metadata.gid,
-                    &credentials)
-    {
+    if metadata.node_type != VfsNodeType::File || !allowed(&credentials, &metadata, X_OK) {
         return Err(ErrNo::EACCES);
     }
-    Ok(resolved)
-}
-
-fn check_parent_search(path : &str, credentials : &ProcessCredentials) -> Result<(), ErrNo> {
-    if credentials.effective_uid
-                  .0 ==
-       0
-    {
-        return Ok(());
-    }
-    let components : Vec<&str> = path.trim_start_matches('/')
-                                     .split('/')
-                                     .filter(|component| !component.is_empty())
-                                     .collect();
-    let mut current = String::from("/");
-    for component in components.iter()
-                               .take(components.len()
-                                               .saturating_sub(1))
-    {
-        if current != "/" {
-            current.push('/');
-        }
-        current.push_str(component);
-        let metadata = vfs::active_impl::backend().metadata(current.as_str())
-                                                  .map_err(vfs_error_to_errno)?;
-        if metadata.node_type != VfsNodeType::Directory {
-            return Err(ErrNo::ENOTDIR);
-        }
-        if !may_execute(metadata.mode,
-                        metadata.uid,
-                        metadata.gid,
-                        credentials)
-        {
-            return Err(ErrNo::EACCES);
-        }
-    }
-    Ok(())
-}
-
-fn may_execute(mode : u16,
-               owner_uid : u32,
-               owner_gid : u32,
-               credentials : &ProcessCredentials)
-               -> bool {
-    let mode = u32::from(mode);
-    if credentials.effective_uid
-                  .0 ==
-       0
-    {
-        return mode & 0o111 != 0;
-    }
-    let bit = if credentials.effective_uid
-                            .0 ==
-                 owner_uid
-    {
-        0o100
-    } else if credentials.effective_gid == Gid(owner_gid) ||
-              credentials.supplementary_groups
-                         .iter()
-                         .take(credentials.supplementary_group_len)
-                         .any(|group| *group == Gid(owner_gid))
-    {
-        0o010
-    } else {
-        0o001
-    };
-    mode & bit != 0
+    Ok(ExecFile { uid : Uid(metadata.uid), gid : Gid(metadata.gid), mode : u32::from(metadata.mode) })
 }
 
 fn is_qemu_system_executable(path : &str) -> bool {

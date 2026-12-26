@@ -29,6 +29,7 @@ const PR_CAPBSET_DROP : usize = 24;
 const PR_SET_TIMING : usize = 14;
 const PR_GET_SECUREBITS : usize = 27;
 const PR_SET_SECUREBITS : usize = 28;
+const SECBIT_KEEP_CAPS : usize = 1 << 4;
 const PR_SET_TIMERSLACK : usize = 29;
 const PR_GET_TIMERSLACK : usize = 30;
 const PR_SET_THP_DISABLE : usize = 41;
@@ -203,21 +204,13 @@ pub(crate) fn sys_prctl(args : SyscallArgs) -> UserRet {
             None => UserRet::from_error(ErrNo::ESRCH),
         },
         PR_SET_KEEPCAPS => {
-            // Linux: arg2 只能是 0/1；setuid 从 0 降到非 0 时按此标志决定
-            // 是否保留 permitted 集合（见 cred::apply_uid_triplet）。
             if args.arg(1) > 1 {
                 UserRet::from_error(ErrNo::EINVAL)
-            } else if task::set_process_keep_caps(current_pid, args.arg(1) != 0).is_ok() {
-                UserRet::from_success(0)
             } else {
-                UserRet::from_error(ErrNo::ESRCH)
+                super::super::cred::apply(cred::CredentialChange::KeepCaps(args.arg(1) != 0))
             }
         }
-        PR_GET_KEEPCAPS => match task::process_keep_caps(current_pid) {
-            Some(true) => UserRet::from_success(1),
-            Some(false) => UserRet::from_success(0),
-            None => UserRet::from_error(ErrNo::ESRCH),
-        },
+        PR_GET_KEEPCAPS => UserRet::from_success(cred::current_credentials().keep_caps as usize),
         PR_GET_TID_ADDRESS => {
             let addr_ptr = args.arg(1);
             if addr_ptr == 0 {
@@ -271,17 +264,19 @@ pub(crate) fn sys_prctl(args : SyscallArgs) -> UserRet {
             }
         }
         PR_SET_NO_NEW_PRIVS => {
-            if args.arg(1) == 1 && args.arg(2) == 0 {
-                UserRet::from_success(0)
-            } else {
+            if args.arg(1) != 1 || args.arg(2) | args.arg(3) | args.arg(4) != 0 {
                 UserRet::from_error(ErrNo::EINVAL)
+            } else {
+                super::super::cred::apply(cred::CredentialChange::NoNewPrivs)
             }
         }
         PR_GET_NO_NEW_PRIVS => {
             if args.arg(1) | args.arg(2) | args.arg(3) | args.arg(4) != 0 {
-                UserRet::from_error(ErrNo::EINVAL)
-            } else {
-                UserRet::from_success(0)
+                return UserRet::from_error(ErrNo::EINVAL);
+            }
+            match task::current_task_id().and_then(cred::try_task_credentials_for) {
+                Some(snapshot) => UserRet::from_success(snapshot.no_new_privs as usize),
+                None => UserRet::from_error(ErrNo::ESRCH),
             }
         }
         PR_SET_THP_DISABLE => {
@@ -300,25 +295,14 @@ pub(crate) fn sys_prctl(args : SyscallArgs) -> UserRet {
         }
         PR_CAP_AMBIENT | PR_GET_SPECULATION_CTRL => UserRet::from_error(ErrNo::EINVAL),
         PR_GET_SECUREBITS => {
-            // Linux 对 PR_GET_SECUREBITS 忽略 arg2..arg5；capsh 调用时只传
-            // option 一个参数（其余寄存器为垃圾值），若校验会误报 EINVAL。
-            // WaterOS 未实现 securebits 语义（KEEPCAPS 恒开），固定报 0。
-            UserRet::from_success(0)
+            // 与 PR_GET_KEEPCAPS 读取同一状态，忽略其余未指定的寄存器。
+            UserRet::from_success(if cred::current_credentials().keep_caps { SECBIT_KEEP_CAPS } else { 0 })
         }
         PR_SET_SECUREBITS => {
-            if args.arg(2) | args.arg(3) | args.arg(4) != 0 {
+            if args.arg(1) & !SECBIT_KEEP_CAPS != 0 || args.arg(2) | args.arg(3) | args.arg(4) != 0 {
                 return UserRet::from_error(ErrNo::EINVAL);
             }
-            // Linux 需要 CAP_SETPCAP；WaterOS 不存储 securebits，root 接受即可
-            // （setpriv --securebits 流程依赖此成功）。
-            if cred::current_credentials().effective_uid
-                                          .0 ==
-               0
-            {
-                UserRet::from_success(0)
-            } else {
-                UserRet::from_error(ErrNo::EPERM)
-            }
+            super::super::cred::apply(cred::CredentialChange::SecureKeepCaps(args.arg(1) != 0))
         }
         PR_SET_TIMERSLACK => {
             let Some(task_id) = task::current_task_id() else {

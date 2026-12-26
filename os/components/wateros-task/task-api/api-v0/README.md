@@ -9,7 +9,7 @@
 | 文件 | 类型 | 语义 |
 | --- | --- | --- |
 | `task.rs` | `TaskId`、`TaskState`、`TaskKind`、`ExitedTask`、运行统计 | 一个可调度执行流及其 scheduler 状态。 |
-| `process.rs` | PID/TID、`CloneFlags`、`AddressSpaceRef`、PCB/线程快照、rlimit/caps | Linux 风格进程与线程组的公共视图。 |
+| `process.rs` | PID/TID、`CloneFlags`、`AddressSpaceRef`、PCB/线程快照、rlimit | Linux 风格进程与线程组的公共视图。 |
 | `sched.rs` | `SchedPolicy`、nice、priority、vruntime、`SchedError` | OTHER/BATCH/IDLE/FIFO/RR 属性范围。 |
 | `snapshot.rs` | `TaskSnapshot`、`TaskTrapSnapshot` | 调度与诊断使用的值快照，不能当可变 TCB。 |
 | `user.rs` | `UserTask`、`UserImageInfo`、地址空间/栈/入口包装 | MM/装载器交给 task 的用户映像规格。 |
@@ -23,6 +23,8 @@
 `TaskState` 决定任务位于 ready/running/wait/exited 哪个调度容器；`ProcessState` 决定 wait 可见的 running/stopped/exiting/exited 语义；`ProcessTaskState` 是进程 registry 对组内线程的视图。一次 exit 往往要更新不止一个状态机。
 
 ## 所有权与快照规则
+
+- 身份、`ProcessCaps` 和 keep_caps 统一位于 [凭证 API](../../../wateros-cred/cred-api/api-v0/README.md)。查询时将 PID/TID 解析成 `TaskId` 再调用 `cred::try_credentials_for`。
 
 - `AddressSpaceHandle`/`AddressSpaceRef` 只是句柄和共享关系描述，不拥有页表；最终销毁由 process 生命周期通过 MM hook 完成。
 - `TaskSnapshot.task_cx` 等地址只适合锁内准备切换和诊断，不可跨任务回收长期保存。

@@ -1193,9 +1193,7 @@ pub(crate) fn check_signal_permission(process : ProcessId, sig : usize) -> Resul
     let target_credentials =
         cred::try_credentials_for(target_process.leader_task_id).ok_or(ErrNo::ESRCH)?;
     let caller_credentials = cred::current_credentials();
-    let privileged = caller_credentials.effective_uid
-                                       .0 ==
-                     0;
+    let privileged = cred::has_cap(&caller_credentials, cred::Capability::Kill);
 
     if can_signal(signal_identity(caller_credentials, caller_process.sid),
                   signal_identity(target_credentials, target_process.sid),

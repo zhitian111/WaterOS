@@ -17,9 +17,7 @@ const NICE_MAX : i32 = 19;
 fn clamp_nice(prio : i32) -> i32 { prio.clamp(NICE_MIN, NICE_MAX) }
 
 fn caller_is_privileged() -> bool {
-    current_credentials().effective_uid
-                         .0 ==
-    0
+    cred::has_cap(&current_credentials(), cred::Capability::SysNice)
 }
 
 fn resolve_task_target(who : i32) -> Result<TaskId, ErrNo> {
@@ -60,9 +58,8 @@ fn resolve_user_target(who : i32) -> Result<u32, ErrNo> {
     Ok(who as u32)
 }
 
-fn task_real_uid(task_id : TaskId) -> u32 {
-    cred::credentials_for(task_id).real_uid
-                                      .0
+fn task_real_uid(task_id : TaskId) -> Option<u32> {
+    cred::try_credentials_for(task_id).map(|credentials| credentials.real_uid.0)
 }
 
 fn all_live_task_ids() -> Vec<TaskId> {
@@ -116,13 +113,13 @@ fn min_nice_for_tasks(task_ids : impl IntoIterator<Item = TaskId>) -> Option<i32
 
 fn set_nice_for_uid(uid : u32, nice : i8) -> bool {
     set_nice_for_tasks(all_live_task_ids().into_iter()
-                                         .filter(|task_id| task_real_uid(*task_id) == uid),
+                                         .filter(|task_id| task_real_uid(*task_id) == Some(uid)),
                        nice)
 }
 
 fn min_nice_for_uid(uid : u32) -> Option<i32> {
     min_nice_for_tasks(all_live_task_ids().into_iter()
-                                          .filter(|task_id| task_real_uid(*task_id) == uid))
+                                          .filter(|task_id| task_real_uid(*task_id) == Some(uid)))
 }
 
 fn check_setpermission(which : i32, who : i32, prio : i32) -> Result<(), ErrNo> {
@@ -132,7 +129,7 @@ fn check_setpermission(which : i32, who : i32, prio : i32) -> Result<(), ErrNo> 
     match which {
         PRIO_PROCESS => {
             // Linux 的 nice 是线程属性；`who == 0` 指当前线程。
-            let target_uid = task_real_uid(resolve_task_target(who)?);
+            let target_uid = task_real_uid(resolve_task_target(who)?).ok_or(ErrNo::ESRCH)?;
             let cred = current_credentials();
             if target_uid != cred.real_uid.0 && target_uid != cred.effective_uid.0 {
                 return Err(ErrNo::EPERM);
@@ -196,7 +193,7 @@ pub(crate) fn sys_setpriority(args : SyscallArgs) -> UserRet {
                 let cred = current_credentials();
                 let mut found = false;
                 for task_id in task_ids_in_pgid(pgid) {
-                    let owner_uid = task_real_uid(task_id);
+                    let Some(owner_uid) = task_real_uid(task_id) else { continue; };
                     if (owner_uid == cred.real_uid.0 || owner_uid == cred.effective_uid.0) &&
                        task::set_nice(task_id, prio as i8).is_ok()
                     {

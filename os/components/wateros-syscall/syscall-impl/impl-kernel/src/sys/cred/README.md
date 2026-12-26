@@ -1,52 +1,23 @@
-# 凭证系统调用开发手册
+# 凭证系统调用
 
-[返回 impl-kernel](../../../README.md) · [credential 组件](../../../../../../wateros-cred/README.md)
+[返回 impl-kernel](../../../README.md) · [凭证组件](../../../../../../wateros-cred/README.md) · [权限适配](../fs/permission.rs)
 
-本目录将 uid/gid、附加组和 capability Linux ABI 映射到两个现有状态所有者：身份三元组和附加组在
-`wateros-cred` 的每任务/进程 registry；capability、keep-caps 等进程属性当前在 `wateros-task`。
+本目录处理 Linux generic64 的参数、用户复制和 errno。所有身份、能力和 keep_caps
+均由 `wateros-cred` 持有。授权与提交在同一次 `cred::apply_current` 中完成。
 
-## 文件与状态
+| 文件 | ABI 边界 |
+| --- | --- |
+| [mod.rs](mod.rs) | 将 set*id 解析为 `IdChange`，将领域错误转为 ESRCH、EPERM 或 EINVAL |
+| [groups.rs](groups.rs) | 区分 getgroups 的数量查询、复制和缓冲区不足 |
+| [cap.rs](cap.rs) | 版本协商、PID/TID 到 TaskId 的解析、能力字的用户复制、bounding 操作 |
 
-| 文件 | 职责 | 不能忽略的状态 |
-| --- | --- | --- |
-| `setid.rs` | 纯规则规划 | real/effective/saved ID 的合法转换，不直接写 registry |
-| `groups.rs` | getgroups 查询/复制规划 | 查询模式与 buffer-too-small 的区别 |
-| `cap.rs` | Linux v1/v2/v3 capability ABI | permitted/effective/inheritable 与版本/word 数 |
-| `mod.rs` | 用户复制、权限判断、提交 | `CAP_SETUID/CAP_SETGID`、euid 变化后的 capability 转换 |
+setre* 和 setres* 识别低 32 位的 -1。getres* 一次取得完整快照再复制到用户空间。
+setgroups 先检查数量上限和授权，随后用固定长度缓冲探测用户数组，提交时重新检查
+CAP_SETGID，避免拷贝期间身份变化。超过 32 个附加组的请求返回 EINVAL。
 
-## set*id 调用链
+capget 支持 V1/V2/V3 和空 data 探测。V2/V3 的第二个字读作 0，capset 对非零高字返回
+EPERM。capget 可读取目标任务，capset 只修改本线程组。不存在的目标返回 ESRCH。
+PID 0 表示当前进程，成功时不向 header 写入内部 TaskId。
 
-```mermaid
-flowchart TD
-    A[sys_setresuid/setreuid/setuid] --> B[读取当前 IdTriplet]
-    B --> C[euid==0 或 effective CAP_SETUID?]
-    C --> D[plan_set_* 纯校验并生成新 triplet]
-    D --> E[cred::set_resuid 提交]
-    E --> F{euid 是否跨 0 变化?}
-    F -->|0 到非0| G[清 effective；未 KEEPCAPS 时清 permitted]
-    F -->|非0 到0| H[effective 恢复 permitted]
-```
-
-先规划、后一次提交避免非法组合只修改一半。gid 路径使用 `CAP_SETGID`。`-1` 在 re/res 接口中表示
-“不改变”，需在 ABI 解码处保留，不可先无符号范围校验后误拒绝。
-
-## groups 和 capability 用户复制
-
-- `getgroups(0,NULL)` 是数量查询；buffer 小于实际数量返回 `EINVAL`，不是部分复制。
-- `setgroups` 先检查 `NGROUPS_MAX` 和权限，再以受限 probe/可失败缓冲读取用户数组。
-- `capget` 可能先回写内核支持的 version；header/data 的坏地址要保持 Linux 规定的错误顺序。
-- 输出多个 ID 时先取得同一 credential snapshot，避免三次读取跨越并发身份变化。
-
-## 生命周期和权限消费者
-
-fork 调 `cred::fork_cred`；线程 clone 共享进程 owner；exec 调 `cred::on_exec`；reap/回滚才最终
-`drop_task_cred`。新增 credential 字段要同步这四条路径。VFS permission、signal 发送、mount/reboot、
-调度跨进程修改等是主要消费者；应查询具体 capability，不要新增更多散落的 `euid == 0`。
-
-## 扩展与回归
-
-增加 capability 时同时更新位号、capget/capset ABI、prctl bounding/ambient 行为、exec 转换和权限检查
-调用点。当前没有 user namespace、文件 capability 和完整 securebits；不能声明 namespace 隔离。
-
-定向测试包括所有 real/effective/saved 组合、非 root 权限、KEEP_CAPS、附加组边界/坏指针、fork/exec
-继承，以及 VFS/signal 等真实权限消费者，而不只检查 getuid 返回值。
+`sys/task/task.rs` 负责 prctl 参数，`sys/task/execve.rs` 在提交前准备可执行文件属性。
+[凭证后端](../../../../../../wateros-cred/cred-impl/impl-root/README.md)处理 ID 与能力转换。

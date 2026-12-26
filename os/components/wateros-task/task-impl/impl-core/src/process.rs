@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use api_v0::{
-    AddressSpaceRef, CloneFlags, ProcessCaps, ProcessError, ProcessId, ProcessResult,
+    AddressSpaceRef, CloneFlags, ProcessError, ProcessId, ProcessResult,
     ProcessSnapshot, ProcessState, ProcessTaskRole, ProcessTaskSnapshot, ProcessTaskState,
     ResourceLimit, SeccompWhitlist, SecompMode, TaskClearTid, TaskExitCode, TaskId, ThreadId,
 };
@@ -137,11 +137,6 @@ pub struct ProcessControlBlock {
     dumpable : bool,
     //子进程代管标记。Linux PR_SET_CHILD_SUBREAPER 机制
     child_subreaper : bool,
-    /// POSIX capability 三集合（capset 维护；fork 继承）。
-    caps : ProcessCaps,
-    /// Linux PR_SET_KEEPCAPS：setuid 从 0 降到非 0 时保留 permitted。
-    /// exec 后失效；fork 继承。
-    keep_caps : bool,
     //SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU 等待通知标记。
     stop_wait_pending : bool,
     //SIGCONT 等待通知标记。
@@ -375,8 +370,6 @@ impl ProcessRegistry {
                                             sid : initial_sid,
                                             dumpable : true,
                                             child_subreaper : false,
-                                            caps : ProcessCaps::ROOT,
-                                            keep_caps : false,
                                             stop_wait_pending : false,
                                             continued_wait_pending : false,
                                             seccomp_mode : None,
@@ -434,8 +427,6 @@ impl ProcessRegistry {
         let parent_pgid = parent.pgid;
         let parent_sid = parent.sid;
         let parent_dumpable = parent.dumpable;
-        let parent_caps = parent.caps;
-        let parent_keep_caps = parent.keep_caps;
         let parent_comm = parent.tasks
                                 .get(&source_task_id)
                                 .ok_or(ProcessError::TaskNotFound)?
@@ -451,8 +442,6 @@ impl ProcessRegistry {
             process.pgid = parent_pgid;
             process.sid = parent_sid;
             process.dumpable = parent_dumpable;
-            process.caps = parent_caps;
-            process.keep_caps = parent_keep_caps;
             process.parent_death_source = Some(ParentDeathSource::Task(source_task_id));
             if let Some(task) = process.tasks
                                        .get_mut(&child_task_id)
@@ -1147,32 +1136,6 @@ impl ProcessRegistry {
         let process = self.process_mut(pid)
                           .ok_or(ProcessError::ProcessNotFound)?;
         process.child_subreaper = enabled;
-        Ok(())
-    }
-
-    pub fn process_caps(&self, pid : ProcessId) -> Option<ProcessCaps> {
-        self.processes
-            .get(&pid)
-            .map(|process| process.caps)
-    }
-
-    pub fn set_process_caps(&mut self, pid : ProcessId, caps : ProcessCaps) -> ProcessResult<()> {
-        let process = self.process_mut(pid)
-                          .ok_or(ProcessError::ProcessNotFound)?;
-        process.caps = caps;
-        Ok(())
-    }
-
-    pub fn process_keep_caps(&self, pid : ProcessId) -> Option<bool> {
-        self.processes
-            .get(&pid)
-            .map(|process| process.keep_caps)
-    }
-
-    pub fn set_process_keep_caps(&mut self, pid : ProcessId, enabled : bool) -> ProcessResult<()> {
-        let process = self.process_mut(pid)
-                          .ok_or(ProcessError::ProcessNotFound)?;
-        process.keep_caps = enabled;
         Ok(())
     }
 

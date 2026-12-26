@@ -9,6 +9,7 @@ use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
 use cred::api::{Gid, ProcessCredentials, Uid};
+use super::permission::{allowed, check_parent_search, owner_or_fowner, W_OK};
 use vfs::active_impl;
 use vfs::api::{FinalSymlink, VfsError, VfsMetadata, VfsNodeType};
 use vfs::SingleRootReadView;
@@ -50,9 +51,8 @@ pub(crate) fn sys_fchmodat(args : SyscallArgs) -> UserRet {
         Ok(path) => path,
         Err(e) => return UserRet::from_error(e),
     };
-    if let Err(error) = check_parent_search(resolved.as_str(),
-                                            &cred::current_credentials())
-    {
+    let cred = cred::current_credentials();
+    if let Err(error) = check_parent_search(resolved.as_str(), &cred) {
         return UserRet::from_error(error);
     }
 
@@ -60,10 +60,10 @@ pub(crate) fn sys_fchmodat(args : SyscallArgs) -> UserRet {
         Ok(meta) => meta,
         Err(e) => return UserRet::from_error(vfs_error_to_errno(e)),
     };
-    if let Err(errno) = ensure_chmod_owner(&meta) {
-        return UserRet::from_error(errno);
+    if !owner_or_fowner(&cred, &meta) {
+        return UserRet::from_error(ErrNo::EPERM);
     }
-    mode = adjust_chmod_mode(mode, &meta);
+    mode = adjust_chmod_mode(mode, &meta, &cred);
 
     match vfs::chmod_absolute(resolved.as_str(), mode) {
         Ok(()) => {
@@ -99,18 +99,11 @@ pub(crate) fn sys_fchmod(args : SyscallArgs) -> UserRet {
         Err(e) => return UserRet::from_error(vfs_error_to_errno(e)),
     };
 
-    if let Err(e) = vfs::chmod_absolute(path.as_str(),
-                                        (meta.mode as u32) & 0o7777)
-    {
-        return UserRet::from_error(match e {
-            VfsError::Unsupported => ErrNo::EPERM,
-            other => vfs_error_to_errno(other),
-        });
+    let cred = cred::current_credentials();
+    if !owner_or_fowner(&cred, &meta) {
+        return UserRet::from_error(ErrNo::EPERM);
     }
-    if let Err(errno) = ensure_chmod_owner(&meta) {
-        return UserRet::from_error(errno);
-    }
-    mode = adjust_chmod_mode(mode, &meta);
+    mode = adjust_chmod_mode(mode, &meta, &cred);
 
     match vfs::chmod_absolute(path.as_str(), mode) {
         Ok(()) => {
@@ -123,35 +116,13 @@ pub(crate) fn sys_fchmod(args : SyscallArgs) -> UserRet {
     }
 }
 
-fn ensure_chmod_owner(meta : &VfsMetadata) -> Result<(), ErrNo> {
-    let cred = cred::current_credentials();
-    if cred.effective_uid.0 == 0 || cred.effective_uid.0 == meta.uid {
-        Ok(())
-    } else {
-        Err(ErrNo::EPERM)
-    }
-}
-
-fn adjust_chmod_mode(mut mode : u32, meta : &VfsMetadata) -> u32 {
-    if mode & 0o2000 != 0 {
-        let cred = cred::current_credentials();
-        if meta.node_type == VfsNodeType::Directory &&
-           cred.effective_uid.0 != 0 &&
-           !cred_has_group(&cred, Gid(meta.gid))
-        {
-            mode &= !0o2000;
-        }
+fn adjust_chmod_mode(mut mode : u32, meta : &VfsMetadata, cred : &ProcessCredentials) -> u32 {
+    if mode & 0o2000 != 0 && !cred::has_cap(cred, cred::Capability::Fsetid) && !cred.in_group(Gid(meta.gid)) {
+        mode &= !0o2000;
     }
     mode
 }
 
-fn cred_has_group(cred : &ProcessCredentials, gid : Gid) -> bool {
-    cred.effective_gid == gid ||
-    cred.supplementary_groups
-        .iter()
-        .take(cred.supplementary_group_len)
-        .any(|group| *group == gid)
-}
 pub(crate) fn sys_fchownat(args : SyscallArgs) -> UserRet {
     let dirfd = args.arg(0) as isize;
     let path_ptr = args.arg(1);
@@ -212,51 +183,6 @@ pub(crate) fn sys_fchownat(args : SyscallArgs) -> UserRet {
     chown_path(resolved.as_str(), uid, gid)
 }
 
-/// 检查路径前缀目录的搜索（执行）权限。必须先于目标 inode 的 owner/
-/// capability 检查，否则无权穿越目录的调用会错误返回 EPERM。
-fn check_parent_search(path : &str, credentials : &ProcessCredentials) -> Result<(), ErrNo> {
-    if credentials.effective_uid
-                  .0 ==
-       0
-    {
-        return Ok(());
-    }
-    let components : alloc::vec::Vec<&str> = path.trim_start_matches('/')
-                                                 .split('/')
-                                                 .filter(|part| !part.is_empty())
-                                                 .collect();
-    let mut current = alloc::string::String::from("/");
-    for component in components.iter()
-                               .take(components.len()
-                                               .saturating_sub(1))
-    {
-        if current != "/" {
-            current.push('/');
-        }
-        current.push_str(component);
-        let metadata = active_impl::backend().metadata(current.as_str())
-                                             .map_err(vfs_error_to_errno)?;
-        if metadata.node_type != VfsNodeType::Directory {
-            return Err(ErrNo::ENOTDIR);
-        }
-        let search_bit = if credentials.effective_uid
-                                       .0 ==
-                            metadata.uid
-        {
-            0o100
-        } else if cred_has_group(credentials, Gid(metadata.gid)) {
-            0o010
-        } else {
-            0o001
-        };
-        if u32::from(metadata.mode) & search_bit == 0 {
-            return Err(ErrNo::EACCES);
-        }
-    }
-    Ok(())
-}
-
-// 本方法代码由AI完成
 pub(crate) fn sys_fchown(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let uid = parse_chown_id(args.arg(1));
@@ -511,28 +437,13 @@ fn resolve_utimens_target(dirfd : isize,
 
 fn check_utimens_permission(meta : &VfsMetadata, times_are_now : bool) -> Result<(), ErrNo> {
     let credentials = cred::current_credentials();
-    if credentials.effective_uid
-                  .0 ==
-       0 ||
-       credentials.effective_uid
-                  .0 ==
-       meta.uid
-    {
+    if owner_or_fowner(&credentials, meta) {
         return Ok(());
     }
     if !times_are_now {
         return Err(ErrNo::EPERM);
     }
-    let write_bit = if credentials.effective_gid
-                                  .0 ==
-                       meta.gid ||
-                       cred_has_group(&credentials, Gid(meta.gid))
-    {
-        0o020
-    } else {
-        0o002
-    };
-    if meta.mode as u32 & write_bit != 0 {
+    if allowed(&credentials, meta, W_OK) {
         Ok(())
     } else {
         Err(ErrNo::EACCES)

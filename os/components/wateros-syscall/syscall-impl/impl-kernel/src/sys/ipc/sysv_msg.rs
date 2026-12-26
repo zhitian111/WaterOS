@@ -156,14 +156,6 @@ fn now_seconds() -> i64 {
                                        .unwrap_or(0)
 }
 
-fn identity() -> (u32, u32) {
-    let credentials = cred::current_credentials();
-    (credentials.effective_uid
-                .0,
-     credentials.effective_gid
-                .0)
-}
-
 fn process_id() -> i32 {
     task::current_process_snapshot().map(|process| {
                                         process.pid
@@ -176,19 +168,11 @@ fn process_id() -> i32 {
 
 fn task_id() -> Result<usize, ErrNo> { task::current_task_id().ok_or(ErrNo::ESRCH) }
 
-fn has_access(queue : &MessageQueue, write : bool, uid : u32, gid : u32) -> bool {
-    if uid == 0 {
-        return true;
+fn permissions(object : &MessageQueue) -> super::permission::IpcPermission {
+    super::permission::IpcPermission {
+        uid : object.uid, gid : object.gid, cuid : object.cuid, cgid : object.cgid,
+        mode : object.mode as usize,
     }
-    let shift = if uid == queue.uid || uid == queue.cuid {
-        6
-    } else if gid == queue.gid || gid == queue.cgid {
-        3
-    } else {
-        0
-    };
-    let required = if write { 0o2 } else { 0o4 };
-    ((queue.mode >> shift) & required) != 0
 }
 
 fn pause_for_ipc() -> Result<(), ErrNo> {
@@ -201,7 +185,8 @@ fn pause_for_ipc() -> Result<(), ErrNo> {
 pub(crate) fn sys_msgget(args : SyscallArgs) -> UserRet {
     let key = args.arg(0) as i32;
     let flags = args.arg(1);
-    let (uid, gid) = identity();
+    let caller = cred::current_credentials();
+    let (uid, gid) = (caller.effective_uid.0, caller.effective_gid.0);
     let timestamp = now_seconds();
     let result = {
         let mut registry = MESSAGE_REGISTRY.lock();
@@ -219,9 +204,9 @@ pub(crate) fn sys_msgget(args : SyscallArgs) -> UserRet {
                     queue.and_then(|queue| {
                              let requested = flags & 0o666;
                              let read_ok =
-                                 requested & 0o444 == 0 || has_access(queue, false, uid, gid);
+                                 requested & 0o444 == 0 || permissions(queue).allows(&caller, 4);
                              let write_ok =
-                                 requested & 0o222 == 0 || has_access(queue, true, uid, gid);
+                                 requested & 0o222 == 0 || permissions(queue).allows(&caller, 2);
                              if read_ok && write_ok {
                                  Ok(id)
                              } else {
@@ -319,7 +304,7 @@ pub(crate) fn sys_msgsnd(args : SyscallArgs) -> UserRet {
     }
     let mut data = Some(data);
     let mut observed = false;
-    let (uid, gid) = identity();
+    let caller = cred::current_credentials();
     let sender_pid = process_id();
     loop {
         let timestamp = now_seconds();
@@ -335,7 +320,7 @@ pub(crate) fn sys_msgsnd(args : SyscallArgs) -> UserRet {
                                            });
             };
             observed = true;
-            if !has_access(queue, true, uid, gid) {
+            if !permissions(queue).allows(&caller, 2) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
             if size > queue.qbytes {
@@ -431,7 +416,7 @@ pub(crate) fn sys_msgrcv(args : SyscallArgs) -> UserRet {
         Ok(task_id) => task_id,
         Err(error) => return UserRet::from_error(error),
     };
-    let (uid, gid) = identity();
+    let caller = cred::current_credentials();
     let receiver_pid = process_id();
     let mut observed = false;
     loop {
@@ -447,7 +432,7 @@ pub(crate) fn sys_msgrcv(args : SyscallArgs) -> UserRet {
                                            });
             };
             observed = true;
-            if !has_access(queue, false, uid, gid) {
+            if !permissions(queue).allows(&caller, 4) {
                 return UserRet::from_error(ErrNo::EACCES);
             }
             let Some(index) = select_message(queue, requested, flags) else {
@@ -541,7 +526,7 @@ pub(crate) fn sys_msgctl(args : SyscallArgs) -> UserRet {
     let id = args.arg(0) as i32;
     let command = args.arg(1) & !IPC_64;
     let pointer = args.arg(2);
-    let (uid, gid) = identity();
+    let caller = cred::current_credentials();
     let result = match command {
         IPC_INFO | MSG_INFO => {
             // stress-ng 等用 IPC_INFO 探测系统消息队列限制。
@@ -584,7 +569,7 @@ pub(crate) fn sys_msgctl(args : SyscallArgs) -> UserRet {
             else {
                 return UserRet::from_error(ErrNo::EINVAL);
             };
-            if uid != 0 && uid != queue.uid && uid != queue.cuid {
+            if !permissions(queue).administer(&caller) {
                 return UserRet::from_error(ErrNo::EPERM);
             }
             let queue = registry.by_id
@@ -606,7 +591,7 @@ pub(crate) fn sys_msgctl(args : SyscallArgs) -> UserRet {
                                     .get(&id)
                                     .ok_or(ErrNo::EINVAL);
                 queue.and_then(|queue| {
-                         if command != MSG_STAT_ANY && !has_access(queue, false, uid, gid) {
+                         if command != MSG_STAT_ANY && !permissions(queue).allows(&caller, 4) {
                              return Err(ErrNo::EACCES);
                          }
                          Ok(queue_snapshot(queue))
@@ -633,12 +618,12 @@ pub(crate) fn sys_msgctl(args : SyscallArgs) -> UserRet {
                 Some(queue) => queue,
                 None => return UserRet::from_error(ErrNo::EINVAL),
             };
-            if uid != 0 && uid != queue.uid && uid != queue.cuid {
+            if !permissions(queue).administer(&caller) {
                 return UserRet::from_error(ErrNo::EPERM);
             }
             if update.qbytes == 0 ||
                update.qbytes > usize::MAX as u64 ||
-               (update.qbytes as usize > MSGMNB && uid != 0)
+               (update.qbytes as usize > MSGMNB && !cred::has_cap(&caller, cred::Capability::SysResource))
             {
                 return UserRet::from_error(ErrNo::EPERM);
             }

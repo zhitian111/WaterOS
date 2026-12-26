@@ -381,7 +381,9 @@ pub(crate) fn format_task_status(pid : ProcessId, task_id : TaskId) -> FsResult<
     let process_task = task::process_task_snapshot(task_id).filter(|entry| entry.pid == pid)
                                                            .ok_or(FsError::NotFound)?;
     let tid = process_task.tid.raw();
-    let cred = cred::try_credentials_for(task_id).ok_or(FsError::NotFound)?;
+    let snapshot = cred::try_task_credentials_for(task_id).ok_or(FsError::NotFound)?;
+    let cred = snapshot.process;
+    let no_new_privs = u8::from(snapshot.no_new_privs);
     let comm = thread_comm_str(task_id).unwrap_or_else(|| comm_for(pid));
     let mem = process_memory_kb(pid)?;
     let ppid = process.parent_pid
@@ -395,7 +397,7 @@ pub(crate) fn format_task_status(pid : ProcessId, task_id : TaskId) -> FsResult<
         'T' => "stopped",
         _ => "running",
     };
-    let caps = task::process_caps(pid).unwrap_or_default();
+    let caps = cred.caps;
     let groups = cred.supplementary_groups
                      .iter()
                      .take(cred.supplementary_group_len)
@@ -433,7 +435,7 @@ pub(crate) fn format_task_status(pid : ProcessId, task_id : TaskId) -> FsResult<
         }
         cpu += 1;
     }
-    let line = format!("Name:\t{comm}\nState:\t{sc} ({state_str})\nTgid:\t{}\nNgid:\t0\nPid:\t{}\nPPid:\t{ppid}\nTracerPid:\t0\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nFDSize:\t1024\nGroups:\t{groups}\nNStgid:\t{}\nNSpid:\t{}\nNSpgid:\t{}\nNSsid:\t{}\nVmPeak:\t{}\tkB\nVmSize:\t{}\tkB\nVmLck:\t0\tkB\nVmPin:\t0\tkB\nVmHWM:\t{}\tkB\nVmRSS:\t{}\tkB\nRssAnon:\t{}\tkB\nRssFile:\t{}\tkB\nRssShmem:\t0\tkB\nVmData:\t0\tkB\nVmStk:\t{}\tkB\nVmExe:\t{}\tkB\nVmLib:\t0\tkB\nVmPTE:\t0\tkB\nVmSwap:\t0\tkB\nThreads:\t{}\nSigQ:\t0/1024\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t{:08x}{:08x}\nCapPrm:\t{:08x}{:08x}\nCapEff:\t{:08x}{:08x}\nCapBnd:\t{:08x}{:08x}\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSpeculation_Store_Bypass:\tnot vulnerable\nCpus_allowed:\t{cpu_hex}\nCpus_allowed_list:\t{cpu_list}\nMems_allowed:\t00000001\nMems_allowed_list:\t0\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t0\n",
+    let line = format!("Name:\t{comm}\nState:\t{sc} ({state_str})\nTgid:\t{}\nNgid:\t0\nPid:\t{}\nPPid:\t{ppid}\nTracerPid:\t0\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nFDSize:\t1024\nGroups:\t{groups}\nNStgid:\t{}\nNSpid:\t{}\nNSpgid:\t{}\nNSsid:\t{}\nVmPeak:\t{}\tkB\nVmSize:\t{}\tkB\nVmLck:\t0\tkB\nVmPin:\t0\tkB\nVmHWM:\t{}\tkB\nVmRSS:\t{}\tkB\nRssAnon:\t{}\tkB\nRssFile:\t{}\tkB\nRssShmem:\t0\tkB\nVmData:\t0\tkB\nVmStk:\t{}\tkB\nVmExe:\t{}\tkB\nVmLib:\t0\tkB\nVmPTE:\t0\tkB\nVmSwap:\t0\tkB\nThreads:\t{}\nSigQ:\t0/1024\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t{:08x}{:08x}\nCapPrm:\t{:08x}{:08x}\nCapEff:\t{:08x}{:08x}\nCapBnd:\t{:08x}{:08x}\nCapAmb:\t0000000000000000\nNoNewPrivs:\t{no_new_privs}\nSeccomp:\t0\nSpeculation_Store_Bypass:\tnot vulnerable\nCpus_allowed:\t{cpu_hex}\nCpus_allowed_list:\t{cpu_list}\nMems_allowed:\t00000001\nMems_allowed_list:\t0\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t0\n",
                        pid.raw(),
                        tid,
                        cred.real_uid.0,

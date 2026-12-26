@@ -163,12 +163,20 @@ pub(crate) fn sys_pidfd_getfd(args : SyscallArgs) -> UserRet {
         Ok(pid) => pid,
         Err(error) => return UserRet::from_error(error),
     };
-    if let Err(error) = crate::sys::ipc::signal::check_signal_permission(pid, 0) {
-        return UserRet::from_error(error);
-    }
     let Some(task_id) = task::leader_task_for_process(pid) else {
         return UserRet::from_error(ErrNo::ESRCH);
     };
+    if task::current_process_task_snapshot().is_none_or(|caller| caller.pid != pid) {
+        let caller = cred::current_credentials();
+        let Some(target) = cred::try_credentials_for(task_id) else {
+            return UserRet::from_error(ErrNo::ESRCH);
+        };
+        if !cred::has_cap(&caller, cred::Capability::SysPtrace) &&
+            (!caller.matches_target_ids(&target) || task::process_dumpable(pid) != Some(true) ||
+             target.caps.permitted & !caller.caps.permitted != 0) {
+            return UserRet::from_error(ErrNo::EPERM);
+        }
+    }
     match vfs::fd::dup_fd_from_task(task_id, target_fd) {
         Ok(fd) => UserRet::from_success(fd),
         Err(error) => UserRet::from_error(vfs_error_to_errno(error)),

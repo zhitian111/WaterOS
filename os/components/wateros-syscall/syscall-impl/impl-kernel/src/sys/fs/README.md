@@ -11,6 +11,7 @@
 | 文件 | 修改场景 | 关键入口/状态 |
 | --- | --- | --- |
 | `path_at.rs` | 所有 `*at` 路径 | dirfd、`AT_FDCWD`、cwd/root 合成和符号链接解析 |
+| `permission.rs` / `faccessat.rs` | 文件和目录授权 | 元数据适配、父目录搜索、创建与 sticky 检查、真实或有效身份 |
 | `openat.rs` / `openat2.rs` | open flag、创建权限、`open_how` | `openat_path`、`OpenHow`、fd 安装回滚 |
 | `io.rs` | read/write/readv/pread 等 | `VfsReadLease`、iovec 导入、部分复制、socket 特例 |
 | `close.rs` / `dup.rs` / `fcntl.rs` | descriptor flag 和 OFD flag | close-range、dup、CLOEXEC、NONBLOCK/APPEND |
@@ -80,7 +81,7 @@ sequenceDiagram
 - syscall：检查 flag、结构布局、用户指针、Linux errno。
 - VFS：解析 cwd/root/mount/symlink，管理 fd 和 handle。
 - FS：查询/修改 inode、目录项、xattr 和持久数据。
-- cred：提供有效 uid/gid；目录 search、owner、mode 检查在调用 VFS 前后按操作完成。
+- cred：依据同一快照中的 fs UID/GID、附加组、有效能力和 inode mode 检查访问。普通 faccessat 使用真实身份，AT_EACCESS 使用原快照。
 
 不要把 `NotFound` 一律转换为 `EBADF`，也不要把后端 `Unsupported` 写成成功。统一转换优先使用
 `crate::vfs_util::{vfs_error_to_errno,vfs_io_at_error_to_errno}`。

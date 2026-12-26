@@ -33,55 +33,6 @@ impl ThreadId {
     pub const fn raw(self) -> usize { self.0 }
 }
 
-/// 进程级 POSIX capability 三集合（effective / permitted / inheritable）。
-///
-/// WaterOS 的最小能力模型：root 进程初始为 `CAP_CHOWN | CAP_SETPCAP`；
-/// 非 root 只能把 requested 集合限制在当前 permitted 的子集内（配合
-/// `PR_SET_KEEPCAPS` 在 setuid 后仍可重设 permitted 子集，如 setpriv）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProcessCaps {
-    /// 当前可生效 capability 位图。
-    pub effective : u32,
-    /// 允许提升到 effective 的 capability 位图。
-    pub permitted : u32,
-    /// 可继承 capability 位图。
-    pub inheritable : u32,
-    /// 能力天花板（bounding set）：capset / exec 赋予的能力都不能超出。
-    /// WaterOS 只支持低 32 位 capability（cap 0..31）。
-    pub bounding : u32,
-}
-
-impl ProcessCaps {
-    pub const CAP_CHOWN : u32 = 1 << 0;
-    pub const CAP_SETGID : u32 = 1 << 6;
-    pub const CAP_SETUID : u32 = 1 << 7;
-    pub const CAP_SETPCAP : u32 = 1 << 8;
-    /// 设置系统时钟所需（`settimeofday` / `clock_settime`）。
-    pub const CAP_SYS_TIME : u32 = 1 << 25;
-
-    /// WaterOS 支持的最高 capability 编号（只支持低 32 位）。
-    pub const CAP_LAST_CAP : u32 = 31;
-
-    // 必须包含 SETUID/SETGID：setpriv 在 PR_SET_KEEPCAPS + setresuid 后仍需
-    // effective 集合持有 CAP_SETGID 才能 setresgid（libcap-ng bump_cap 只会把
-    // permitted 中的 cap 提升到 effective）。
-    // 含 CAP_SYS_TIME：root 默认可 settimeofday；LTP settimeofday02 用
-    // TST_CAP_DROP 移除后应 EPERM。
-    pub const ROOT : Self = Self { effective : Self::CAP_CHOWN |
-                                               Self::CAP_SETGID |
-                                               Self::CAP_SETUID |
-                                               Self::CAP_SETPCAP |
-                                               Self::CAP_SYS_TIME,
-                                   permitted : Self::CAP_CHOWN |
-                                               Self::CAP_SETGID |
-                                               Self::CAP_SETUID |
-                                               Self::CAP_SETPCAP |
-                                               Self::CAP_SYS_TIME,
-                                   inheritable : 0,
-                                   bounding : 0xFFFF_FFFF };
-}
-
-
 /// Linux `clone(2)` 常用 flags 的语义子集。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

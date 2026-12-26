@@ -3,9 +3,9 @@
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
-use cred::api::{Gid, ProcessCredentials};
+use super::permission::{check_parent_create, check_parent_search, check_sticky_parent};
 use vfs::active_impl;
-use vfs::api::{VfsError, VfsMetadata, VfsNodeType};
+use vfs::api::{VfsError, VfsNodeType};
 use vfs::SingleRootReadView;
 
 use crate::sys::path_at::{resolve_path_at, resolve_symlinks, AT_REMOVEDIR};
@@ -55,13 +55,13 @@ pub(crate) fn sys_mkdirat(args : SyscallArgs) -> UserRet {
         create_mode |= 0o2000;
         parent_meta.gid
     } else {
-        cred.effective_gid.0
+        cred.fs_gid.0
     };
 
     match vfs::mkdir_absolute(resolved.as_str(), create_mode) {
         Ok(()) => {
             if let Err(e) = vfs::chown_absolute(resolved.as_str(),
-                                                Some(cred.effective_uid.0),
+                                                Some(cred.fs_uid.0),
                                                 Some(gid))
             {
                 return UserRet::from_error(vfs_error_to_errno(e));
@@ -77,59 +77,6 @@ pub(crate) fn sys_mkdirat(args : SyscallArgs) -> UserRet {
     }
 }
 
-fn check_parent_create(path : &str, cred : &ProcessCredentials) -> Result<VfsMetadata, ErrNo> {
-    let parent = path.rsplit_once('/')
-                     .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
-                     .unwrap_or("/");
-    let meta = match active_impl::backend().metadata(parent) {
-        Ok(meta) if meta.node_type == VfsNodeType::Directory => meta,
-        Ok(_) => return Err(ErrNo::ENOTDIR),
-        Err(VfsError::NotFound) => return Err(ErrNo::ENOENT),
-        Err(e) => return Err(vfs_error_to_errno(e)),
-    };
-    if can_create_in_directory(&meta, cred) {
-        Ok(meta)
-    } else {
-        Err(ErrNo::EACCES)
-    }
-}
-
-pub(crate) fn check_directory_create(path : &str,
-                                     cred : &ProcessCredentials)
-                                     -> Result<VfsMetadata, ErrNo> {
-    let meta = match active_impl::backend().metadata(path) {
-        Ok(meta) if meta.node_type == VfsNodeType::Directory => meta,
-        Ok(_) => return Err(ErrNo::ENOTDIR),
-        Err(error) => return Err(vfs_error_to_errno(error)),
-    };
-    if can_create_in_directory(&meta, cred) {
-        Ok(meta)
-    } else {
-        Err(ErrNo::EACCES)
-    }
-}
-
-fn can_create_in_directory(meta : &VfsMetadata, cred : &ProcessCredentials) -> bool {
-    if cred.effective_uid.0 == 0 {
-        return true;
-    }
-    let mode = u32::from(meta.mode);
-    let required = if cred.effective_uid.0 == meta.uid {
-        0o300
-    } else if cred_has_group(cred, Gid(meta.gid)) {
-        0o030
-    } else {
-        0o003
-    };
-    mode & required == required
-}
-
-fn cred_has_group(cred : &ProcessCredentials, gid : Gid) -> bool {
-    cred.effective_gid == gid ||
-    cred.supplementary_groups
-        .iter()
-        .any(|g| *g == gid)
-}
 pub(crate) fn sys_mknodat(args : SyscallArgs) -> UserRet {
     let dirfd = args.arg(0) as isize;
     let path_ptr = args.arg(1);
@@ -159,7 +106,7 @@ pub(crate) fn sys_mknodat(args : SyscallArgs) -> UserRet {
     }
 
     let cred = cred::current_credentials();
-    if (node_type == S_IFCHR || node_type == S_IFBLK) && cred.effective_uid.0 != 0 {
+    if (node_type == S_IFCHR || node_type == S_IFBLK) && !cred::has_cap(&cred, cred::Capability::Mknod) {
         return UserRet::from_error(ErrNo::EPERM);
     }
     let parent_meta = match check_parent_create(resolved.as_str(), &cred) {
@@ -171,13 +118,13 @@ pub(crate) fn sys_mknodat(args : SyscallArgs) -> UserRet {
     let gid = if parent_meta.mode & 0o2000 != 0 {
         parent_meta.gid
     } else {
-        cred.effective_gid.0
+        cred.fs_gid.0
     };
 
     match vfs::mknod_absolute(resolved.as_str(), create_mode, rdev) {
         Ok(()) => {
             if let Err(e) = vfs::chown_absolute(resolved.as_str(),
-                                                Some(cred.effective_uid.0),
+                                                Some(cred.fs_uid.0),
                                                 Some(gid))
             {
                 return UserRet::from_error(vfs_error_to_errno(e));
@@ -468,84 +415,10 @@ pub(crate) fn sys_unlinkat(args : SyscallArgs) -> UserRet {
 
 fn check_unlink_permission(path : &str) -> Result<(), ErrNo> {
     let cred = cred::current_credentials();
-    if cred.effective_uid.0 == 0 {
-        return Ok(());
-    }
-    let parent = path.rsplit_once('/')
-                     .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
-                     .unwrap_or("/");
-    let parent_meta = match active_impl::backend().metadata(parent) {
-        Ok(meta) if meta.node_type == VfsNodeType::Directory => meta,
-        Ok(_) => return Err(ErrNo::ENOTDIR),
-        Err(VfsError::NotFound) => return Err(ErrNo::ENOENT),
-        Err(e) => return Err(vfs_error_to_errno(e)),
-    };
-    if !can_write_search_directory(&parent_meta, &cred) {
-        return Err(ErrNo::EACCES);
-    }
-    if parent_meta.mode & 0o1000 != 0 {
-        let target_meta = match active_impl::backend().metadata(path) {
-            Ok(meta) => meta,
-            Err(VfsError::NotFound) => return Err(ErrNo::ENOENT),
-            Err(e) => return Err(vfs_error_to_errno(e)),
-        };
-        if cred.effective_uid.0 != parent_meta.uid && cred.effective_uid.0 != target_meta.uid {
-            return Err(ErrNo::EPERM);
-        }
-    }
-    Ok(())
-}
-
-fn can_write_search_directory(meta : &VfsMetadata, cred : &ProcessCredentials) -> bool {
-    if cred.effective_uid.0 == 0 {
-        return true;
-    }
-    let mode = u32::from(meta.mode);
-    let required = if cred.effective_uid.0 == meta.uid {
-        0o300
-    } else if cred_has_group(cred, Gid(meta.gid)) {
-        0o030
-    } else {
-        0o003
-    };
-    mode & required == required
-}
-
-fn check_readlink_parent_search(path : &str, cred : &ProcessCredentials) -> Result<(), ErrNo> {
-    if cred.effective_uid.0 == 0 {
-        return Ok(());
-    }
-    let parts : alloc::vec::Vec<&str> = path.trim_start_matches('/')
-                                            .split('/')
-                                            .filter(|part| !part.is_empty())
-                                            .collect();
-    if parts.len() <= 1 {
-        return Ok(());
-    }
-    let mut current = alloc::string::String::from("/");
-    for part in &parts[..parts.len() - 1] {
-        if current != "/" {
-            current.push('/');
-        }
-        current.push_str(part);
-        match active_impl::backend().metadata(current.as_str()) {
-            Ok(meta) if meta.node_type == VfsNodeType::Directory => {
-                let mode = u32::from(meta.mode);
-                let execute = if cred.effective_uid.0 == meta.uid {
-                    0o100
-                } else if cred_has_group(cred, Gid(meta.gid)) {
-                    0o010
-                } else {
-                    0o001
-                };
-                if mode & execute == 0 {
-                    return Err(ErrNo::EACCES);
-                }
-            }
-            Ok(_) => return Err(ErrNo::ENOTDIR),
-            Err(VfsError::NotFound) => return Err(ErrNo::ENOENT),
-            Err(e) => return Err(vfs_error_to_errno(e)),
-        }
+    let parent = check_parent_create(path, &cred)?;
+    if parent.mode & 0o1000 != 0 {
+        let target = active_impl::backend().metadata(path).map_err(vfs_error_to_errno)?;
+        check_sticky_parent(&parent, &target, &cred)?;
     }
     Ok(())
 }
@@ -589,7 +462,7 @@ pub(crate) fn sys_readlinkat(args : SyscallArgs) -> UserRet {
         }
     };
     let cred = cred::current_credentials();
-    if let Err(e) = check_readlink_parent_search(resolved.as_str(), &cred) {
+    if let Err(e) = check_parent_search(resolved.as_str(), &cred) {
         return UserRet::from_error(e);
     }
     let target = match vfs::read_symlink_absolute(resolved.as_str()) {

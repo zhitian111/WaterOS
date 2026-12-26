@@ -84,7 +84,9 @@ fn target_uid(who : usize) -> u32 {
     }
 }
 
-fn task_uid(task_id : TaskId) -> u32 { cred::credentials_for(task_id).real_uid.0 }
+fn task_uid(task_id : TaskId) -> Option<u32> {
+    cred::try_credentials_for(task_id).map(|credentials| credentials.real_uid.0)
+}
 
 fn select_targets(which : usize, who : usize) -> Result<Vec<TaskId>, ErrNo> {
     match which {
@@ -104,7 +106,7 @@ fn select_targets(which : usize, who : usize) -> Result<Vec<TaskId>, ErrNo> {
             let uid = target_uid(who);
             let ids : Vec<_> = live_task_ids()
                 .into_iter()
-                .filter(|task_id| task_uid(*task_id) == uid)
+                .filter(|task_id| task_uid(*task_id) == Some(uid))
                 .collect();
             if ids.is_empty() { Err(ErrNo::ESRCH) } else { Ok(ids) }
         }
@@ -114,16 +116,15 @@ fn select_targets(which : usize, who : usize) -> Result<Vec<TaskId>, ErrNo> {
 
 fn can_modify(task_id : TaskId) -> bool {
     let caller = current_credentials();
-    caller.effective_uid.0 == 0 || {
-        let owner = task_uid(task_id);
-        owner == caller.real_uid.0 || owner == caller.effective_uid.0
+    cred::has_cap(&caller, cred::Capability::SysNice) || {
+        task_uid(task_id).is_some_and(|uid| uid == caller.real_uid.0 || uid == caller.effective_uid.0)
     }
 }
 
 pub(crate) fn sys_ioprio_set(args : SyscallArgs) -> UserRet {
     let which = args.arg(0);
     let who = args.arg(1);
-    let privileged = current_credentials().effective_uid.0 == 0;
+    let privileged = cred::has_cap(&current_credentials(), cred::Capability::SysNice);
     let priority = match validate_priority(args.arg(2), privileged) {
         Ok(priority) => priority,
         Err(error) => return UserRet::from_error(error),

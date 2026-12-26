@@ -60,9 +60,7 @@ pub(crate) fn self_test() {
 }
 
 pub(crate) fn sys_reboot(args : SyscallArgs) -> UserRet {
-    if cred::current_credentials().effective_uid
-                                  .0 !=
-       0
+    if !cred::has_cap(&cred::current_credentials(), cred::Capability::SysBoot)
     {
         return UserRet::from_error(ErrNo::EPERM);
     }

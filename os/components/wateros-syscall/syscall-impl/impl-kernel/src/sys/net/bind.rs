@@ -56,9 +56,7 @@ pub(crate) fn sys_bind(args : SyscallArgs) -> UserRet {
     let port = u16::from_be(addr.sin_port);
     if port != 0 &&
        port < 1024 &&
-       cred::current_credentials().effective_uid
-                                  .0 !=
-       0
+       !cred::has_cap(&cred::current_credentials(), cred::Capability::NetBindService)
     {
         return UserRet::from_error(ErrNo::EACCES);
     }

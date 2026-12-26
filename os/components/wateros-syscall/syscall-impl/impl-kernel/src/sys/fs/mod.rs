@@ -18,6 +18,7 @@ pub(crate) mod memfd;
 pub(crate) mod openat;
 pub(crate) mod openat2;
 pub(crate) mod path_at;
+pub(crate) mod permission;
 pub(crate) mod pipe2;
 pub(crate) mod renameat2;
 pub(crate) mod sendfile;

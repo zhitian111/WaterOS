@@ -156,7 +156,7 @@ pub(crate) fn sys_shmctl(args : SyscallArgs) -> UserRet {
                                                     .segment_info(shmid)
                                                     .map_err(shm_error_to_errno);
                 segment.and_then(|segment| {
-                    if cmd != SHM_STAT_ANY && !may_read_segment(&segment, &credentials) {
+                    if cmd != SHM_STAT_ANY && !permissions(&segment).allows(&credentials, 4) {
                         return Err(ErrNo::EACCES);
                     }
                     let snapshot = segment_snapshot(&segment);
@@ -174,7 +174,7 @@ pub(crate) fn sys_shmctl(args : SyscallArgs) -> UserRet {
                 update.and_then(|update| {
                     let mut registry = ipc::shm::registry().lock();
                     let segment = registry.segment_info(shmid).map_err(shm_error_to_errno)?;
-                    if !may_administer_segment(&segment, &credentials) {
+                    if !permissions(&segment).administer(&credentials) {
                         return Err(ErrNo::EPERM);
                     }
                     registry.update_permissions(shmid,
@@ -191,7 +191,7 @@ pub(crate) fn sys_shmctl(args : SyscallArgs) -> UserRet {
             let mut registry = ipc::shm::registry().lock();
             let segment = registry.segment_info(shmid).map_err(shm_error_to_errno);
             segment.and_then(|segment| {
-                if !may_administer_segment(&segment, &credentials) {
+                if !permissions(&segment).administer(&credentials) {
                     return Err(ErrNo::EPERM);
                 }
                 registry.mark_removed(shmid).map_err(shm_error_to_errno)?;
@@ -218,35 +218,11 @@ fn process_id() -> i32 {
         .unwrap_or(0)
 }
 
-fn may_read_segment(segment : &ipc::shm::ShmSegmentInfo,
-                    credentials : &cred::api::ProcessCredentials)
-                    -> bool {
-    if credentials.effective_uid.0 == 0 {
-        return true;
+fn permissions(segment : &ipc::shm::ShmSegmentInfo) -> super::permission::IpcPermission {
+    super::permission::IpcPermission {
+        uid : segment.owner_uid, gid : segment.owner_gid, cuid : segment.creator_uid,
+        cgid : segment.creator_gid, mode : segment.mode,
     }
-    let shift = if credentials.effective_uid.0 == segment.owner_uid ||
-                   credentials.effective_uid.0 == segment.creator_uid {
-        6
-    } else if credentials.effective_gid.0 == segment.owner_gid ||
-              credentials.effective_gid.0 == segment.creator_gid ||
-              credentials.supplementary_groups
-                         .iter()
-                         .take(credentials.supplementary_group_len)
-                         .any(|gid| gid.0 == segment.owner_gid || gid.0 == segment.creator_gid)
-    {
-        3
-    } else {
-        0
-    };
-    ((segment.mode >> shift) & 0o4) != 0
-}
-
-fn may_administer_segment(segment : &ipc::shm::ShmSegmentInfo,
-                          credentials : &cred::api::ProcessCredentials)
-                          -> bool {
-    credentials.effective_uid.0 == 0 ||
-    credentials.effective_uid.0 == segment.owner_uid ||
-    credentials.effective_uid.0 == segment.creator_uid
 }
 
 fn segment_snapshot(segment : &ipc::shm::ShmSegmentInfo) -> Shmid64Ds {
@@ -349,26 +325,11 @@ fn may_attach_segment(segment : &ipc::shm::ShmSegmentInfo,
                       readonly : bool,
                       executable : bool)
                       -> bool {
-    if credentials.effective_uid.0 == 0 {
-        return true;
-    }
-    let permission = if credentials.effective_uid.0 == segment.owner_uid {
-        (segment.mode >> 6) & 0o7
-    } else if credentials.effective_gid.0 == segment.owner_gid ||
-              credentials.supplementary_groups
-                         .iter()
-                         .take(credentials.supplementary_group_len)
-                         .any(|gid| gid.0 == segment.owner_gid)
-    {
-        (segment.mode >> 3) & 0o7
-    } else {
-        segment.mode & 0o7
-    };
     let mut required = if readonly { 0o4 } else { 0o6 };
     if executable {
         required |= 0o1;
     }
-    permission & required == required
+    permissions(segment).allows(credentials, required)
 }
 
 pub(crate) fn sys_shmdt(args : SyscallArgs) -> UserRet {

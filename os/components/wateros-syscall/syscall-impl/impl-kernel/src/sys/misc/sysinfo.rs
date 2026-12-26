@@ -115,7 +115,7 @@ pub(crate) fn sys_uname(args: SyscallArgs) -> UserRet {
 }
 
 fn set_uts_value(user_ptr: usize, len: usize, domain: bool) -> Result<(), ErrNo> {
-    if cred::current_credentials().effective_uid.0 != 0 {
+    if !cred::has_cap(&cred::current_credentials(), cred::Capability::SysAdmin) {
         return Err(ErrNo::EPERM);
     }
     if len > UTS_VALUE_MAX {
