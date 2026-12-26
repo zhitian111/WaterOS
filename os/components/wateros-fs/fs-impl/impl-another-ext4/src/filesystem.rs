@@ -254,11 +254,70 @@ impl AnotherExt4Fs {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::{
-        check_backend_error, AnotherExt4Fs, AtomicBool, FsError, FsNodeId, Ordering, ReadWriteFs,
+        check_backend_error, lookup, AnotherExt4Fs, AtomicBool, FsError, Ordering, ReadWriteFs,
+        SharedBlockDevice, OPEN_INODE_DIR,
     };
-    use alloc::boxed::Box;
-    use alloc::sync::Arc;
+    use alloc::{boxed::Box, sync::Arc, vec::Vec};
+    use driver_block_api_v0::{BlockDevice, DriverResult, Lba, BLOCK_SIZE};
+    use spin::Mutex;
+    use std::{env, fs, io::Read, path::Path, process};
+
+    /// 临时格式化后全部读入内存，测试只访问本实例的块数据。
+    struct TestDisk(Vec<u8>);
+
+    impl BlockDevice for TestDisk {
+        fn total_blocks(&self) -> Option<u64> { Some((self.0.len() / BLOCK_SIZE) as u64) }
+
+        fn read_blocks(&mut self, start : Lba, buf : &mut [u8]) -> DriverResult<()> {
+            self.check_request_range(start, buf.len())?;
+            let offset = start.0 as usize * BLOCK_SIZE;
+            buf.copy_from_slice(&self.0[offset..offset + buf.len()]);
+            Ok(())
+        }
+
+        fn write_blocks(&mut self, start : Lba, buf : &[u8]) -> DriverResult<()> {
+            self.check_request_range(start, buf.len())?;
+            let offset = start.0 as usize * BLOCK_SIZE;
+            self.0[offset..offset + buf.len()].copy_from_slice(buf);
+            Ok(())
+        }
+
+        fn flush(&mut self) -> DriverResult<()> { Ok(()) }
+    }
+
+    fn temporary_ext4() -> SharedBlockDevice {
+        let path = env::temp_dir().join(alloc::format!("wateros-ext4-{}.img", process::id()));
+        // create_new 拒绝覆盖已有文件。格式化结束先移除名字，再检查结果和读取文件。
+        let mut image = fs::File::create_new(&path).expect("create temporary ext4 image");
+        let mkfs = if Path::new("/usr/sbin/mke2fs").is_file() {
+            "/usr/sbin/mke2fs"
+        } else {
+            "mke2fs"
+        };
+        let status = process::Command::new(mkfs).args(["-q",
+                                                       "-F",
+                                                       "-t",
+                                                       "ext4",
+                                                       "-b",
+                                                       "4096",
+                                                       "-I",
+                                                       "256",
+                                                       "-O",
+                                                       "64bit,^has_journal"])
+                                                .arg(&path)
+                                                .arg("1024")
+                                                .status();
+        fs::remove_file(path).expect("unlink temporary ext4 image");
+        assert!(status.expect("mke2fs from e2fsprogs")
+                      .success());
+        let mut bytes = Vec::new();
+        image.read_to_end(&mut bytes)
+             .expect("read temporary ext4 image");
+        Arc::new(Mutex::new(Box::new(TestDisk(bytes))))
+    }
 
     #[test]
     pub(crate) fn backend_error_latch_reports_io_after_failure() {
@@ -309,22 +368,59 @@ mod tests {
     }
 
     #[test]
-    pub(crate) fn stable_node_refcount_closes_exactly_once() {
+    fn stable_node_refcount_closes_exactly_once() {
+        let disk = temporary_ext4();
         let mut fs = AnotherExt4Fs::new();
-        fs.open_nodes
-          .insert(42, 2);
-        let node = FsNodeId::new(42);
+        fs.mount_rw(disk.clone())
+          .expect("mount test ext4");
+        fs.write_regular_file("/file", b"live")
+          .unwrap();
+        let first = fs.open_node("/file")
+                      .unwrap();
+        let second = fs.open_node("/file")
+                       .unwrap();
+        assert_eq!(first, second);
+        let inode = u32::try_from(first.raw()).unwrap();
+        assert_eq!(fs.open_nodes
+                     .get(&inode),
+                   Some(&2));
 
-        fs.close_node(node)
+        fs.unlink("/file")
+          .unwrap();
+        assert_eq!(fs.exists("/file"), Ok(false));
+        let hidden = alloc::format!("{OPEN_INODE_DIR}/{}",
+                                    fs.orphan_nodes[&inode]);
+        fs.close_node(first)
           .unwrap();
         assert_eq!(fs.open_nodes
-                     .get(&42),
+                     .get(&inode),
                    Some(&1));
-        fs.close_node(node)
+        assert_eq!(lookup(fs.get().unwrap(), &hidden),
+                   Ok(inode));
+        let mut buf = [0; 4];
+        assert_eq!(fs.read_range_node(second, 0, &mut buf),
+                   Ok(buf.len()));
+        assert_eq!(&buf, b"live");
+
+        fs.close_node(second)
           .unwrap();
         assert!(!fs.open_nodes
-                   .contains_key(&42));
-        assert_eq!(fs.close_node(node),
+                   .contains_key(&inode));
+        assert!(!fs.orphan_nodes
+                   .contains_key(&inode));
+        assert!(fs.pending_reclaims
+                  .is_empty());
+        assert_eq!(fs.close_node(second),
+                   Err(FsError::NotFound));
+        fs.sync().unwrap();
+        drop(fs);
+
+        // RO 挂载不会主动清理残留孤儿。直接查卷，避免由清理逻辑或路径缓存掩盖遗漏。
+        let mut reopened = AnotherExt4Fs::new();
+        super::ReadOnlyFs::mount(&mut reopened, disk).unwrap();
+        assert_eq!(lookup(reopened.get()
+                                  .unwrap(),
+                          &hidden),
                    Err(FsError::NotFound));
     }
 

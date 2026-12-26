@@ -76,4 +76,14 @@ VFS paged handle writeback(offset, bytes)
 
 ## 回归
 
+在 `os/` 运行 `python3 -B scripts/testing/host_tests.py --case another-ext4`。
+[稳定节点测试](src/filesystem.rs) 需要 e2fsprogs 的 `mke2fs` 和可写的宿主临时目录。
+它为本次测试创建 4 MiB、块大小 4096 字节的 ext4 文件，删除临时文件名后把内容读入内存块设备，
+不会使用开发盘、比赛镜像或系统挂载点。
+
+测试实际挂载并打开同一路径两次。删除文件并关闭第一份引用后，另一份仍可读取原内容。
+最后一次关闭必须移除打开计数、隐藏链接和待回收记录，重复关闭应返回 `NotFound`。
+随后用只读挂载重新检查卷中的隐藏链接，避免读写挂载的孤儿清理逻辑掩盖失败。
+这项检查覆盖内存块设备的写回与重新加载，设备持久化需要下面的镜像回归。
+
 覆盖 superblock probe、mount RO/RW、跨块非对齐读写、sparse/truncate、mkdir/readdir、link/symlink/readlink、rename 覆盖、open-unlink-close、cache negative→create、子树 rename、fsync 与重启读回。错误注入要验证 sticky I/O error 和 pending orphan reclaim 不造成死锁或无限增长。
