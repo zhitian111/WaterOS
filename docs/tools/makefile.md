@@ -20,6 +20,32 @@ make run ARCH=rv PROFILE=pre
 使用者参数、默认镜像、调试选项和目标清单已经集中写在根目录
 [`README.md`](../../README.md#构建配置)，本页不再复制整张参数表。
 
+## 准备与验证
+
+仓库根的默认目标是 `help`，并转发下列准备和验证目标。显式 `make all` 继续构建并复制两架构内核。
+只有离线发布包包含 `os/cargo-vendor` 时才从模板补建缺失的 Cargo 配置，已有配置保留。
+如果旧检出遗留 `os/.cargo/config.toml` 指向不存在的 `cargo-vendor`，先核实是否仍使用离线源。
+正常源码检出无需生成该配置。
+
+| 在 `os/` 运行 | 输入与效果 |
+| --- | --- |
+| `make setup-rust` | 读取 [rust-toolchain.toml](../../os/rust-toolchain.toml)，通过 rustup 安装指定版本、组件和两个裸机目标 |
+| `make setup ARCH=rv` | 额外准备该架构的 Linux 交叉 GCC，检查 QEMU 和 mke2fs，预取内核及宿主测试依赖 |
+| `make doctor-build ARCH=la` | 只检查工具。若生效工具链不一致，核对 `RUSTUP_TOOLCHAIN` 与 `rustup override list`。`make doctor` 仍用于 GDB 和调试工具 |
+| `make test-host` | 运行[宿主测试](../workflows/host-tests.md)、脚本单测、feature 树一致性和文档审计。需要宿主 C 链接器和 e2fsprogs |
+| `make test-qemu ARCH=rv SMP=2 CASE='fd ipc'` | 构建 auto 内核，在临时 ext4 快照运行所选[回归](../workflows/kernel-design.md)，省略 CASE 运行全部 |
+| `make test-boot ARCH=la SMP=2` | 执行 [initramfs 五个场景](../workflows/initramfs.md)，不读写比赛基准盘 |
+| `make test ARCH=rv SMP=2` | 串行运行宿主、QEMU、启动测试。不同模式会写同名内核，避免并发构建同架构 |
+
+准备工作需要 GNU Make、Python 3.11+、rustup、宿主 C 构建环境和 Git。回归机另装目标 QEMU 与 e2fsprogs。
+交叉编译器优先沿用 [user 的配置](../../user/configs/architectures.toml)，显式的 `RV_CROSS_COMPILE` 或
+`LA_CROSS_COMPILE` 无效时会报错。缺少默认 GCC 才调用 `make -C ../user setup ARCH=... FORCE=0`。
+不执行系统包管理器。两个预取命令见[宿主测试](../workflows/host-tests.md)。
+缓存准备后可用 `CARGO_NET_OFFLINE=true make test-host`。CI 在 Linux 上执行该检查。
+
+`self_test` 从顶层传到 `wateros-vfs` 后同时开启 `api-v0/self_test` 和已选实现的自检。
+启动时使用临时 ramfs 做真实文件操作，即使此时初始根尚未挂载也会执行。默认构建关闭该开关。
+
 ## Makefile 负责什么
 
 一次标准调用可以分成四步：

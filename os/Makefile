@@ -6,6 +6,7 @@ STAGE := prototype
 BRANCH=$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
 BUILD_NUM = $(shell git rev-list --count HEAD 2>/dev/null || echo "0")
 
+.PHONY: setup-rust setup doctor-build test-host test-qemu test-boot test
 .PHONY: help show-config version stat clean check build run boot shell debug debug-server
 .PHONY: snapshot watch gdb doctor validate-config all all_start_info kernel configure fmt
 .PHONY: apply_features apply_features_la revert_features flush_img export rv_user_mode_bin
@@ -178,6 +179,13 @@ ERROR_CMD = printf '%b[Makefile]%b\t%b[ERROR]%b\t%s exit_code=%s\n' "$(COLOR_ANS
 help:
 	@echo "  make stat [DIR=..]                  全部开发分支贡献度（默认整个仓库，DETAILS=1 查看明细）"
 	@echo "WaterOS 统一入口（默认 ARCH=rv PROFILE=pre SMP=8 SNAPSHOT=1）"
+	@echo "  make setup-rust                     安装清单中的 Rust 和两个裸机目标"
+	@echo "  make setup ARCH=rv                  准备工具链和 Cargo 缓存，检查 QEMU 依赖"
+	@echo "  make doctor-build ARCH=la           只检查构建与回归工具"
+	@echo "  make test-host                      离线宿主测试、脚本测试与文档检查"
+	@echo "  make test-qemu ARCH=rv SMP=2        内核行为回归，可设 CASE='fd ipc'"
+	@echo "  make test-boot ARCH=la SMP=2        initramfs 启动回归"
+	@echo "  make test ARCH=rv SMP=2             依次运行宿主、内核和启动回归"
 	@echo "  make build ARCH=rv PROFILE=pre       构建内核"
 	@echo "  make check ARCH=la PROFILE=final     检查内核"
 	@echo "  make run ARCH=rv PROFILE=final       由用户态 /init 选择工作负载"
@@ -298,6 +306,34 @@ watch:
 
 gdb:
 	@python3 ./scripts/debug/wateros_debug.py gdb
+
+setup-rust:
+	@python3 scripts/setup/environment.py --rust-only --install
+
+setup:
+	@python3 scripts/setup/environment.py --arch "$(ARCH)" --install
+	@cargo fetch --locked
+	@python3 scripts/testing/host_tests.py --fetch
+
+doctor-build:
+	@python3 scripts/setup/environment.py --arch "$(ARCH)"
+
+test-host:
+	@python3 scripts/testing/host_tests.py
+	@python3 -B -m unittest discover -s scripts/tests
+	@python3 -B scripts/config/test_features.py
+	@python3 scripts/maintenance/check_offline_docs.py --content-audit
+
+test-qemu: doctor-build
+	@python3 scripts/testing/kernel_design_smoke.py --arch "$(ARCH)" --smp "$(SMP)" $(foreach c,$(CASE),--case "$(c)")
+
+test-boot: doctor-build
+	@python3 scripts/testing/initramfs_smoke.py --arch "$(ARCH)" --smp "$(SMP)"
+
+# 两个回归都会生成同名内核，即使启用并行 Make 也必须顺序运行。
+test: test-host
+	@$(MAKE) test-qemu
+	@$(MAKE) test-boot
 
 doctor:
 	@python3 ./scripts/debug/wateros_debug.py doctor

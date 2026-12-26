@@ -9,6 +9,7 @@
 
 - [选择平台与堆，迁移旧配置](../tasks/kernel-design/07-config.md)，使用 `make configure` 和 `python3 -B scripts/config/test_features.py`。
 - [检查组件和离线开发文档](./scripts/README.md)，使用 `scripts/maintenance/check_offline_docs.py`。
+- [准备并离线执行宿主测试](../workflows/host-tests.md)，使用 `make test-host`。
 - [运行内核接口回归](../workflows/kernel-design.md)，使用 `scripts/testing/kernel_design_smoke.py`。
 - [验证 initramfs、换根和比赛队列](../workflows/initramfs.md)，使用 `scripts/testing/initramfs_smoke.py`。
 - Makefile 设计、参数传播、目标分层与扩展约定：[`makefile.md`](./makefile.md)。

@@ -64,7 +64,7 @@ Cargo feature 树负责在编译期选择目标平台、组件能力和具体实
 网络与控制台由事件唤醒工作任务，同步块 I/O 保留关中断和非路由 CPU 场景的兼容路径。
 具体范围和验证限制见[驱动 IRQ 说明](./os/components/wateros-driver/README.md#外部设备中断)。
 
-接手开发时，先读[内核设计与迁移记录](./docs/tasks/kernel-design/README.md)。
+接手开发时，从 [AI 维护入口](./docs/agents/README.md) 按问题查源码、[设计决策](./docs/decisions/README.md) 和[维护清单](./docs/tasks/kernel-design/maintenance.md)。
 [运行内核接口回归](./docs/workflows/kernel-design.md)会生成临时测试盘，不需要先取得比赛镜像。
 
 ## 赛事提交材料
@@ -285,21 +285,22 @@ WaterOS 的构建与运行统一由 `os/Makefile` 管理。下面的命令均在
 
 ### 环境准备
 
-构建环境需要 Rust nightly、两个裸机目标、GNU Make、Python 3.11+，以及对应架构的 QEMU：
+准备 rustup、GNU Make、宿主 C 工具链、Python 3.11+、e2fsprogs 和对应架构的 QEMU。
+内核使用[固定的 nightly 及两个裸机目标](os/rust-toolchain.toml)。在完整仓库首次联网运行
 
 ```bash
 cd os
-
-rustup toolchain install nightly
-rustup target add --toolchain nightly \
-  riscv64gc-unknown-none-elf \
-  loongarch64-unknown-none
-rustup override set nightly
+make setup ARCH=rv
+make doctor-build ARCH=rv
+make test-host
+make test-qemu ARCH=rv SMP=2 CASE='fd ipc'
 ```
 
-默认构建还需要目标架构的 Linux 交叉编译器来生成静态 BusyBox。可从 `os/` 执行
-`make -C ../user setup ARCH=rv` 或 `make -C ../user setup ARCH=la`，详见
-[工具链说明](./user/README.md#工具链)。离线评测可[显式嵌入预制归档](./docs/workflows/initramfs.md)。
+需要 LoongArch 时把 `rv` 换为 `la`。`setup` 预取 Cargo 依赖，找不到 Linux 交叉 GCC 时调用
+[用户空间工具链安装器](./user/README.md#工具链)构建所需环境。它不会改全局 Rust 默认项。
+只有宿主环境时，按[宿主测试](docs/workflows/host-tests.md)准备，无需 QEMU 或交叉 GCC。
+旧检出设过 rolling nightly override 时，先用 `rustup override list` 确认影响范围。
+[Makefile 手册](docs/tools/makefile.md)说明安装边界与离线运行。[离线评测可嵌入预制归档](./docs/workflows/initramfs.md)。
 
 将赛事根文件系统镜像放入 `os/`，或在运行时通过 `SDCARD` 指定其他路径。默认文件名如下：
 
@@ -364,7 +365,7 @@ make shell ARCH=rv PROFILE=pre \
 Makefile 根据参数选择平台和堆。公共依赖由 `os/Cargo.toml` 统一配置，
 板级 feature 选择驱动、平台、MM 后端和日志级别。Cargo 默认使用 RISC-V QEMU
 和 `heap-tlsf`。关闭默认项后，QEMU 要显式指定一个平台和一种堆。
-`self_test` 复用选定的堆。[配置迁移指南](./docs/tasks/kernel-design/07-config.md)列出了已移除的开关。
+`self_test` 复用选定的堆，并在 VFS 启用 API 自检及临时 ramfs 验证。[配置迁移指南](./docs/tasks/kernel-design/07-config.md)列出了已移除的开关。
 
 `pre`/`final` 只选择默认镜像与产物名。自动模式先检查磁盘的 `/sbin/init`，没有系统
 init 时由[用户态队列](./user/initramfs/lib/wateros/competition.sh)识别比赛镜像。
@@ -440,6 +441,12 @@ make run ARCH=rv PROFILE=pre EXTRA_FEATURES=display-demo
 | 目标 | 作用 |
 |:--|:--|
 | `make help` | 显示统一入口、常用变量与镜像参数；也是 Makefile 的默认目标 |
+| `make setup-rust` / `make setup ARCH=rv` | 只安装项目 Rust，或同时准备目标架构的回归环境 |
+| `make doctor-build ARCH=la` | 检查生效工具链、目标、交叉编译器与 QEMU 依赖 |
+| `make test-host` | 离线宿主测试、脚本、feature 与文档检查 |
+| `make test-qemu ARCH=rv SMP=2` | 运行[内核回归](./docs/workflows/kernel-design.md)，可用 `CASE='fd ipc'` 选组 |
+| `make test-boot ARCH=la SMP=2` | 运行[启动回归](./docs/workflows/initramfs.md) |
+| `make test ARCH=rv SMP=2` | 依次运行宿主、内核和启动回归 |
 | `make show-config` | 打印参数解析后的最终配置，排查镜像、模式和 feature 选择时应先运行它 |
 | `make build` | 构建指定架构和阶段的 release 内核 |
 | `make check` | 对指定架构和阶段执行 `cargo check`，不生成可启动内核 |
@@ -516,7 +523,7 @@ make la_symbol_at ADDR=0x9000000000200000
 
 | 脚本 | 用法与边界 |
 |:--|:--|
-| `scripts/setup/toolchain_install.bash` | 安装两个 Rust 裸机 target，并将 `os/` 设为 nightly override |
+| `scripts/setup/environment.py` | 按项目清单检查环境，显式传入 `--install` 才安装。旧 `toolchain_install.bash` 转到 Rust 安装入口 |
 | `scripts/run/qemu_run.py --arch rv\|la --profile pre\|final` | 根据 `WOS_*` 环境变量组装 QEMU 命令；通常由 `make run` 调用 |
 | `scripts/debug/wateros_debug.py doctor\|run\|server\|snapshot\|watch\|gdb` | 调试器、停滞监测和报告采集的底层入口；参数可通过 `--help` 查看 |
 | `scripts/config/configure.bash` | 扫描 Cargo 清单并刷新 feature 树，保留已有配置 |

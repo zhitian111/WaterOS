@@ -1,0 +1,35 @@
+name: WaterOS host tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: os
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Rust and test dependencies
+        run: |
+          command -v mke2fs
+          make setup-rust
+          cargo fetch --locked
+          python3 scripts/testing/host_tests.py --fetch
+      - name: Run offline host tests and audit current guides
+        env:
+          CARGO_NET_OFFLINE: "true"
+          RUSTUP_AUTO_INSTALL: "0"
+        run: |
+          make test-host
+          git diff --exit-code

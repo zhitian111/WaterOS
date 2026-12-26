@@ -41,6 +41,8 @@ scripts/
 | 复用已构建的内核 | `make boot ARCH=rv PROFILE=pre` |
 | 进入交互终端 | `make shell ARCH=la PROFILE=pre` |
 | 静态检查 | `make check ARCH=rv PROFILE=final` |
+| 准备或检查编译环境 | `make setup ARCH=rv`、`make doctor-build ARCH=la` |
+| 运行回归 | `make test-host`、`make test-qemu ARCH=rv SMP=2`、`make test-boot ARCH=la SMP=2` |
 | 检查调试环境 | `make doctor` |
 | 自动调试与停滞监测 | `make debug ARCH=rv PROFILE=final` |
 | 两终端 GDB 调试 | `make debug-server ...`，另一终端执行 `make gdb` |
@@ -75,6 +77,8 @@ Makefile 调用的底层脚本传递运行环境。常用直接入口如下：
 | `syscall-profile/syscall-profile-{rv,la}.sh` | `build` 或 `run` | 输出文件、plugin `key=value` 选项和完整 QEMU 命令 |
 | `analysis/elf_syscalls.py` | ELF 可执行文件或动态库 | rootfs、动态库搜索目录、文本/JSON 输出和严格模式 |
 | `testing/initramfs_smoke.py` | `--arch {rv,la}` | `--smp`、`--timeout` |
+| `setup/environment.py` | 默认只检查，`--arch rv` 或 `--arch la` | `--install` 安装、`--rust-only` 仅 Rust |
+| `testing/host_tests.py` | 默认离线执行所有组 | `--list`、`--fetch` 或一个以上 `--case` |
 | `testing/kernel_design_smoke.py` | `--arch {rv,la}` | `--case` 可重复、`--smp`、`--timeout`、`--no-build` |
 | `testing/operator_smoke.py` | `--arch {rv,la}`，`--mode run` 时还需 `--script` | `--sdcard`、`--profile`、`--smp`、`--timeout`、`--log`、`--no-build`、`--vim` |
 | `testing/run_workloads.py` | `phases`、`perf`、`iozone` 或 `execve` | `--arch`、`--profile`、`--log-dir`、`--sdcard`，仅 `iozone` 接受单文件日志路径 |
@@ -175,6 +179,7 @@ make rv_symbol_at ADDR=0x80200000
 | 脚本 | 场景 | 状态影响 |
 |:--|:--|:--|
 | `initramfs_smoke.py` | [外部归档、换根与比赛队列](../../docs/workflows/initramfs.md) | 构建 auto 内核，用临时 ext4 镜像与 QEMU 快照 |
+| `host_tests.py` | [宿主测试](../../docs/workflows/host-tests.md) | 在 `target/host-tests/` 使用内核锁文件与原组件，`--fetch` 只预取。临时 ext4 测试需要 `mke2fs` |
 | `kernel_design_smoke.py` | [内核接口回归](../../docs/workflows/kernel-design.md) | 交叉编译指定 C 用例，使用临时 ext4 和 QEMU 快照。默认包含 `net`，宿主在 `127.0.0.1` 动态端口回显 UDP，结束时关闭 |
 | `operator_smoke.py` | 串口交互与救援终端，或脚本退出码与关机。`--sdcard none` 可验证无盘终端 | QEMU 快照，保存串口日志 |
 | `parse_qemu_test_log.py` | 解析当前 `[init] program=...` 及历史 `[busybox-bringup]` 日志 | 只读 |
@@ -251,8 +256,14 @@ syscall trace；JSON 输出、严格模式和分析边界见
 
 ## `setup/`、`maintenance/` 与 `competition/`
 
-`setup/` 中的安装脚本具有平台假设，其中部分脚本仅适用于 Debian/Ubuntu，并会调用
-`sudo apt`、访问网络或启动 Docker。Arch Linux 等环境应按 README 的依赖清单手动准备。
+[environment.py](setup/environment.py) 对照 [rust-toolchain.toml](../rust-toolchain.toml) 检查生效版本、组件和目标。
+`make setup-rust` 仅处理 Rust，`make setup ARCH=rv` 还检查目标回归环境并预取依赖，详见 [Makefile](../../docs/tools/makefile.md)。
+`toolchain_install.bash`、`rust-install.sh` 和 `rustc_target_tools_install.sh` 转到 Rust 安装入口，
+`rustc_target_for_oscmp.sh` 仅检查 Rust。它们保留调用目录中的文件和全局默认工具链。
+独立的 `linker_toolchain_install.sh` 面向 Debian/Ubuntu，会调用 `sudo apt`，常规准备不调用它。
+
+`maintenance/check_offline_docs.py --content-audit` 除组件与离线手册外，还检查 AI 索引中反引号标注的
+Rust 定义和[回归目录](../../docs/workflows/kernel-design.md)中的 C 用例链接。符号存在不证明行为正确。
 
 `maintenance/` 包含 Cargo workspace 清理、项目统计、比赛仓库导出和历史 Git 辅助
 脚本。其中 `update*.sh` 会执行 `git add --all`，不建议在存在未确认改动时使用。

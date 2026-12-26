@@ -1,0 +1,6 @@
+[toolchain]
+# 与已通过双架构回归的 rustc 3645249d7 对应。2K1000LA 的 build-std 需要 rust-src。
+channel = "nightly-2026-03-17"
+profile = "minimal"
+targets = ["riscv64gc-unknown-none-elf", "loongarch64-unknown-none"]
+components = ["rust-src", "rustfmt", "clippy"]

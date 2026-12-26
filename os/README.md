@@ -25,8 +25,7 @@ features 在编译期选择架构、平台与组件实现。`pre`/`final` 构建
 网络/控制台使用事件等待，同步块设备按运行上下文选择 IRQ 等待或轮询回退；
 详见[驱动 IRQ 说明](./components/wateros-driver/README.md#外部设备中断)。
 
-[接手指南](../docs/tasks/kernel-design/07-handoff.md)介绍如何定位启动、进程、文件、
-内存、系统调用和设备问题，并用独立的小程序复现。
+[AI 维护入口](../docs/agents/README.md)按问题列出源码定义、资源归属和回归。另见[设计决策](../docs/decisions/README.md)和[维护清单](../docs/tasks/kernel-design/maintenance.md)。
 
 ## 快速开始
 
@@ -35,14 +34,24 @@ features 在编译期选择架构、平台与组件实现。`pre`/`final` 构建
 
 ```bash
 make help
+make setup ARCH=rv
+make doctor-build ARCH=rv
+make test-host
+make test-qemu ARCH=rv SMP=2 CASE='fd ipc'
+make test-boot ARCH=rv SMP=2
 make show-config ARCH=rv PROFILE=pre
 
 make build ARCH=rv PROFILE=pre
 make run ARCH=rv PROFILE=pre
 
+make setup ARCH=la
 make build ARCH=la PROFILE=pre
 make run ARCH=la PROFILE=pre
 ```
+
+Rust 版本和组件由 [rust-toolchain.toml](rust-toolchain.toml) 固定。`make setup-rust` 仅安装 Rust。
+`make test ARCH=rv SMP=2` 串行执行上面三组测试。仅宿主测试的准备见[测试工程](../docs/workflows/host-tests.md)，
+完整依赖、快照策略与参数见 [Makefile 手册](../docs/tools/makefile.md)。
 
 无盘使用 `make run ARCH=rv SDCARD=none`。修改早期脚本后，可用
 `make -C ../user initramfs ARCH=rv` 和
@@ -61,7 +70,7 @@ make run ARCH=rv PROFILE=final SDCARD=/path/to/rootfs.img
 
 顶层默认选择 RISC-V QEMU 和 TLSF。直接使用 Cargo 并关闭默认项时，请为 QEMU
 同时指定平台和堆，例如 `--no-default-features --features qemu-loongarch64-virt,heap-tlsf`。
-平台、目标架构与堆的组合由 `build.rs` 检查。`self_test` 沿用所选分配器。
+平台、目标架构与堆的组合由 `build.rs` 检查。`self_test` 沿用所选分配器，并透传到 VFS 的 `api-v0/self_test`。VFS 在启动自检时创建独立 ramfs，结束后回收。
 [配置迁移与验证](../docs/tasks/kernel-design/07-config.md)说明四个平台的选择及旧配置升级方式。
 
 平台 feature 还会互斥地选择一档编译期日志上限（两个 QEMU 平台均为 `Error`）。`log` 会在编译期裁掉更详细的日志调用及参数求值，operator 模式不会在启动后

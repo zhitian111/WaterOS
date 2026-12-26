@@ -20,6 +20,7 @@ make run ARCH=rv PROFILE=pre
 Makefile 负责校验参数、选择 Cargo features、确定内核和镜像，并调用底层 QEMU 或调试
 脚本。只有以下情况适合直接进入 `scripts/`：
 
+- [准备并离线执行宿主测试](../../workflows/host-tests.md)，使用 `make test-host`。
 - [运行内核接口回归](../../workflows/kernel-design.md)，使用 `scripts/testing/kernel_design_smoke.py`。
 - [验证 initramfs、换根和比赛队列](../../workflows/initramfs.md)，使用 `scripts/testing/initramfs_smoke.py`。
 - 分析 PC、等待时间或 syscall 热点；
@@ -45,7 +46,9 @@ Makefile 的目标、参数传播和扩展方式见 [`../makefile.md`](../makefi
 | syscall 画像 | `os/scripts/syscall-profile/` | [`syscall-profile/README.md`](../../../os/scripts/syscall-profile/README.md) |
 | ELF 与 syscall 静态审计 | `os/scripts/analysis/` | [`../elf-syscalls.md`](../elf-syscalls.md) |
 | 工具链和测试环境安装 | `os/scripts/setup/` | [`os/scripts/README.md#setupmaintenance-与-competition`](../../../os/scripts/README.md#setupmaintenance-与-competition) |
-| 离线文档检查 | [check_offline_docs.py](../../../os/scripts/maintenance/check_offline_docs.py) | 从 `os/` 运行 `python3 scripts/maintenance/check_offline_docs.py --content-audit`，检查组件手册和离线文档，跳过 Cargo 的 `target/` 目录 |
+| 环境准备 | [environment.py](../../../os/scripts/setup/environment.py) | 默认只读检查，安装需 `--install`，详见 [Makefile](../makefile.md) |
+| 宿主回归 | [host_tests.py](../../../os/scripts/testing/host_tests.py) | `--list` 列组，`--fetch` 仅预取，`--case` 选择组 |
+| 离线文档检查 | [check_offline_docs.py](../../../os/scripts/maintenance/check_offline_docs.py) | 从 `os/` 运行 `python3 scripts/maintenance/check_offline_docs.py --content-audit`，检查组件手册、离线文档、AI 索引中的 Rust 定义与 C 回归索引，跳过 Cargo 的 `target/` 目录 |
 | 清理、统计和仓库导出 | `os/scripts/maintenance/` | 同上 |
 | 比赛平台辅助 | `os/scripts/competition/` | 同上 |
 
