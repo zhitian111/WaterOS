@@ -26,3 +26,8 @@ python3 scripts/testing/kernel_design_smoke.py --arch la --case fd --smp 2
 `abi` 验证编号分发、时间结构、页末路径、向量 I/O、地址截断、waitid 和 WaterOS 私有调用限制。
 `ipc` 验证可打断等待、超时、通知与边沿交付。定位异常可查阅
 [等待与唤醒](../tasks/kernel-design/07-ipc.md) 和 [系统调用 ABI](../tasks/kernel-design/07-abi.md)。
+
+`net` 通过 QEMU user 网络访问宿主回环地址。测试时在 `127.0.0.1` 绑定一个动态 UDP 端口，
+只响应这次生成的校验串。guest 向 `10.0.2.2` 发送该串并验证来源、长度和内容。
+宿主检查确实发生了收发。无需开启端口转发，也不访问外网。单次等待 2 秒，最多发送 4 次。
+可用 `python3 scripts/testing/kernel_design_smoke.py --arch rv --case net` 单独验证。

@@ -56,3 +56,11 @@ cargo -Zlockfile-path --config 'resolver.lockfile-path="/tmp/wateros-design-driv
 
 运行回归时使用快照或临时盘，分别检查无盘、磁盘换根和网络实际收发。
 纯布局单测不能代替对真实 PCI BAR、IRQ 和 DMA 完成路径的验证。
+
+### 运行验证
+
+RISC-V 的 virtio-mmio 和 LoongArch 的 virtio-pci 均使用 QEMU 快照和临时 ext4 盘。
+[net.c](../../../os/scripts/testing/kernel_design/net.c) 通过虚拟网卡与宿主回环口完成 UDP 往返，
+两种架构双核执行 `python3 scripts/testing/kernel_design_smoke.py --arch "$a" --case net` 均通过。
+详见[内核接口回归](../../workflows/kernel-design.md)。此检查覆盖网卡和块设备，
+实体板、图形输入输出与热拔插未在这里验证。

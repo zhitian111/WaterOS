@@ -3,15 +3,56 @@
 
 from __future__ import annotations
 
+import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from initramfs_smoke import ROOT, ChineseArgumentParser, boot, executable, ext4, userland
 
 SOURCES = Path(__file__).resolve().with_name("kernel_design")
+
+
+@contextmanager
+def udp_echo() -> Iterator[str]:
+    """只在宿主回环地址监听，向本次 guest 提供动态端口和独立的校验串。"""
+    token = secrets.token_hex(16)
+    expected = token.encode("ascii")
+    stop = threading.Event()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+        server.bind(("127.0.0.1", 0))
+        server.settimeout(0.2)
+        port = server.getsockname()[1]
+
+        def serve() -> bool:
+            echoed = False
+            while not stop.is_set():
+                try:
+                    data, peer = server.recvfrom(len(expected) + 1)
+                except socket.timeout:
+                    continue
+                if data != expected:
+                    continue
+                if server.sendto(data, peer) != len(expected):
+                    raise RuntimeError("宿主 UDP 回显长度错误")
+                echoed = True
+            return echoed
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            response = worker.submit(serve)
+            try:
+                yield f"{port} {token}"
+            finally:
+                stop.set()
+            if not response.result():
+                raise RuntimeError("宿主未收到来自 guest 的 UDP 校验串")
 
 
 def prepare_compat(arch: str, compiler: str, flags: tuple[str, ...], tree: Path) -> str:
@@ -58,17 +99,21 @@ def run(arch: str, cases: list[str], tree: Path, settings: list[str], timeout: i
     program = "/glibc/design_testcode.sh"
     expected = [f"[init] program={program} start"]
     commands = []
-    for case in cases:
-        subprocess.run([compiler, *architecture.cflags, "-O2", "-Wall", "-Wextra",
-                        "-static", "-pthread", SOURCES / f"{case}.c", "-o", directory / case],
-                       check=True)
-        if case == "compat":
-            commands.append(prepare_compat(arch, compiler, architecture.cflags, tree))
-        commands.extend([f"/glibc/{case} || exit $?", f"echo '[smoke] {case} passed'"])
-        expected.append(f"[smoke] {case} passed")
-    executable(tree / program.lstrip("/"), "\n".join(commands))
-    expected.extend([f"[init] program={program} exit_code=0", "[init] workload exit_code=0"])
-    boot(settings, f"{arch} {' '.join(cases)}", expected, timeout, disk=ext4(tree))
+    with ExitStack() as resources:
+        for case in cases:
+            subprocess.run([compiler, *architecture.cflags, "-O2", "-Wall", "-Wextra",
+                            "-static", "-pthread", SOURCES / f"{case}.c", "-o", directory / case],
+                           check=True)
+            if case == "compat":
+                commands.append(prepare_compat(arch, compiler, architecture.cflags, tree))
+            command = f"/glibc/{case}"
+            if case == "net":
+                command += " " + resources.enter_context(udp_echo())
+            commands.extend([f"{command} || exit $?", f"echo '[smoke] {case} passed'"])
+            expected.append(f"[smoke] {case} passed")
+        executable(tree / program.lstrip("/"), "\n".join(commands))
+        expected.extend([f"[init] program={program} exit_code=0", "[init] workload exit_code=0"])
+        boot(settings, f"{arch} {' '.join(cases)}", expected, timeout, disk=ext4(tree))
 
 
 def main() -> int:

@@ -175,7 +175,7 @@ make rv_symbol_at ADDR=0x80200000
 | 脚本 | 场景 | 状态影响 |
 |:--|:--|:--|
 | `initramfs_smoke.py` | [外部归档、换根与比赛队列](../../docs/workflows/initramfs.md) | 构建 auto 内核，用临时 ext4 镜像与 QEMU 快照 |
-| `kernel_design_smoke.py` | [内核接口回归](../../docs/workflows/kernel-design.md) | 交叉编译指定 C 用例，使用临时 ext4 和 QEMU 快照 |
+| `kernel_design_smoke.py` | [内核接口回归](../../docs/workflows/kernel-design.md) | 交叉编译指定 C 用例，使用临时 ext4 和 QEMU 快照。默认包含 `net`，宿主在 `127.0.0.1` 动态端口回显 UDP，结束时关闭 |
 | `operator_smoke.py` | 串口交互与救援终端，或脚本退出码与关机。`--sdcard none` 可验证无盘终端 | QEMU 快照，保存串口日志 |
 | `parse_qemu_test_log.py` | 解析当前 `[init] program=...` 及历史 `[busybox-bringup]` 日志 | 只读 |
 | `run_workloads.py` | 定义分组，每轮用 `MODE=run SCRIPT=...` 运行一个脚本 | 每轮新建 QEMU 快照，按组保存日志 |
