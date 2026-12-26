@@ -50,7 +50,7 @@ make run ARCH=la PROFILE=pre
 ```
 
 Rust 版本和组件由 [rust-toolchain.toml](rust-toolchain.toml) 固定。`make setup-rust` 仅安装 Rust。
-`make test ARCH=rv SMP=2` 串行执行上面三组测试。仅宿主测试的准备见[测试工程](../docs/workflows/host-tests.md)，
+`make test ARCH=rv SMP=2` 串行执行上面三组测试。依赖方向检查已纳入 `make test-host`。仅宿主测试的准备见[测试工程](../docs/workflows/host-tests.md)，
 完整依赖、快照策略与参数见 [Makefile 手册](../docs/tools/makefile.md)。
 
 无盘使用 `make run ARCH=rv SDCARD=none`。修改早期脚本后，可用

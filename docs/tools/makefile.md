@@ -32,7 +32,7 @@ make run ARCH=rv PROFILE=pre
 | `make setup-rust` | 读取 [rust-toolchain.toml](../../os/rust-toolchain.toml)，通过 rustup 安装指定版本、组件和两个裸机目标 |
 | `make setup ARCH=rv` | 额外准备该架构的 Linux 交叉 GCC，检查 QEMU 和 mke2fs，预取内核及宿主测试依赖 |
 | `make doctor-build ARCH=la` | 只检查工具。若生效工具链不一致，核对 `RUSTUP_TOOLCHAIN` 与 `rustup override list`。`make doctor` 仍用于 GDB 和调试工具 |
-| `make test-host` | 运行[宿主测试](../workflows/host-tests.md)、脚本单测、feature 树一致性和文档审计。需要宿主 C 链接器和 e2fsprogs |
+| `make test-host` | 运行依赖方向检查、[宿主测试](../workflows/host-tests.md)、脚本单测、feature 树一致性和文档审计。需要宿主 C 链接器和 e2fsprogs |
 | `make test-qemu ARCH=rv SMP=2 CASE='fd ipc'` | 构建 auto 内核，在临时 ext4 快照运行所选[回归](../workflows/kernel-design.md)，省略 CASE 运行全部 |
 | `make test-boot ARCH=la SMP=2` | 执行 [initramfs 五个场景](../workflows/initramfs.md)，不读写比赛基准盘 |
 | `make test ARCH=rv SMP=2` | 串行运行宿主、QEMU、启动测试。不同模式会写同名内核，避免并发构建同架构 |
@@ -41,7 +41,7 @@ make run ARCH=rv PROFILE=pre
 交叉编译器优先沿用 [user 的配置](../../user/configs/architectures.toml)，显式的 `RV_CROSS_COMPILE` 或
 `LA_CROSS_COMPILE` 无效时会报错。缺少默认 GCC 才调用 `make -C ../user setup ARCH=... FORCE=0`。
 不执行系统包管理器。两个预取命令见[宿主测试](../workflows/host-tests.md)。
-缓存准备后可用 `CARGO_NET_OFFLINE=true make test-host`。CI 在 Linux 上执行该检查。
+缓存准备后可用 `CARGO_NET_OFFLINE=true make test-host`。[持续集成](../workflows/host-tests.md#持续集成)还会验证双架构构建、交付与定期启动。
 
 `self_test` 从顶层传到 `wateros-vfs` 后同时开启 `api-v0/self_test` 和已选实现的自检。
 启动时使用临时 ramfs 做真实文件操作，即使此时初始根尚未挂载也会执行。默认构建关闭该开关。

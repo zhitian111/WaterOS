@@ -1,0 +1,133 @@
+name: WaterOS kernel
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 19 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  LC_ALL: C.UTF-8
+
+jobs:
+  delivery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare both cross compilers and fetch the locked Rust dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential e2fsprogs file patch xz-utils libisl23 libmpc3 libmpfr6
+          make setup-rust
+          make -C user setup ARCH=rv
+          make -C user setup ARCH=la
+          cd os
+          cargo fetch --locked
+
+      - name: Check bare-metal targets and build the competition delivery offline
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          RUSTUP_AUTO_INSTALL: '0'
+        run: |
+          df -h .
+          (cd os && cargo check --locked --offline --target riscv64gc-unknown-none-elf)
+          for arch in rv la; do
+            make -C os "${arch}_check"
+            make -C os "${arch}_check" EXTRA_FEATURES=self_test,user-graphics
+          done
+          make all
+          # os/Makefile validates its own outputs. Also check the root copies.
+          cmp kernel-rv os/target/riscv64gc-unknown-none-elf/release/wateros
+          cmp kernel-la os/target/loongarch64-unknown-none/release/wateros
+          diff -u <(printf '%s\n' kernel-la kernel-rv) <(printf '%s\n' kernel-* | sort)
+          readelf -h -l kernel-rv kernel-la
+          git diff --exit-code
+
+  qemu:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: rv
+            target: riscv64
+          - arch: la
+            target: loongarch64
+    env:
+      ARCH: ${{ matrix.arch }}
+      QEMU_TARGET: ${{ matrix.target }}
+      QEMU_VERSION: '11.0.2'
+      WOS_QEMU_HOSTFWD: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install host tools and QEMU dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential e2fsprogs file patch xz-utils libisl23 libmpc3 libmpfr6 \
+            ninja-build pkg-config python3-venv python3-setuptools python3-wheel libglib2.0-dev libfdt-dev \
+            libpixman-1-dev libslirp-dev zlib1g-dev
+
+      # Ubuntu 24.04 ships QEMU 8.2. Its LoongArch direct ELF boot omits the external initrd.
+      - uses: actions/cache@v4
+        id: emulator
+        with:
+          path: ${{ runner.temp }}/wateros-qemu
+          key: wateros-qemu-ubuntu-24.04-${{ env.QEMU_VERSION }}-${{ matrix.target }}-v1
+
+      - name: Build one system emulator and its firmware
+        if: steps.emulator.outputs.cache-hit != 'true'
+        timeout-minutes: 40
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="qemu-$QEMU_VERSION.tar.xz"
+          curl -fSL --retry 3 --max-time 300 "https://download.qemu.org/$archive" -o "$archive"
+          digest=23d64d05381eaefc8894bb0ece2213d068594b42600931c4b32eb7a5c851e0539977449fb0f9940f58af6489bb15aa2dc8f27472e4fa2d7de8983232136eed00
+          echo "$digest  $archive" | sha512sum -c -
+          tar -xf "$archive"
+          (
+            cd "qemu-$QEMU_VERSION"
+            ./configure --prefix="$RUNNER_TEMP/wateros-qemu" --target-list="$QEMU_TARGET-softmmu" \
+              --without-default-features --enable-tcg --enable-fdt=system --enable-pixman \
+              --enable-slirp --disable-debug-info --disable-docs --disable-download
+            make -j"$(nproc)" install
+          )
+          rm -rf "qemu-$QEMU_VERSION" "$archive"
+
+      - name: Prepare guest tools and test dependencies
+        run: |
+          echo "$RUNNER_TEMP/wateros-qemu/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/wateros-qemu/bin:$PATH"
+          "qemu-system-$QEMU_TARGET" --version
+          make setup ARCH="$ARCH"
+          df -h .
+
+      - name: Test kernel behavior and boot on temporary disks
+        timeout-minutes: 25
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          RUSTUP_AUTO_INSTALL: '0'
+        run: |
+          # Both runners write kernel-<arch>-pre. Keep them sequential.
+          make test-qemu ARCH="$ARCH" SMP=2 EXTRA_FEATURES=self_test
+          for smp in 2 8; do
+            make test-qemu ARCH="$ARCH" SMP="$smp"
+            make test-boot ARCH="$ARCH" SMP="$smp"
+          done
+          git diff --exit-code

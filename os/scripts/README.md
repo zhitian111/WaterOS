@@ -262,6 +262,10 @@ syscall trace；JSON 输出、严格模式和分析边界见
 `rustc_target_for_oscmp.sh` 仅检查 Rust。它们保留调用目录中的文件和全局默认工具链。
 独立的 `linker_toolchain_install.sh` 面向 Debian/Ubuntu，会调用 `sudo apt`，常规准备不调用它。
 
+`python3 scripts/maintenance/check_dependencies.py` 读取 `components/` 下的 Cargo 清单。
+它检查可选、平台、构建和测试依赖声明中的本地路径，规则和例外见[依赖边界](../../docs/decisions/README.md#组件依赖检查)。
+`make test-host` 在宿主测试前执行此检查。
+
 `maintenance/check_offline_docs.py --content-audit` 除组件与离线手册外，还检查 AI 索引中反引号标注的
 Rust 定义和[回归目录](../../docs/workflows/kernel-design.md)中的 C 用例链接。符号存在不证明行为正确。
 

@@ -18,7 +18,7 @@ python3 scripts/testing/host_tests.py
 
 `--fetch` 仅预取全部宿主测试依赖，需允许 Cargo 访问其配置的注册表。缓存齐全时直接执行最后一条。
 即使只跑一组，首次准备也使用同一套依赖。运行时不需要 QEMU、交叉 C 编译器、已有磁盘镜像或内核产物。
-`make test-host` 会先运行这些 Rust 测试，再运行 Python 测试、feature 契约检查和离线文档审计。
+`make test-host` 依次执行[组件依赖检查](../decisions/README.md#组件依赖检查)、Rust 测试、Python 测试、feature 契约检查和离线文档审计。
 其中 feature 检查读取完整内核依赖图，需要额外执行一次 `cargo fetch --locked`。
 如果已经运行过 `make setup ARCH=rv` 或 `make setup ARCH=la`，两套依赖均已预取。
 
@@ -35,7 +35,7 @@ python3 scripts/testing/host_tests.py --case vfs --case page-cache --case anothe
 | --- | --- | --- |
 | `process` | [进程与地址空间](../../os/scripts/testing/host/process.rs) | 进程关系、线程退出、回收、CPU 记账 |
 | `abi` | [用户 ABI 与参数解码](../../os/scripts/testing/host/abi.rs) | 布局、分段路径读取、时间单位和映射标志 |
-| `elf` | [ELF 头与 VMA](../../os/scripts/testing/host/elf.rs) | 程序段裁剪、溢出、VMA 拆分与所有权 |
+| `elf` | [ELF 头与 VMA](../../os/scripts/testing/host/elf.rs) | 程序段裁剪、溢出、VMA 拆分及地址空间句柄 |
 | `mm` | `wateros-mm-api-v0` | shebang 与用户栈契约 |
 | `syscall` | `wateros-syscall-api-v0` | 编号、参数和返回值 |
 | `cred` | `wateros-cred-impl-root` | 身份、权限、凭证共享 |
@@ -93,6 +93,20 @@ CARGO_NET_OFFLINE=true make test-host
 保留顶层锁文件供比对。若 Rust 报找不到模块，检查 `host/*.rs` 中相对路径及原模块的子模块声明。
 
 已在 x86_64 Linux、Python 3.14.10、nightly-2026-03-17 上从空 Cargo 缓存验证预取和离线运行。
-本次共 29 组 224 项，其中进程 15 项、ABI 10 项、ELF/VMA 9 项、信号 26 项、页缓存 13 项。数量随内核测试增减，以实际输出为准。
+测试数量以当前输出为准，固定版本的统计见[基线记录](../tasks/kernel-design/maintenance.md)。
 这些宿主测试只编译适合当前主机的代码分支。板级测试只验证数据和逻辑，不能证明硬件已启动。
 真实页表、缺页、跨核 TLB、调度和设备收发仍需运行[内核接口回归](kernel-design.md)。
+
+## 持续集成
+
+[宿主工作流](../../.github/workflows/host-tests.yml)在 PR、推送到 main 或手动触发时运行。
+[内核工作流](../../.github/workflows/kernel.yml)在相同触发条件以及每周定时执行双架构检查和交付构建。
+准备阶段联网取得交叉编译器及 Cargo 依赖，随后设置 `CARGO_NET_OFFLINE=true` 和
+`RUSTUP_AUTO_INSTALL=0`，检查普通配置与 `self_test,user-graphics`。在新检出目录
+执行根 `make all` 并核对 ELF、交付文件名、文件内容及 Git 差异。
+这些开关约束 Cargo 和 rustup，不会隔离网络设备。
+
+每周一北京时间 03:23（周日 19:23 UTC）和手动触发时额外并行运行 RISC-V、LoongArch 两个任务。
+每个任务校验并缓存指定版本的 QEMU，测试双核自检内核，再分别在双核与八核运行
+[用户回归](kernel-design.md)与[启动回归](initramfs.md)。失败时从首个串口断言和
+`[smoke]` 用例名定位，在本地用相同架构和核数复查。

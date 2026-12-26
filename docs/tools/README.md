@@ -8,6 +8,7 @@
 ## 按目的选择
 
 - [选择平台与堆，迁移旧配置](../tasks/kernel-design/07-config.md)，使用 `make configure` 和 `python3 -B scripts/config/test_features.py`。
+- [检查组件依赖方向](../decisions/README.md#组件依赖检查)，使用 `python3 scripts/maintenance/check_dependencies.py`。
 - [检查组件和离线开发文档](./scripts/README.md)，使用 `scripts/maintenance/check_offline_docs.py`。
 - [准备并离线执行宿主测试](../workflows/host-tests.md)，使用 `make test-host`。
 - [运行内核接口回归](../workflows/kernel-design.md)，使用 `scripts/testing/kernel_design_smoke.py`。

@@ -182,7 +182,7 @@ help:
 	@echo "  make setup-rust                     安装清单中的 Rust 和两个裸机目标"
 	@echo "  make setup ARCH=rv                  准备工具链和 Cargo 缓存，检查 QEMU 依赖"
 	@echo "  make doctor-build ARCH=la           只检查构建与回归工具"
-	@echo "  make test-host                      离线宿主测试、脚本测试与文档检查"
+	@echo "  make test-host                      离线检查组件依赖、宿主测试、脚本和文档"
 	@echo "  make test-qemu ARCH=rv SMP=2        内核行为回归，可设 CASE='fd ipc'"
 	@echo "  make test-boot ARCH=la SMP=2        initramfs 启动回归"
 	@echo "  make test ARCH=rv SMP=2             依次运行宿主、内核和启动回归"
@@ -319,6 +319,7 @@ doctor-build:
 	@python3 scripts/setup/environment.py --arch "$(ARCH)"
 
 test-host:
+	@python3 -B scripts/maintenance/check_dependencies.py
 	@python3 scripts/testing/host_tests.py
 	@python3 -B -m unittest discover -s scripts/tests
 	@python3 -B scripts/config/test_features.py

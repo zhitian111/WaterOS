@@ -48,6 +48,7 @@ Makefile 的目标、参数传播和扩展方式见 [`../makefile.md`](../makefi
 | 工具链和测试环境安装 | `os/scripts/setup/` | [`os/scripts/README.md#setupmaintenance-与-competition`](../../../os/scripts/README.md#setupmaintenance-与-competition) |
 | 环境准备 | [environment.py](../../../os/scripts/setup/environment.py) | 默认只读检查，安装需 `--install`，详见 [Makefile](../makefile.md) |
 | 宿主回归 | [host_tests.py](../../../os/scripts/testing/host_tests.py) | `--list` 列组，`--fetch` 仅预取，`--case` 选择组 |
+| 组件依赖方向 | [check_dependencies.py](../../../os/scripts/maintenance/check_dependencies.py) | 只读组件 Cargo 清单，检查跨层引用，含未启用的可选后端 |
 | 离线文档检查 | [check_offline_docs.py](../../../os/scripts/maintenance/check_offline_docs.py) | 从 `os/` 运行 `python3 scripts/maintenance/check_offline_docs.py --content-audit`，检查组件手册、离线文档、AI 索引中的 Rust 定义与 C 回归索引，跳过 Cargo 的 `target/` 目录 |
 | 清理、统计和仓库导出 | `os/scripts/maintenance/` | 同上 |
 | 比赛平台辅助 | `os/scripts/competition/` | 同上 |

@@ -13,6 +13,20 @@
 按包名运行，裸机构建另查默认配置、显式平台和可选 feature。
 若改公开结构体，列出旧调用者如何迁移。例子见[信号来源变更](../../os/components/wateros-ipc/ipc-signal/signal-api/api-v0/README.md)。
 
+### 组件依赖检查
+
+[检查脚本](../../os/scripts/maintenance/check_dependencies.py)读取各组件清单里的本地 `path`，
+包括目标平台、可选、构建、开发依赖与 workspace 表。它按实际路径识别对象，别名不会改变归属。
+它检查一级组件的直接依赖方向，禁止跨组件绑定具体 `impl-*`，下层只能引用 syscall 契约。
+这些规则不分析 Rust 调用关系、第三方库或运行时回调。两个组件分别依赖对方的窄契约时，
+是否构成包循环仍由 Cargo 检查。
+
+`api-v0` 可以复用其他契约、基础类型、容量常量和日志。调度器契约中的
+[TaskRegistry](../../os/components/wateros-task/task-scheduler/scheduler-api/api-v0/src/registry.rs)
+仍持有具体 TCB 并使用架构能力，所以仅该包允许这两条额外路径。
+新增跨组件依赖前先确认谁负责维护状态。确需改变方向时同步本页和脚本中的 `ALLOWED`，
+用 `python3 -B scripts/maintenance/check_dependencies.py` 验证，再运行 `make test-host`。
+
 ## 2. 启动机制与比赛策略分离
 
 内核准备 ramfs 和归档，启动用户态 `/init`。磁盘是否存在、换根还是运行比赛队列，由
@@ -38,6 +52,8 @@ fork、线程 clone、exec、退出、回收各自处理哪些资源，查[生�
 调度器在释放调度锁前记录正在切出的任务。汇编保存旧任务的栈指针后，由新栈处理待激活任务或发布退出，
 此前其它 CPU 不可重用或回收旧上下文。首次进入任务和恢复旧任务都要走这个收尾步骤。
 验证 `lifecycle` 的双核和八核配置，单核不会执行迁移分支。
+地址空间按非复用编号查表。最后一个进程引用注销编号，活动 CPU 和在途操作决定何时可以拆表。
+需要刷新翻译的写者将借用保持到 TLB 事务结束，普通读者不会代替其他线程执行最后写回。
 
 ## 5. 预留、复制、提交必须能回滚
 
@@ -45,6 +61,7 @@ fork、线程 clone、exec、退出、回收各自处理哪些资源，查[生�
 例如信号 pending 位和来源在同一处维护，`signalfd` 直接持有取出的记录，批量回滚按逆序放回，
 同号普通信号保留最早来源。这样复制期间新信号的来源不会被旧读取误删。
 [普通 wait](../tasks/kernel-design/03-lifecycle.md) 的消费点不同，写回失败不能让已经回收的子进程再出现。
+停止与继续通知按代次恢复，`MAP_FIXED` 在提交前准备新页和装载数据，失败保留旧映射。
 新增接口应先明确其消费点，回归同时覆盖错误返回与下一次操作。
 
 ## 6. 平台差异止于真实硬件差异
@@ -53,3 +70,11 @@ fork、线程 clone、exec、退出、回收各自处理哪些资源，查[生�
 板级总线、设备枚举和 IRQ 由平台及驱动组装。QEMU 两端共用[设备发布规则](../tasks/kernel-design/07-drivers.md)，
 保留不同的 transport。网络 syscall 的协议栈推进集中在 [socket_block.rs](../../os/components/wateros-syscall/syscall-impl/impl-kernel/src/socket_block.rs)。
 验证 `mm compat net`。涉及真机时，构建通过只能证明配置和链接可用。
+
+## 7. 多对象等待先观察，再检查
+
+[ChangeEvent](../../os/components/wateros-ipc/ipc-waitqueue/readme.md)把先检查后睡眠的竞态
+收敛到一次调度锁内的序号复查。状态和事件掩码归各对象，序号只说明值得重试。
+对象锁外通知。多路复用复查所有监视项，按原截止时间决定是否继续挂起。
+代价是共享事件源会唤醒无关观察者。旧后端未承诺可靠通知时，`poll_rescan_ticks` 保留有限复查，
+避免因一个未接入的设备而无限睡眠。回归用 `ipc net lifecycle`。

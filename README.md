@@ -439,7 +439,7 @@ make run ARCH=rv PROFILE=pre EXTRA_FEATURES=display-demo
 | `make help` | 显示统一入口、常用变量与镜像参数；也是 Makefile 的默认目标 |
 | `make setup-rust` / `make setup ARCH=rv` | 只安装项目 Rust，或同时准备目标架构的回归环境 |
 | `make doctor-build ARCH=la` | 检查生效工具链、目标、交叉编译器与 QEMU 依赖 |
-| `make test-host` | 离线宿主测试、脚本、feature 与文档检查 |
+| `make test-host` | 离线检查组件依赖、宿主测试、脚本、feature 与文档，双架构交付和定时 QEMU 检查见[持续集成](docs/workflows/host-tests.md#持续集成) |
 | `make test-qemu ARCH=rv SMP=2` | 运行[内核回归](./docs/workflows/kernel-design.md)，可用 `CASE='fd ipc'` 选组 |
 | `make test-boot ARCH=la SMP=2` | 运行[启动回归](./docs/workflows/initramfs.md) |
 | `make test ARCH=rv SMP=2` | 依次运行宿主、内核和启动回归 |
