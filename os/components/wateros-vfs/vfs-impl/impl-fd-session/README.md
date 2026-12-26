@@ -15,8 +15,14 @@
 | `open_description.rs` | 打开文件描述、强弱引用、临时 I/O 与最后一次关闭 |
 | `console_device.rs` | 标准输入输出的设备选择、控制台输入轮询 |
 | `cwd.rs` | cwd/root、exe path、argv/env/auxv 与 `CLONE_FS` 共享 |
-| `file_lock.rs` | 每 inode POSIX byte-range lock 与 flock |
-| `handles.rs` | console、null/zero/random、pipe/FIFO、Unix stream pair |
+| [file_lock.rs](src/file_lock.rs) | inode 锁表、flock、冲突重查、阻塞唤醒和最终回收 |
+| [file_lock/records.rs](src/file_lock/records.rs) | POSIX 字节区间交集、加锁、裁剪与解锁 |
+| [handles.rs](src/handles.rs) | 合成元数据和特殊句柄入口 |
+| [handles/devices.rs](src/handles/devices.rs) | 标准流回退、null、zero、cpu_dma_latency |
+| [handles/random.rs](src/handles/random.rs) | 随机设备读预留与并发写入 |
+| [handles/pipe.rs](src/handles/pipe.rs) | 匿名管道、通用端点读租约与 poll 取样 |
+| [handles/pipe/fifo.rs](src/handles/pipe/fifo.rs) | 命名管道打开配对与弱引用注册表 |
+| [handles/pipe/stream.rs](src/handles/pipe/stream.rs) | 交叉管道和 Unix stream socketpair 方向关闭 |
 | `char_dev_handle.rs` | driver character device、console TTY、RTC、prepared read |
 | `pty.rs` | `/dev/ptmx`、`/dev/pts/N`、`/dev/tty` 句柄适配 |
 | `user_graphics.rs` | feature-gated framebuffer/evdev 用户设备 |
@@ -126,7 +132,7 @@ fd lookup -> SharedIoHandle::prepare_read(max_len)
 
 `pipe_handle_pair_with_flags(nonblocking, direct)` 创建一对共享 `PipeEndpoint` 和合成 inode。读写、poll、容量查询/设置、O_NONBLOCK/O_DIRECT 都下传 ipc-pipe。
 
-`handles.rs` 的 `pipe_snapshot` 将匿名管道、FIFO 与流式 socketpair 的就绪位和方向序号
+`handles/pipe.rs` 的 `pipe_snapshot` 将匿名管道、FIFO 与流式 socketpair 的就绪位和方向序号
 合成 `VfsPollSnapshot`。每个方向的数据从对应端点一次读取。一个等待轮次只选择一个
 可等待的方向，避免双向端点把同一份超时花两遍。无法等待该方向时交还外层选择其他对象。
 
@@ -177,23 +183,22 @@ PTY read 支持 canonical、VMIN/VTIME、nonblock、EOF、hangup 和 signal inte
 
 `user-graphics` 暴露 framebuffer 和 evdev，不能与内核 GUI 同时拥有硬件。evdev 每 client 队列容量 256，溢出通过 `SYN_DROPPED` 通知；Linux input event 固定 24 字节。worker 从 driver poll 事件并广播，read lease 失败必须归还未提交事件。
 
-未启用 feature 时初始化返回 false，worker 只 sleep，special-device 查询不暴露图形路径。
+关闭该 feature 后不导出图形初始化或输入 worker，特殊设备查询也不暴露图形路径。
 
 ## 9. cwd/root/exec 元数据
 
-`PerTaskCwdRegistry` 实际同时拥有：
+`PerTaskCwdRegistry` 将可共享的文件系统上下文与进程映像信息分开保存。
 
 ```text
-cwd_tables    owner -> cwd
-root_tables   owner -> chroot-like root
-exe_paths     owner -> /proc/<pid>/exe 数据源
-argv_vectors  owner -> cmdline 数据源
-env_vectors   owner -> environ 数据源
-auxv_vectors  owner -> auxv 原始字节
-owners/ref_counts
+TaskId → Binding
+          ├─ ContextId → (引用数, FsContext { cwd, root, umask })
+          └─ Arc<ExecInfo> { path, argv, env, auxv }
 ```
 
-`CLONE_FS` 调用 `share_cwd_from_parent`，cwd/root 及这些 exec 观察数据全部共享同一 owner；无 CLONE_FS 逐值 copy。PATH_MAX 当前为 256，copy 时父 cwd 超限会退回 `/`，而不是返回错误——修改路径上限或 fork 语义时要审查这一兼容行为。
+`CLONE_FS` 共享 ContextId。普通复制为子任务建立独立的 FsContext，父任务退出不改变其它
+成员的上下文。两种方式都先共享只读 ExecInfo 快照，修改执行路径或参数时通过
+`Arc::make_mut` 分离。子任务不会跟着父任务之后的 exec 改变映像信息。
+`PATH_MAX` 当前为 256，路径长度检查在 [cwd 聚合层](../../src/cwd.rs) 进行。
 
 root 与 cwd 都是字符串，真正 dirfd/root confinement 和 symlink escape 防护在 VFS 路径解析层；本 registry 不验证目录是否仍存在，也不持 inode lease。
 
@@ -217,7 +222,7 @@ POSIX range：`len=0` 表示直到 EOF/无限；end 用 saturating 运算。对�
 ### 10.1 owner 语义
 
 - POSIX record lock owner 是 `ProcessId`，线程共享；
-- flock owner 是 concrete handle 的 `flock_owner_id`，duplicate 保持该 id；
+- flock 使用原句柄的 `flock_owner_id`，dup 和 fork 共享同一 OFD，临时 I/O 副本也保留该 id；
 - 读锁之间兼容，写锁与任何其它 owner 锁冲突；
 - 当前实现让 POSIX lock 与 flock 也互相冲突，比部分 Linux 文件系统的独立语义更强。
 
@@ -229,7 +234,11 @@ POSIX range：`len=0` 表示直到 EOF/无限；end 用 saturating 运算。对�
 `release_process_all_locks`。flock 的释放由 `OpenFileDescription::close_once` 执行，
 其它描述符或强租约仍在时不会提前解锁。
 
-`drop_inode_if_empty` 先检查 data 为空再从全局表 remove；新增并发操作时要避免“检查为空→另一个线程取得旧 Arc 并加锁→全局 entry 被删除→同 inode 出现两套锁状态”的竞态。当前 get/remove 没有 generation 校验，压力测试必须覆盖这一窗口。
+`InodeLocks::update` 在获取锁和加入等待队列时使用同一个冲突谓词，状态更新后释放
+data 锁再唤醒。所有正在访问或等待的调用都持有该 inode 的 Arc。`finish_access`
+在全局表锁内交还调用者的引用，只有表独占对象且两类锁都为空时才摘除条目。
+因此刚被唤醒的等待者和新到达者仍在同一个队列上竞争。摘下的对象在表锁外析构。
+进程退出遍历按全局表、inode data 的顺序取锁。
 
 ## 11. 新增 fd syscall 实例
 
@@ -349,7 +358,7 @@ make check ARCH=la PROFILE=pre
 | fork | table COW、OFD 共享、父子不同 close 顺序 |
 | clone | CLONE_FILES 实时共享、owner 先退出 |
 | exec | CLOEXEC 普通/pipe/PTY/dirty file，失败回滚 |
-| close_range | range、CLOEXEC、UNSHARE、duplicate failure |
+| close_range | range、CLOEXEC、UNSHARE、预留槽不可见 |
 | read lease | full/partial/EFAULT/Drop、两 reader 竞争 |
 | pipe/FIFO | EOF/EPIPE/nonblock/open配对/poll/capacity/direct |
 | socketpair | 双向、shutdown、dup 后方向关闭 |
@@ -360,4 +369,8 @@ make check ARCH=la PROFILE=pre
 | concurrency | I/O 阻塞期间 dup/close/exec、fd registry 压力 |
 | long run | forkheavy + pipe/PTY + open/close，heap/object计数回落 |
 
-`self_test` 当前只聚合 pipe API smoke、character-driver API、TTY/character read lease 和 urandom read lease；不能证明 registry clone/exit、文件锁或真实阻塞并发。任何“通过”结论都要注明实际覆盖。
+`self_test` 启用后，组件检查管道和字符设备 API、TTY 与随机设备读租约、管道就绪和 socketpair 双向读写。
+[文件锁自检](src/file_lock/tests.rs) 持有额外引用模拟尚未退出的访问者，检查后来者
+仍取到同一队列、最后访问者回收空条目，并检查 flock 升降级、POSIX 区间裁剪与两类锁的释放边界。
+[VFS 聚合层自检](../../src/fd/tests.rs) 另外验证复制和共享 fd 表、OFD 生命周期和预留回滚。
+真实任务阻塞、信号打断和 SMP 交错仍需用户态回归。

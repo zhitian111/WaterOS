@@ -1,8 +1,6 @@
 //! 将 [`api_v0::VfsBackend`] **桥接**到 `wateros-fs` 聚合 API；不 re-export `wateros-fs` 类型。
-//! 本模块代码由AI完成
 
 #![no_std]
-#![allow(static_mut_refs)]
 extern crate alloc;
 
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
@@ -44,7 +42,6 @@ fn sys_view() -> &'static impl ProcFsView { sysfs::view() }
 
 /// 通过 `wateros-fs` 访问根卷与 devfs 的零大小后端。
 #[derive(Debug, Clone, Copy, Default)]
-// 本结构代码由AI完成
 pub struct FsBridge;
 
 /// 在 `directory` 所属的可写挂载上创建匿名普通文件句柄。
@@ -67,7 +64,6 @@ pub fn open_tmpfile_path(
     Ok(Box::new(handle))
 }
 
-// 本方法代码由AI完成
 pub(crate) fn map_fs_err(e : FsError) -> VfsError {
     match e {
         FsError::NotMounted => VfsError::NotMounted,
@@ -85,7 +81,6 @@ pub(crate) fn map_fs_err(e : FsError) -> VfsError {
     }
 }
 
-// 本方法代码由AI完成
 fn map_fs_kind(kind : FsKind) -> VfsFsKind {
     match kind {
         FsKind::Ext2 => VfsFsKind::Ext2,
@@ -97,19 +92,6 @@ fn map_fs_kind(kind : FsKind) -> VfsFsKind {
     }
 }
 
-#[allow(dead_code)]
-// 本方法代码由AI完成
-fn map_vfs_kind(kind : VfsFsKind) -> FsKind {
-    match kind {
-        VfsFsKind::Ext2 => FsKind::Ext2,
-        VfsFsKind::Ext3 => FsKind::Ext3,
-        VfsFsKind::Ext4 => FsKind::Ext4,
-        VfsFsKind::RamFs => FsKind::RamFs,
-        VfsFsKind::Other(s) => FsKind::Other(s),
-    }
-}
-
-// 本方法代码由AI完成
 fn map_access(mode : FsAccessMode) -> VfsAccessMode {
     match mode {
         FsAccessMode::ReadOnly => VfsAccessMode::ReadOnly,
@@ -117,13 +99,11 @@ fn map_access(mode : FsAccessMode) -> VfsAccessMode {
     }
 }
 
-// 本方法代码由AI完成
 fn map_fs_cap(c : FsCapability) -> VfsCapability {
     VfsCapability::new(map_fs_kind(c.kind),
                        map_access(c.access))
 }
 
-// 本方法代码由AI完成
 fn map_meta(m : FsMetadata, identity : MountIdentity) -> VfsMetadata {
     VfsMetadata { node_type : map_fs_node(m.node_type),
                   size : m.size,
@@ -137,7 +117,6 @@ fn map_meta(m : FsMetadata, identity : MountIdentity) -> VfsMetadata {
                   gid : m.gid }
 }
 
-// 本方法代码由AI完成
 fn overlay_cached_size(abs_path : &str, meta : &mut VfsMetadata) {
     if meta.node_type != VfsNodeType::File {
         return;
@@ -146,7 +125,6 @@ fn overlay_cached_size(abs_path : &str, meta : &mut VfsMetadata) {
     meta.size = cache.logical_size(abs_path, meta.size);
 }
 
-// 本方法代码由AI完成
 pub(crate) fn map_fs_node(t : FsNodeType) -> VfsNodeType {
     match t {
         FsNodeType::File => VfsNodeType::File,
@@ -156,7 +134,6 @@ pub(crate) fn map_fs_node(t : FsNodeType) -> VfsNodeType {
     }
 }
 
-// 本方法代码由AI完成
 fn map_dir_entry(e : FsDirEntry) -> VfsDirEntry {
     VfsDirEntry { name : e.name,
                   node_type : map_fs_node(e.node_type) }
@@ -166,7 +143,6 @@ pub(crate) fn root_rw() -> VfsResult<SharedRwFs> {
     fs::rootfs::active_impl::root_rw_fs().ok_or(VfsError::NotMounted)
 }
 
-// 本方法代码由AI完成
 fn fs_and_rel_rw(path : &str) -> VfsResult<(SharedRwFs, String)> {
     match resolve_route(path)? {
         FsRoute::Root { abs, .. } => Ok((root_rw()?, abs)),
@@ -209,7 +185,6 @@ pub(crate) fn sync_path_filesystem(path : &str) -> VfsResult<()> {
     fs.lock().sync().map_err(map_fs_err)
 }
 
-// 本方法代码由AI完成
 fn char_dev_exists(abs : &str) -> bool {
     if impl_fd_session::special_device_exists(abs) {
         return true;
@@ -260,7 +235,6 @@ fn block_metadata_for_device(abs : &str,
                   gid : 0 }
 }
 
-// 本方法代码由AI完成
 fn char_dev_metadata(abs : &str) -> VfsMetadata {
     impl_fd_session::special_device_metadata(abs)
         .unwrap_or_else(|| impl_fd_session::metadata_for_devfs_path(abs))
@@ -334,16 +308,13 @@ fn merge_special_dev_children(abs : &str, entries : &mut Vec<VfsDirEntry>) {
     }
 }
 
-// 本方法代码由AI完成
 fn is_builtin_dev_path(abs : &str) -> bool {
     matches!(abs,
              "/dev/null" | "/dev/zero" | "/dev/random" | "/dev/urandom" | "/dev/cpu_dma_latency")
 }
 
-// 本方法代码由AI完成
 fn securityfs_exists(rel : &str) -> bool { rel == "/" }
 
-// 本方法代码由AI完成
 fn securityfs_metadata(rel : &str, identity : MountIdentity) -> VfsResult<VfsMetadata> {
     if rel != "/" {
         return Err(VfsError::NotFound);
@@ -360,7 +331,6 @@ fn securityfs_metadata(rel : &str, identity : MountIdentity) -> VfsResult<VfsMet
                      gid : 0 })
 }
 
-// 本方法代码由AI完成
 fn securityfs_read_dir(rel : &str) -> VfsResult<Vec<fs::FsDirEntry>> {
     if rel == "/" {
         return Ok(Vec::new());
@@ -372,24 +342,7 @@ fn securityfs_read_dir(rel : &str) -> VfsResult<Vec<fs::FsDirEntry>> {
 mod read_view;
 
 impl FsBridge {
-    /// 仅在根卷上列目录（挂载点须为空目录检查）。
-    // 本方法代码由AI完成
-    #[allow(dead_code)]
-    pub(crate) fn read_dir_on_root(path : &str) -> VfsResult<Vec<VfsDirEntry>> {
-        let n = normalize_absolute_path(path)?;
-        let fs = root_rw()?;
-        fs.lock()
-          .read_dir(n.as_str())
-          .map_err(map_fs_err)
-          .map(|v| {
-              v.into_iter()
-               .map(map_dir_entry)
-               .collect()
-          })
-    }
-
     /// 从根卷只读句柄按偏移读取（页缓存 miss 路径）。
-    // 本方法代码由AI完成
     pub(crate) fn read_range(&self,
                              path : &str,
                              offset : u64,
@@ -418,20 +371,15 @@ impl FsBridge {
     }
 }
 
-/// 将 ext4 块设备挂到根卷内 `mount_point`（须为空目录）。
-// 本方法代码由AI完成
-
 #[path = "path_ops.rs"]
 mod path_ops;
 pub use path_ops::*;
 
 impl MountedRwSession {
-    // 本方法代码由AI完成
     pub fn new(inner : SharedRwFs) -> Self { Self { inner } }
 }
 
 impl RootRwSession for MountedRwSession {
-    // 本方法代码由AI完成
     fn write_regular_file_at_root(&mut self, name : &str, data : &[u8]) -> VfsResult<()> {
         validate_root_file_name(name)?;
         self.inner
@@ -440,7 +388,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn write_regular_file(&mut self, path : &str, data : &[u8]) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -449,7 +396,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn unlink(&mut self, path : &str) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -458,7 +404,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn rmdir(&mut self, path : &str) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -467,7 +412,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn write_range(&mut self, path : &str, offset : u64, data : &[u8]) -> VfsResult<usize> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -476,7 +420,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn truncate(&mut self, path : &str, len : u64) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -485,7 +428,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn mkdir(&mut self, path : &str, mode : u32) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -494,7 +436,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn chmod(&mut self, path : &str, mode : u32) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -503,7 +444,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn chown(&mut self, path : &str, uid : Option<u32>, gid : Option<u32>) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -512,7 +452,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn setxattr(&mut self, path : &str, name : &str, value : &[u8]) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -521,7 +460,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn getxattr(&self, path : &str, name : &str, buf : &mut [u8]) -> VfsResult<usize> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -530,7 +468,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn listxattr(&self, path : &str, buf : &mut [u8]) -> VfsResult<usize> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -539,7 +476,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn removexattr(&mut self, path : &str, name : &str) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -548,7 +484,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn rename(&mut self, old_path : &str, new_path : &str) -> VfsResult<()> {
         let old = normalize_absolute_path(old_path)?;
         let new = normalize_absolute_path(new_path)?;
@@ -558,7 +493,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn hardlink(&mut self, existing_path : &str, new_path : &str) -> VfsResult<()> {
         let existing = normalize_absolute_path(existing_path)?;
         let new = normalize_absolute_path(new_path)?;
@@ -568,7 +502,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn symlink(&mut self, link_path : &str, target : &str) -> VfsResult<()> {
         let link = normalize_absolute_path(link_path)?;
         self.inner
@@ -577,7 +510,6 @@ impl RootRwSession for MountedRwSession {
             .map_err(map_fs_err)
     }
 
-    // 本方法代码由AI完成
     fn mknod(&mut self, path : &str, mode : u32, rdev : u32) -> VfsResult<()> {
         let n = normalize_absolute_path(path)?;
         self.inner
@@ -588,21 +520,18 @@ impl RootRwSession for MountedRwSession {
 }
 
 impl VfsMountOps for FsBridge {
-    // 本方法代码由AI完成
     fn supported_capabilities(&self) -> Vec<VfsCapability> {
         fs::supported_fs_summary().into_iter()
                                   .map(map_fs_cap)
                                   .collect()
     }
 
-    // 本方法代码由AI完成
     fn mount_rw_session(&self, _kind : VfsFsKind) -> VfsResult<Box<dyn RootRwSession>> {
         Ok(Box::new(MountedRwSession::new(root_rw()?)))
     }
 }
 
 impl VfsDevInventory for FsBridge {
-    // 本方法代码由AI完成
     fn list_dev_nodes(&self) -> Vec<VfsDevNode> {
         let mut nodes = fs::devfs::active_impl::list_nodes().into_iter()
                                                             .map(|n| {
@@ -642,7 +571,6 @@ impl VfsDevInventory for FsBridge {
         nodes
     }
 
-    // 本方法代码由AI完成
     fn default_root_block_path(&self) -> Option<String> {
         fs::devfs::active_impl::default_root_block_path()
     }
@@ -655,25 +583,21 @@ impl VfsDevInventory for FsBridge {
 }
 
 impl VfsOpenOps for FsBridge {
-    // 本方法代码由AI完成
     fn open(&self, path : &str, flags : VfsOpenFlags) -> VfsResult<Box<dyn VfsIoHandle>> {
         self.open_path(path, flags)
     }
 }
 
 impl VfsMountTable for FsBridge {
-    // 本方法代码由AI完成
     fn mount_at(&mut self, mount_point : &str, _kind : VfsFsKind) -> VfsResult<()> {
         let _ = mount_point;
         Err(VfsError::Unsupported)
     }
 
-    // 本方法代码由AI完成
     fn unmount_at(&mut self, mount_point : &str) -> VfsResult<()> {
         mount_table::unmount_aux_at(mount_point, false)
     }
 
-    // 本方法代码由AI完成
     fn resolve_mount(&self, path : &str) -> VfsResult<&str> {
         let _ = path;
         Err(VfsError::Unsupported)
@@ -716,17 +640,11 @@ fn synthetic_devfs_self_test() {
     assert!(!devfs_path_has_descendant("/dev/misc/", "/dev/miscellaneous/rtc"));
 }
 
-// 本方法代码由AI完成
-pub fn test() {
-    api_v0::test();
-    let _ = FsBridge::default();
-    let _ = mount_table::mount_table_self_test();
-    read_lease::allocation_failure_self_test().expect("prepared-read allocation self-test");
-}
-
 #[cfg(feature = "self_test")]
 pub fn self_test() {
-    test();
+    mount_ns::self_test();
+    mount_table::mount_table_self_test().expect("mount table routes");
+    read_lease::allocation_failure_self_test().expect("prepared-read allocation self-test");
     synthetic_devfs_self_test();
     mount_table::switch_root_self_test();
     impl_page_cache::self_test();

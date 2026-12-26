@@ -13,7 +13,6 @@
 //!
 //! `install_page` / `install_zero_page` 在调 I/O 前会 `drop(state)`；调用方须在持有
 //! entry 锁后再通过 `PageCacheIo` 下探 ext4，不得在持有 ext4 锁后再等 entry 锁。
-//! 本模块代码由AI完成
 
 #![no_std]
 extern crate alloc;
@@ -28,7 +27,6 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use spin::{Mutex, RwLock};
 use wateros_base_config::fs::{FILE_PAGE_CACHE_CAPACITY, FILE_PAGE_SIZE, FILE_READ_AHEAD_STRIDE};
 
-// 本变量代码由AI完成
 /// 单次刷盘批次允许合并的连续页上限，限制临时缓冲区占用与单次 I/O 时延。
 const FLUSH_RUN_MAX_PAGES : usize = 64;
 #[cfg(feature = "diagnostics")]
@@ -63,10 +61,8 @@ struct PageCacheDiagnostics {
 pub trait PageCacheIo {
     /// 下层 I/O 返回的具体错误类型，由 VFS 边界转换为 errno。
     type Error;
-// 本方法代码由AI完成
     /// 从 `path` 的字节偏移 `offset` 读取至 `buf`，返回实际字节数；短读表示 EOF 或后端短读。
     fn read_range(&self, path : &str, offset : u64, buf : &mut [u8]) -> Result<usize, Self::Error>;
-// 本方法代码由AI完成
     /// 将 `data` 写到 `path` 的字节偏移 `offset`，返回实际写入字节数或后端错误。
     fn write_range(&mut self,
                    path : &str,
@@ -77,7 +73,6 @@ pub trait PageCacheIo {
 
 /// 页缓存键：根卷挂载代次 + 绝对路径；可带稳定文件 node id 加速 BTree 比较。
 #[derive(Clone, Debug)]
-// 本结构代码由AI完成
 /// 唯一标识缓存页所属的挂载实例与文件。
 pub struct FileCacheKey {
     /// 根卷装载代次；代次变化后旧缓存不得用于新文件系统实例。
@@ -162,7 +157,6 @@ static GLOBAL_CACHE : Mutex<Option<Arc<GlobalFilePageCache>>> = Mutex::new(None)
 
 /// 根卷重挂载或辅助卷挂载/卸载后调用：原地清空缓存并绑定新 `mount_gen`，
 /// 复用已分配的帧池（不重新分配 16MiB），避免长跑大量挂载操作后堆碎片化卡死。
-// 本方法代码由AI完成
 pub fn reset_global_cache(mount_gen : u64) {
     let mut g = GLOBAL_CACHE.lock();
     if let Some(ref existing) = *g {
@@ -173,7 +167,6 @@ pub fn reset_global_cache(mount_gen : u64) {
 }
 
 /// 返回全局页缓存句柄；若代次不匹配则原地切换代次（复用帧池）。
-// 本方法代码由AI完成
 pub fn global_cache(mount_gen : u64) -> Arc<GlobalFilePageCache> {
     let mut g = GLOBAL_CACHE.lock();
     if let Some(ref existing) = *g {

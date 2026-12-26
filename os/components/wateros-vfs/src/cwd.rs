@@ -5,6 +5,7 @@
 extern crate alloc;
 
 use alloc::string::String;
+#[cfg(feature = "self_test")]
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -31,7 +32,7 @@ fn ensure_open_path_resolver_registered() {
 }
 
 /// 全局 per-task cwd 注册表。
-pub fn registry() -> &'static MultiprocessorSafeCell<PerTaskCwdRegistry> {
+fn registry() -> &'static MultiprocessorSafeCell<PerTaskCwdRegistry> {
     ensure_open_path_resolver_registered();
     &CWD_REGISTRY
 }
@@ -362,9 +363,10 @@ pub fn write_cwd_to_buf(buf: &mut [u8]) -> VfsResult<usize> {
     Ok(cwd.len() + 1)
 }
 
-/// bring-up：cwd 初始化、`chdir` 与路径解析烟囱。
-pub fn self_test() {
-    let mut reg = registry().exclusive_access();
+/// 只在局部注册表内验证独立复制和 CLONE_FS 共享，避免影响运行任务。
+#[cfg(feature = "self_test")]
+pub(super) fn self_test() {
+    let mut reg = PerTaskCwdRegistry::new();
     let a: task::TaskId = 20;
     let b: task::TaskId = 21;
     reg.init_task_cwd(a);
@@ -375,10 +377,12 @@ pub fn self_test() {
     *reg.get_cwd_mut(a) = String::from("/opt/tools");
     let c: task::TaskId = 22;
 
-    assert_eq!(reg.get_cwd(c), "/opt/tools");
+    assert_eq!(reg.get_cwd(b), "/");
+    assert_eq!(reg.get_cwd(c), "/");
     reg.set_exe_path(a, "/opt/tools/read");
     reg.set_argv(a, vec![String::from("read"), String::from("arg1")]);
     reg.share_cwd_from_parent(c, a);
+    assert_eq!(reg.get_cwd(c), "/opt/tools");
     reg.replace_umask(c, 0o077);
     assert_eq!(reg.umask(a), 0o077);
     assert_eq!(reg.umask(b), 0o022);

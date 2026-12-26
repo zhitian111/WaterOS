@@ -5,3 +5,6 @@
 
 [dependencies]
 spin = "0.10"
+
+[features]
+    self_test = []

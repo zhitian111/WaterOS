@@ -446,7 +446,7 @@ pub fn is_path_only_fd(fd : usize) -> VfsResult<bool> {
 }
 
 pub use impl_fd_session::file_lock::{
-    flock_op, inode_key_from_metadata, posix_getlk, posix_setlk, release_flock_owner,
+    flock_op, inode_key_from_metadata, posix_getlk, posix_setlk,
     release_process_all_locks, release_process_inode_locks, Flock, InodeKey, F_RDLCK, F_UNLCK,
     F_WRLCK, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN,
 };
@@ -488,10 +488,12 @@ pub fn drop_task_fd_table(task_id : task::TaskId) -> Vec<tty::TerminalId> {
     close_handles(retired, false)
 }
 
+#[cfg(feature = "self_test")]
 mod tests;
 
 /// 使用独立注册表检查描述符、打开文件描述和等待对象的寿命。
-pub fn self_test() {
-    impl_fd_session::test();
+#[cfg(feature = "self_test")]
+pub(super) fn self_test() {
+    impl_fd_session::self_test();
     tests::run();
 }

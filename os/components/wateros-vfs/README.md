@@ -27,8 +27,8 @@ ext4/inode 的磁盘实现（由 `wateros-fs`）、块设备传输（由 `watero
 | --- | --- | --- |
 | 聚合 facade | `src/lib.rs` | feature 选择 `active_impl::backend()`，导出路径解析、fd/cwd/mount_ns 和图形设备入口 |
 | 公共契约 | `vfs-api/api-v0/src/{backend,handle,fd,mount,resolve}.rs` | `VfsBackend`、`VfsIoHandle`、`VfsFdSession`、挂载/路径/错误契约；不依赖 FS |
-| fd 会话 | `vfs-impl/impl-fd-session/src/{registry,fd_table,open_description,cwd,handles}.rs` | `PerTaskFdRegistry`、共享打开文件描述、cwd/root、pipe/console/字符设备和 flock |
-| FS 桥接 | `vfs-impl/impl-fs-bridge/src/{lib,path_ops,mount_table,paged_handle,file_handle}.rs` | 根卷与伪 FS 路由、目录/普通文件/tmpfile/procfs/sysfs 句柄、稳定节点 |
+| [fd 会话](vfs-impl/impl-fd-session/README.md) | `registry.rs`、`fd_table.rs`、`open_description.rs`、`cwd.rs`、`handles/`、`file_lock/` | 任务绑定、描述符和 OFD、文件系统上下文、特殊设备、管道与文件锁 |
+| [FS 桥接](vfs-impl/impl-fs-bridge/README.md) | `path_ops.rs`、`mount_table.rs`、`mount_table/`、`paged_handle.rs`、`file_handle.rs` | 挂载快照、根卷与伪 FS 路由、普通文件和目录句柄、稳定节点 |
 | 页缓存 | `vfs-impl/impl-page-cache/src/{lib,file_cache,cache_state}.rs` | 按挂载代次和文件身份索引的共享 LRU、脏页、预取和批量写回 |
 
 `bridge-fs-api`、`impl-fd-session` 是默认 feature；`user-graphics` 追加 `/dev/fb0`/evdev，
@@ -39,10 +39,10 @@ ext4/inode 的磁盘实现（由 `wateros-fs`）、块设备传输（由 `watero
 
 | 状态 | 关键字段/存储 | 并发与生命周期不变量 |
 | --- | --- | --- |
-| `PerTaskFdRegistry` | `TaskId -> Vec<Option<SharedIoHandle>>`，另有 close-on-exec/path-only 标志表 | registry 内锁/可变借用保护槽位；`SharedIoHandle` 以 `Arc<Mutex<OpenFileDescription>>` 共享，`close_once` 保证幂等；任务创建时建立，close/exec 时释放对应槽位 |
+| `PerTaskFdRegistry` | `TaskId → TableId → Files`，已发布槽位存于 `Arc<FdTable>` 的有序映射，未发布编号单独预留 | 槽位保存 CLOEXEC 和 `SharedIoHandle`。同一 OFD 的描述符和租约共享 `Arc<OpenFileDescription>`，最后一份强引用在注册表锁外执行 `close_once` |
 | `PerTaskCwdRegistry` | 任务到 cwd、root、umask 的绑定和执行映像快照（`cwd.rs`） | `CLONE_FS` 只共享目录、root 与掩码。执行路径与参数按写时复制分离，任务退出时清理 |
-| `MountNamespace`/`MountEntry` | 根挂载及辅助挂载的前缀、`mount_id`、`fstype`、传播属性；全局 registry 由 `MultiprocessorSafeCell` 发布 | `resolve_route` 按最长前缀选择 Root/AuxRw/AuxRo/Pseudo 路由；挂载 ID 单调分配，命名空间按任务引用，卸载后不再接受新路由 |
-| `StableNodeLease`/detached 状态 | `(mount_id,node_id)` 到稳定 inode 的弱引用表；unlink 后句柄可持有 detached 数据 | 打开句柄持有 lease；最后一个引用释放时回收未发布 tmpfile/缓存元数据，内容版本原子递增 |
+| `MountNamespace` / `MountEntry` | 注册表保存 `Arc<MountNamespace>`。初始根来自 FS，辅助挂载使用完整路径段的最长前缀匹配 | 读者使用只读快照。修改在锁外准备，提交时发现同一槽已被更新则返回 `Busy`，避免覆盖并发更新 |
+| `StableNodeLease` / detached 状态 | 弱引用索引按挂载代次与缓存键或路径区分对象 | 打开句柄持有稳定节点。没有稳定节点的后端在 unlink 时可保留独立内容，供旧句柄继续访问 |
 | `GlobalFilePageCache` | `GLOBAL_CACHE: Mutex<Option<Arc<_>>>`；`FileCacheKey{mount_gen,stable,path}`、帧池、LRU、每文件脏页版本 | `files -> FileEntryInner -> state -> FS` 锁顺序；I/O 在 `state` 锁外执行；脏页版本匹配才标记 clean；挂载代次切换原地清空并复用帧池 |
 
 ## 关键链路
@@ -61,10 +61,10 @@ sequenceDiagram
     B-->>S: Box<dyn VfsIoHandle>
     S->>F: alloc_fd_with_flags
     F->>F: SharedIoHandle::new
-    S->>F: prepare_read(fd,len)
-    F->>C: read/预约 VfsPreparedRead
-    C-->>S: staged bytes
-    S->>F: finish(commit 或 rollback)
+    S->>F: prepare_current_read(fd,len)
+    F->>C: prepare_read 预留偏移
+    C-->>S: VfsPreparedRead
+    S->>C: acquire 后复制并按进度 finish
     S->>F: close_fd
     F->>C: flush/释放最后 open ref
 ```
@@ -110,18 +110,25 @@ flowchart TD
 构建默认启用 `api-v0 + bridge-fs-api + impl-fd-session`；根卷和 devfs/procfs 的实际初始化属于
 `wateros-fs`，VFS 只在其可用后通过 `FsBridge` 建立句柄和路由。页缓存容量和页大小来自
 `wateros-base/base-config`（`FILE_PAGE_SIZE`、缓存帧容量及 `FLUSH_RUN_MAX_PAGES`），不是运行时由
-VFS 自动扩容。`cache-layer-diagnostics` 提供 lookup/install/eviction 计数，`self_test` 提供
-页缓存和桥接自检；运行时日志使用 `[page-cache]` 等组件前缀。
+VFS 自动扩容。`cache-layer-diagnostics` 提供 lookup/install/eviction 计数。
 
-建议验证入口：`cargo check --manifest-path os/components/wateros-vfs/Cargo.toml`、
-`cargo test --manifest-path os/components/wateros-vfs/vfs-impl/impl-page-cache/Cargo.toml`
-（含页缓存并发/写回单测），以及目标架构的 `make rv_check`/`make la_check`。
+### 验证入口
+
+- 在 `os/` 运行 `make rv_check`、`make la_check` 验证平台接线。`make test-host` 包含 API
+  和页缓存单元测试，覆盖路径、就绪快照、LRU、并发写回和失败重试。
+- 内核启用 `self_test` 时，[统一入口](src/lib.rs) 依次调用 API、桥接、fd、cwd
+  和[文件读写用例](src/self_test.rs)。其中 fd 和 cwd 使用局部注册表。
+  `dup` 与 fork 通过注册表创建别名，临时 `VfsIoHandle::duplicate` 另行测试。
+- 文件用例只在 BSP 发布 initramfs 之前执行。每项安装空 ramfs 并准备自己的文件或目录，
+  返回错误也会释放句柄、清理缓存、撤下根卷并检查卷引用。遇到已有根卷会失败并保留原卷。
+  启动自检失败会停止启动，不能把未挂载导致的失败当成跳过。
+- 在可见 Info 日志的构建中，`[vfs] self_test ramfs file and device checks passed`
+  表示上述文件和设备用例完成。自检使用内存卷，ext4 写回和真实设备阻塞还需镜像回归。
 
 ## 限制与后续边界
 
 - API 中部分默认实现仍返回 `Unsupported`；关闭 `bridge-fs-api` 时不会提供可用根卷。
-- 页缓存源码没有覆盖所有生产路径的测试（CodeGraph 未发现 `GlobalFilePageCache` 的完整调用覆盖）；
-  当前自检主要验证 LRU、写回竞争和失败重试。
+- 页缓存的内核启动自检只检查代次切换，完整写回和淘汰用例在宿主测试中。
 - 图形设备入口是 feature-gated 的内核句柄与输入 worker，不等于用户态图形协议或完整显示栈。
 - mount propagation、权限检查和 Linux ABI 的最终 errno/重启语义分别由桥接、cred/task 和 syscall
   层负责，不能从本 README 的 VFS 契约推断为已完全兼容。

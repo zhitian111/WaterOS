@@ -1,5 +1,4 @@
 //! ext4 根卷小文件缓冲句柄；普通 `open` 主路径已改由 [`super::paged_handle`] 处理。
-//! 本模块代码由AI完成
 
 extern crate alloc;
 
@@ -34,7 +33,6 @@ fn open_accmode(flags : VfsOpenFlags) -> u32 {
 
 /// 已打开的根卷普通文件（小文件：全文缓冲于内存）。
 #[derive(Clone)]
-// 本结构代码由AI完成
 pub struct BufferedFileHandle {
     /// 绝对路径，用于回写和诊断。
     path : String,
@@ -52,7 +50,6 @@ pub struct BufferedFileHandle {
 pub type RootFileHandle = BufferedFileHandle;
 
 impl BufferedFileHandle {
-    // 本方法代码由AI完成
     pub(crate) fn open(bridge : &FsBridge, path : String, flags : VfsOpenFlags) -> VfsResult<Self> {
         let want_read = flags.contains(VfsOpenFlags::READ);
         let want_write = flags.contains(VfsOpenFlags::WRITE);
@@ -108,16 +105,6 @@ impl BufferedFileHandle {
                   flock_owner_id : NEXT_FLOCK_OWNER_ID.fetch_add(1, Ordering::Relaxed) })
     }
 
-    // 本方法代码由AI完成
-    #[allow(dead_code)]
-    pub(crate) fn open_boxed(bridge : &FsBridge,
-                             path : String,
-                             flags : VfsOpenFlags)
-                             -> VfsResult<Box<dyn VfsIoHandle>> {
-        Ok(Box::new(Self::open(bridge, path, flags)?))
-    }
-
-    // 本方法代码由AI完成
     fn sync_dirty(&mut self) -> VfsResult<()> {
         if !self.dirty {
             return Ok(());
@@ -150,7 +137,6 @@ impl VfsIoHandle for BufferedFileHandle {
                                            max_len }))
     }
 
-    // 本方法代码由AI完成
     fn read(&mut self, buf : &mut [u8]) -> VfsResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -172,7 +158,6 @@ impl VfsIoHandle for BufferedFileHandle {
         Ok(n)
     }
 
-    // 本方法代码由AI完成
     fn write(&mut self, buf : &[u8]) -> VfsResult<usize> {
         if !self.writable {
             return Err(VfsError::Unsupported);
@@ -216,10 +201,8 @@ impl VfsIoHandle for BufferedFileHandle {
         Ok(buf.len())
     }
 
-    // 本方法代码由AI完成
     fn close(&mut self) -> VfsResult<()> { self.sync_dirty() }
 
-    // 本方法代码由AI完成
     fn metadata(&self) -> VfsResult<VfsMetadata> {
         let mut m = match FsBridge.metadata(self.path.as_str()) {
             Ok(meta) => meta,
@@ -231,16 +214,12 @@ impl VfsIoHandle for BufferedFileHandle {
         Ok(m)
     }
 
-    // 本方法代码由AI完成
     fn backing_path(&self) -> Option<&str> { Some(self.path.as_str()) }
 
-    // 本方法代码由AI完成
     fn flock_owner_id(&self) -> Option<u64> { Some(self.flock_owner_id) }
 
-    // 本方法代码由AI完成
     fn open_accmode(&self) -> u32 { self.accmode }
 
-    // 本方法代码由AI完成
     fn read_at(&mut self, offset : u64, buf : &mut [u8]) -> VfsResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -256,7 +235,6 @@ impl VfsIoHandle for BufferedFileHandle {
         Ok(n)
     }
 
-    // 本方法代码由AI完成
     fn write_at(&mut self, offset : u64, buf : &[u8]) -> VfsResult<usize> {
         if !self.writable {
             return Err(VfsError::Unsupported);
@@ -286,7 +264,6 @@ impl VfsIoHandle for BufferedFileHandle {
         Ok(buf.len())
     }
 
-    // 本方法代码由AI完成
     fn truncate(&mut self, len : u64) -> VfsResult<()> {
         if !self.writable {
             return Err(VfsError::Unsupported);
@@ -304,7 +281,6 @@ impl VfsIoHandle for BufferedFileHandle {
         Ok(())
     }
 
-    // 本方法代码由AI完成
     fn seek(&mut self, offset : i64, whence : VfsSeekWhence) -> VfsResult<u64> {
         log::info!("[buffered_handle] seek path={} whence={whence:?} offset={offset} cur={}",
                    self.path,
@@ -343,7 +319,6 @@ impl VfsIoHandle for BufferedFileHandle {
         result
     }
 
-    // 本方法代码由AI完成
     fn flush(&mut self) -> VfsResult<()> { self.sync_dirty() }
 
     fn open_status_flags(&self) -> u32 {
@@ -361,14 +336,10 @@ impl VfsIoHandle for BufferedFileHandle {
         Ok(())
     }
 
-    // 本方法代码由AI完成
     fn duplicate(&self) -> VfsResult<Box<dyn VfsIoHandle>> { Ok(Box::new(self.clone())) }
 
-    // 本方法代码由AI完成
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
-        // 本变量代码由AI完成
         const POLLIN : i16 = 0x001;
-        // 本变量代码由AI完成
         const POLLOUT : i16 = 0x004;
         let mut revents = 0i16;
         if events & POLLIN != 0 {
@@ -406,7 +377,6 @@ impl VfsPreparedRead for BufferedPreparedRead {
 }
 
 impl FsBridge {
-    // 本方法代码由AI完成
     pub(crate) fn open_path(&self,
                             path : &str,
                             flags : VfsOpenFlags)

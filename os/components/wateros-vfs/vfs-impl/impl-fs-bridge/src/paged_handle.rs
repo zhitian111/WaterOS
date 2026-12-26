@@ -8,7 +8,6 @@
 //! 4. `SharedRwFs`（仅在 `FsPageIo::read_range` / `write_range` 内短持有）
 //!
 //! 禁止在持有 ext4 锁后再等待页缓存 entry 锁（写/fsync 路径曾因此与读 miss 死锁）。
-//! 本模块代码由AI完成
 
 extern crate alloc;
 
@@ -37,7 +36,6 @@ mod stable_node;
 pub(crate) use stable_node::*;
 
 /// detached 模式下单文件内核堆缓冲上限。
-// 本变量代码由AI完成
 const DETACHED_DATA_MAX : usize = 16 * 1024 * 1024;
 static NEXT_FLOCK_OWNER_ID : AtomicU64 = AtomicU64::new(1);
 
@@ -77,7 +75,6 @@ impl FsPageIo {
 impl PageCacheIo for FsPageIo {
     type Error = VfsError;
 
-    // 本方法代码由AI完成
     fn read_range(&self, path : &str, offset : u64, buf : &mut [u8]) -> Result<usize, VfsError> {
         if let Some(node) = self.stable_for_key(path) {
             return node.read_range(offset, buf);
@@ -88,7 +85,6 @@ impl PageCacheIo for FsPageIo {
         FsBridge.read_range(path, offset, buf)
     }
 
-    // 本方法代码由AI完成
     fn write_range(&mut self, path : &str, offset : u64, data : &[u8]) -> Result<usize, VfsError> {
         if let Some(node) = self.stable_for_key(path) {
             return node.write_range(offset, data);
@@ -127,7 +123,6 @@ impl PageCacheIo for FsPageIo {
 }
 
 /// 页缓存-backed 根卷普通文件句柄。
-// 本结构代码由AI完成
 pub struct PagedFileHandle {
     path : String,
     description : Arc<VfsOpenDescriptionState>,
@@ -145,7 +140,6 @@ pub struct PagedFileHandle {
 }
 
 impl Clone for PagedFileHandle {
-    // 本方法代码由AI完成
     fn clone(&self) -> Self {
         if self.open_ref_held {
             let key = self.cache_file_key();
@@ -186,7 +180,6 @@ impl Drop for PagedFileHandle {
 }
 
 impl PagedFileHandle {
-    // 本方法代码由AI完成
     pub(crate) fn open(bridge : &FsBridge,
                        path : String,
                        flags : VfsOpenFlags,
@@ -234,11 +227,8 @@ impl PagedFileHandle {
 
         cache.acquire_open_ref_key(&cache_file_key);
 
-        // 本变量代码由AI完成
         const O_WRONLY : u32 = 1;
-        // 本变量代码由AI完成
         const O_RDWR : u32 = 2;
-        // 本变量代码由AI完成
         const O_APPEND : u32 = 0o2000;
         let accmode = if want_write && flags.contains(VfsOpenFlags::READ) {
             O_RDWR
@@ -315,7 +305,6 @@ impl PagedFileHandle {
                   flock_owner_id : NEXT_FLOCK_OWNER_ID.fetch_add(1, Ordering::Relaxed) })
     }
 
-    // 本方法代码由AI完成
     fn release_open_ref_if_held(&mut self) {
         if self.open_ref_held {
             let key = self.cache_file_key();
@@ -324,7 +313,6 @@ impl PagedFileHandle {
         }
     }
 
-    // 本方法代码由AI完成
     /// 将当前文件的脏页写入文件系统缓存，以便 close 后回收 VFS 页缓存条目；
     /// 不把普通 close(2) 扩大为整个文件系统的 fsync。
     fn writeback_dirty(&mut self) -> VfsResult<()> {
@@ -364,7 +352,6 @@ impl PagedFileHandle {
         }
     }
 
-    // 本方法代码由AI完成
     fn current_size(&self) -> u64 {
         let detached = self.detached.lock();
         if detached.detached {
@@ -415,7 +402,6 @@ impl PagedFileHandle {
         }
     }
 
-    // 本方法代码由AI完成
     fn read_detached_at(&self, offset : u64, buf : &mut [u8]) -> VfsResult<usize> {
         let start = usize::try_from(offset).map_err(|_| VfsError::Io)?;
         let detached = self.detached.lock();
@@ -427,7 +413,6 @@ impl PagedFileHandle {
         Ok(n)
     }
 
-    // 本方法代码由AI完成
     fn account_detached_write(&mut self, offset : u64, buf : &[u8]) -> VfsResult<usize> {
         let start = usize::try_from(offset).map_err(|_| VfsError::Io)?;
         let end = offset.checked_add(buf.len() as u64)
@@ -463,7 +448,6 @@ impl VfsIoHandle for PagedFileHandle {
                                         open_ref_held : true }))
     }
 
-    // 本方法代码由AI完成
     fn read(&mut self, buf : &mut [u8]) -> VfsResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -504,12 +488,10 @@ impl VfsIoHandle for PagedFileHandle {
         Ok(n)
     }
 
-    // 本方法代码由AI完成
     fn write(&mut self, buf : &[u8]) -> VfsResult<usize> {
         if !self.writable {
             return Err(VfsError::Unsupported);
         }
-        // 本变量代码由AI完成
         if buf.is_empty() {
             return Ok(0);
         }
@@ -568,7 +550,6 @@ impl VfsIoHandle for PagedFileHandle {
         Ok(n)
     }
 
-    // 本方法代码由AI完成
     fn read_at(&mut self, offset : u64, buf : &mut [u8]) -> VfsResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -592,7 +573,6 @@ impl VfsIoHandle for PagedFileHandle {
         Ok(n)
     }
 
-    // 本方法代码由AI完成
     fn write_at(&mut self, offset : u64, buf : &[u8]) -> VfsResult<usize> {
         if !self.writable {
             return Err(VfsError::Unsupported);
@@ -639,7 +619,6 @@ impl VfsIoHandle for PagedFileHandle {
         Ok(n)
     }
 
-    // 本方法代码由AI完成
     fn close(&mut self) -> VfsResult<()> {
         let writeback_err = self.writeback_dirty();
         self.release_open_ref_if_held();
@@ -650,7 +629,6 @@ impl VfsIoHandle for PagedFileHandle {
         writeback_err
     }
 
-    // 本方法代码由AI完成
     fn metadata(&self) -> VfsResult<VfsMetadata> {
         let path = self.active_path();
         let mut m = match self.stable_node() {
@@ -676,10 +654,8 @@ impl VfsIoHandle for PagedFileHandle {
             })
     }
 
-    // 本方法代码由AI完成
     fn backing_path(&self) -> Option<&str> { (!self.anonymous).then_some(self.path.as_str()) }
 
-    // 本方法代码由AI完成
     fn linked_tmpfile_path(&self) -> Option<String> {
         self.tmpfile_linked_path
             .lock()
@@ -698,10 +674,8 @@ impl VfsIoHandle for PagedFileHandle {
         Ok(())
     }
 
-    // 本方法代码由AI完成
     fn flock_owner_id(&self) -> Option<u64> { Some(self.flock_owner_id) }
 
-    // 本方法代码由AI完成
     fn seek(&mut self, offset : i64, whence : VfsSeekWhence) -> VfsResult<u64> {
         log::info!("[paged_handle] seek path={} whence={whence:?} offset={offset} cur={} size={}",
                    self.active_path(),
@@ -739,12 +713,10 @@ impl VfsIoHandle for PagedFileHandle {
         result
     }
 
-    // 本方法代码由AI完成
     fn writeback(&mut self) -> VfsResult<()> { self.writeback_dirty() }
 
     fn flush(&mut self) -> VfsResult<()> { self.sync_dirty() }
 
-    // 本方法代码由AI完成
     fn truncate(&mut self, len : u64) -> VfsResult<()> {
         if !self.writable {
             return Err(VfsError::Unsupported);
@@ -815,20 +787,15 @@ impl VfsIoHandle for PagedFileHandle {
         Ok(())
     }
 
-    // 本方法代码由AI完成
     fn open_status_flags(&self) -> u32 {
         self.description
             .status_flags()
     }
 
-    // 本方法代码由AI完成
     fn open_accmode(&self) -> u32 { self.accmode }
 
-    // 本方法代码由AI完成
     fn set_open_status_flags(&mut self, flags : u32) -> VfsResult<()> {
-        // 本变量代码由AI完成
         const O_APPEND : u32 = 0o2000;
-        // 本变量代码由AI完成
         const O_NONBLOCK : u32 = 0o4000;
         // asm-generic O_SYNC includes O_DSYNC, covering both sync modes.
         const O_SYNC : u32 = 0o4_010_000;
@@ -837,14 +804,10 @@ impl VfsIoHandle for PagedFileHandle {
         Ok(())
     }
 
-    // 本方法代码由AI完成
     fn duplicate(&self) -> VfsResult<Box<dyn VfsIoHandle>> { Ok(Box::new(self.clone())) }
 
-    // 本方法代码由AI完成
     fn poll_revents(&mut self, events : i16) -> VfsResult<i16> {
-        // 本变量代码由AI完成
         const POLLIN : i16 = 0x001;
-        // 本变量代码由AI完成
         const POLLOUT : i16 = 0x004;
         let mut revents = 0i16;
         if events & POLLIN != 0 {
@@ -932,7 +895,6 @@ impl Drop for PagedPreparedRead {
 
 /// 打开根卷普通文件。所有普通文件都走页缓存/range I/O，避免 benchmark
 /// 逐步扩展文件时反复整文件读写。
-// 本方法代码由AI完成
 pub(crate) fn open_file(bridge : &FsBridge,
                         path : String,
                         flags : VfsOpenFlags)

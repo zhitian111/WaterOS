@@ -3,7 +3,6 @@
 use super::*;
 
 /// 单文件逻辑大小与脏页索引（页号）。
-// 本结构代码由AI完成
 pub(crate) struct FileEntryInner {
     /// 文件的逻辑长度（字节）；可大于当前已落盘长度，直到脏页写回完成。
     pub(crate) logical_size : u64,
@@ -14,7 +13,6 @@ pub(crate) struct FileEntryInner {
 }
 
 /// 全局文件页缓存。
-// 本结构代码由AI完成
 pub struct GlobalFilePageCache {
     /// 当前缓存对应的挂载代次；Release 写入与 Acquire 读取保证切换后的元数据可见。
     mount_gen : AtomicU64,
@@ -28,7 +26,6 @@ pub struct GlobalFilePageCache {
 
 impl GlobalFilePageCache {
     /// 构造与当前 `mount_gen` 绑定的缓存表。
-// 本方法代码由AI完成
     pub fn new(mount_gen : u64) -> Self {
         Self { mount_gen : AtomicU64::new(mount_gen),
                state : Mutex::new(GlobalCacheState::new()),
@@ -42,7 +39,6 @@ impl GlobalFilePageCache {
     /// 切换到新挂载代次：原地清空缓存元数据并复用已分配的帧池，
     /// 避免每次 mount/umount 重建 16MiB 缓存造成内核堆碎片化与长跑卡死。
     /// 仅应在已无活跃用户 fd 持有脏页的安全点调用（脏页须由 `flush_all` 先写回）。
-// 本方法代码由AI完成
     pub fn reset_to_gen(&self, new_gen : u64) {
         self.state
             .lock()
@@ -57,7 +53,6 @@ impl GlobalFilePageCache {
             .store(new_gen, Ordering::Release);
     }
 
-// 本方法代码由AI完成
     pub(crate) fn file_key(&self, path : &str) -> FileCacheKey {
         self.file_key_from_arc(Arc::from(path))
     }
@@ -66,7 +61,6 @@ impl GlobalFilePageCache {
         FileCacheKey::path(self.mount_gen(), path)
     }
 
-// 本方法代码由AI完成
     fn get_file_entry(&self, path : &str, initial_size : u64) -> Arc<RwLock<FileEntryInner>> {
         self.get_file_entry_for_key(&self.file_key(path), initial_size)
     }
@@ -91,7 +85,6 @@ impl GlobalFilePageCache {
     }
 
     /// 普通文件句柄 `open`/`dup` 时登记；与 VFS `close` 配对。
-// 本方法代码由AI完成
     pub fn acquire_open_ref(&self, path : &str) {
         self.acquire_open_ref_key(&self.file_key(path));
     }
@@ -102,7 +95,6 @@ impl GlobalFilePageCache {
     }
 
     /// 句柄 `close` 后递减；最后一个引用消失时丢弃该路径的页缓存元数据（页帧已在 close 时 flush）。
-// 本方法代码由AI完成
     pub fn release_open_ref(&self, path : &str) {
         self.release_open_ref_key(&self.file_key(path));
     }
@@ -135,7 +127,6 @@ impl GlobalFilePageCache {
             .remove(key);
     }
 
-// 本方法代码由AI完成
     fn note_page_written_back(&self,
                               key : &FileCacheKey,
                               page_idx : u64,
@@ -149,7 +140,6 @@ impl GlobalFilePageCache {
         }
     }
 
-// 本方法代码由AI完成
     fn writeback_evicted_page<Io, E>(&self,
                                        io : &mut Io,
                                        key : &FileCacheKey,
@@ -173,7 +163,6 @@ impl GlobalFilePageCache {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn logical_size_for_key(&self, key : &FileCacheKey, fallback : u64) -> u64 {
         let files = self.files.lock();
         files.get(key)
@@ -185,7 +174,6 @@ impl GlobalFilePageCache {
     }
 
 
-// 本方法代码由AI完成
     fn queue_flush_batch(batches : &mut Vec<(u64, Vec<u8>)>,
                          batch_start : &mut Option<u64>,
                          batch_data : &mut Vec<u8>) {
@@ -196,7 +184,6 @@ impl GlobalFilePageCache {
         }
     }
 
-// 本方法代码由AI完成
     fn flush_dirty_run<Io, E>(&self,
                               io : &mut Io,
                               key : &FileCacheKey,
@@ -297,7 +284,6 @@ impl GlobalFilePageCache {
         Ok(flushed_pages)
     }
 
-// 本方法代码由AI完成
     /// 将一个文件页装入帧池；若同页被并发装入，保留已有页而丢弃本次读取结果。
     ///
     /// 读盘和脏页回写均在释放 `state` 锁后进行。没有可用槽时仅短暂自旋等待锁外写回重新入队，
@@ -434,7 +420,6 @@ impl GlobalFilePageCache {
         }
     }
 
-// 本方法代码由AI完成
     /// 为超出 EOF 的写入准备全零页，避免为尚不存在的磁盘页执行无意义读取。
     fn install_zero_page<Io, E>(&self,
                                 io : &mut Io,
@@ -547,7 +532,6 @@ impl GlobalFilePageCache {
     }
 
     /// Direct 模式：从 `offset` 读入 `buf`。
-// 本方法代码由AI完成
     pub fn read<Io, E>(&self,
                        io : &mut Io,
                        path : &str,
@@ -632,7 +616,6 @@ impl GlobalFilePageCache {
     }
 
     /// Direct 模式：从 `offset` 写入 `buf`。
-// 本方法代码由AI完成
     pub fn write<Io, E>(&self,
                         io : &mut Io,
                         path : &str,
@@ -710,7 +693,6 @@ impl GlobalFilePageCache {
         Ok(written)
     }
 
-// 本方法代码由AI完成
     /// 返回缓存记录的逻辑文件长度；不存在条目时使用调用者提供的下层长度。
     pub fn logical_size(&self, path : &str, fallback : u64) -> u64 {
         self.logical_size_key(&self.file_key(path), fallback)
@@ -720,7 +702,6 @@ impl GlobalFilePageCache {
         self.logical_size_for_key(key, fallback)
     }
 
-// 本方法代码由AI完成
     /// 设置逻辑长度；截断还应调用 [`Self::truncate`] 清除 EOF 后缓存页。
     pub fn set_logical_size(&self, path : &str, size : u64) {
         let entry = self.get_file_entry(path, size);
@@ -728,7 +709,6 @@ impl GlobalFilePageCache {
              .logical_size = size;
     }
 
-// 本方法代码由AI完成
     /// 返回指定文件尚待写回的页数，用于诊断和关闭前的同步判断。
     pub fn dirty_page_count(&self, path : &str) -> usize {
         let key = self.file_key(path);
@@ -743,7 +723,6 @@ impl GlobalFilePageCache {
     }
 
     /// 将脏页写回下层并清除脏标记。
-// 本方法代码由AI完成
     pub fn flush<Io, E>(&self,
                         io : &mut Io,
                         path : &str,
@@ -820,7 +799,6 @@ impl GlobalFilePageCache {
 
     /// 把当前缓存中所有文件的脏页写回下层。供整缓存回收（如测例脚本切换）前调用，
     /// 确保 [`reset_global_cache`] 丢弃旧缓存时不会丢失尚未落盘的数据。
-// 本方法代码由AI完成
     pub fn flush_all<Io, E>(&self, io : &mut Io, map_err : fn(Io::Error) -> E) -> Result<(), E>
         where Io : PageCacheIo
     {
@@ -838,7 +816,6 @@ impl GlobalFilePageCache {
 
     /// 删除已关闭文件的缓存条目，释放 `dirty_pages`、`FileEntryInner` 和路径字符串的内存。
     /// 应在 VFS `close` 或 `unlink` 之后调用，防止 `files` BTreeMap 无限增长耗尽内核堆。
-// 本方法代码由AI完成
     pub fn purge_closed_file(&self, path : &str) {
         let key = self.file_key(path);
         self.open_refs
@@ -918,7 +895,6 @@ impl GlobalFilePageCache {
     }
 
     /// 更新逻辑长度，并丢弃 EOF 之后的缓存页。
-// 本方法代码由AI完成
     pub fn truncate(&self, path : &str, len : u64) {
         self.truncate_key(&self.file_key(path), len);
     }
@@ -980,5 +956,3 @@ impl GlobalFilePageCache {
         }
     }
 }
-
-// 本变量代码由AI完成

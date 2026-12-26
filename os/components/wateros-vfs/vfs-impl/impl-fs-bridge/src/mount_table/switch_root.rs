@@ -60,7 +60,7 @@ pub fn switch_root(source : &str) -> VfsResult<()> {
     root.lock()
         .sync()
         .map_err(crate::map_fs_err)?;
-    let mut reg = registry().exclusive_access();
+    let mut reg = MOUNT_NS_REGISTRY.exclusive_access();
     let ns = reg.namespace_slot_mut(process.leader_task_id)
                 .ok_or(VfsError::NoTask)?;
     if !Arc::ptr_eq(ns, &previous) {

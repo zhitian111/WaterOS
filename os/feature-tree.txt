@@ -1556,6 +1556,7 @@ wateros-vfs  (components/wateros-vfs/Cargo.toml)
     - dep:tty
     - impl_fd_session/impl-fd-session
   - self_test
+    - api-v0/self_test
     - impl_fs_bridge?/self_test
     - impl_fd_session?/self_test
   - user-graphics
@@ -1564,7 +1565,7 @@ wateros-vfs  (components/wateros-vfs/Cargo.toml)
     - impl_fs_bridge?/user-graphics
 
 wateros-vfs-api-v0  (components/wateros-vfs/vfs-api/api-v0/Cargo.toml)
-  (no [features])
+  - self_test
 
 wateros-vfs-impl-fd-session  (components/wateros-vfs/vfs-impl/impl-fd-session/Cargo.toml)
   > api-v0 = wateros-vfs-api-v0 [default]

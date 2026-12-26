@@ -28,7 +28,7 @@
 
 ## prepared read 契约
 
-顺序读先通过 `VfsOpenDescriptionState::begin_read` 预留当前 offset；句柄把数据准备到内核对象，用户拷贝结束后才以实际 copied 字节调用 finish。若用户页故障或 syscall 取消，则 cancel，offset 不前进。同一 OFD 同时只允许一个 active reservation，其它读返回 `Busy`。
+顺序读先通过 `VfsOpenDescriptionState::begin_read` 预留当前 offset；句柄把数据准备到内核对象，用户拷贝结束后才以实际 copied 字节调用 finish。复制一部分后发生故障时仍按已复制字节提交。零进度故障或放弃租约时，offset 保持不变。同一 OFD 同时只允许一个 active reservation，其它读返回 `Busy`。
 
 ```text
 prepare_read(max_len)
@@ -65,3 +65,10 @@ prepare_read(max_len)
 3. 若操作会改变内容，推进 `VfsFileContentIdentity` version 并维护页缓存一致性。
 4. syscall 层完成用户结构和 errno 转换，VFS API 不引用 Linux ABI 常量。
 5. 测试 close/dup/fork/exec、并发 I/O、unlink-open、用户拷贝部分失败和非阻塞行为。
+
+
+## 契约验证
+
+`self_test` 由 [VFS 聚合层](../../README.md) 透传，内核统一入口调用 `api_v0::test()`。
+宿主单元测试通过 `cfg(test)` 复用同一批路径和打开状态断言。正常生产配置不导出自检函数。
+测试新句柄时分别验证 fd 表别名和临时副本，前者要覆盖后端未实现 `duplicate` 的情况。

@@ -41,6 +41,7 @@ pub use root_read::SingleRootReadView;
 pub use rw_session::RootRwSession;
 
 /// `api-v0` 内建单元测试：路径规范化与校验的固定样例。
+#[cfg(any(test, feature = "self_test"))]
 pub fn test() {
     assert_eq!(
         normalize_absolute_path("/a/./b/../c").unwrap().as_str(),

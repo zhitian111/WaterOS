@@ -11,7 +11,10 @@
 | 文件 | 关键内容 |
 |---|---|
 | `lib.rs` | `FsBridge`、FS/VFS 类型转换、设备覆盖、open 分流、trait 实现 |
-| `mount_table.rs` | `MountNamespace`、`MountEntry`、最长前缀/bind 路由、mount identity |
+| [mount_table.rs](src/mount_table.rs) | 命名空间快照、挂载身份、最长前缀查询和发布 |
+| [mount_table/route.rs](src/mount_table/route.rs) | 根卷、辅助卷、伪挂载与 bind 解析，目录与写权限校验 |
+| [mount_table/operations.rs](src/mount_table/operations.rs) | 挂载、递归 bind、移动、只读重挂与卸载 |
+| [mount_table/inspect.rs](src/mount_table/inspect.rs) | statfs、挂载点判断、/proc/mounts 枚举 |
 | [`mount_table/switch_root.rs`](src/mount_table/switch_root.rs) | 启动时提升已挂载的块卷和子挂载 |
 | `mount_ns.rs` | task→owner→`Arc<MountNamespace>` 注册表、共享/COW/unshare |
 | `path_ops.rs` | mount、unlink、rename、truncate、link、xattr、mknod 等事务编排 |
@@ -28,8 +31,8 @@
 ## 2. 分层与端到端链路
 
 ```text
-Linux syscall handler
-  -> VFS 聚合层：dirfd/cwd/root、symlink follow、权限、errno
+Linux syscall handler + cred（参数、权限与 errno）
+  -> VFS 聚合层（dirfd/cwd/root 与符号链接跟随）
   -> FsBridge：mount route、句柄类型、FS/VFS 转换
   -> page cache（普通 RW 文件）
   -> wateros-fs ReadWriteFs/ReadOnlyFs/ProcFsView
@@ -122,7 +125,7 @@ ref_counts: owner TaskId -> member count
 CLONE_NEWNS
   -> copy_mount_ns_from_parent
   -> child 有自己的 owner，但先 Arc 共享只读 snapshot
-  -> 首次修改 namespace_for_mut -> Arc::make_mut -> COW
+  -> 修改副本后只替换当前 owner 的快照
 
 unshare(CLONE_NEWNS)
   -> 若 refcount>1，复制 Arc snapshot 并拆出 caller
@@ -130,16 +133,23 @@ unshare(CLONE_NEWNS)
 
 task reap/exit cleanup
   -> drop_task_mount_ns
-  -> refcount--，最后成员释放 namespace slot
+  -> 所有者退出时先把共享槽交给尚存成员，最后一人退出才释放快照
+  -> 旧 TID 可安全重新初始化，不继承尚存成员的绑定
 ```
 
-注意：源码中 copy 的注释容易让人误读；实际 syscall 调用方已经明确 `CLONE_NEWNS -> copy`，无该 flag -> share。
+### 4.3 初始化、锁与并发冲突
 
-### 4.3 初始化与锁
+`MOUNT_NS_REGISTRY` 由 `MultiprocessorSafeCell::new` 静态初始化。命名空间首次绑定时
+可以在注册表锁内读取 bootstrap 槽。需要两把锁的路径统一先锁任务注册表，再锁 bootstrap 槽。
 
-registry 使用 `MultiprocessorSafeCell` 包住整张注册表。路由会先克隆 `Arc<MountNamespace>` snapshot，再释放 registry 锁，避免持全局锁调用 FS。
+1. `NamespaceTarget::snapshot` 取得当前任务或 bootstrap 挂载表的 Arc。
+2. `MountNamespace::changed` 在锁外复制并编辑快照。目录校验也在锁外进行。
+   递归 bind 任一子项失败，整个副本都会丢弃。
+3. `publish` 在槽位锁内比较原快照的 Arc 身份。若另一写者已经替换同一槽，返回
+   `VfsError::Busy`，syscall 映射为 `EBUSY`。先提交的更新保留，旧读者仍可使用其原快照。
+   调用者重试时必须重新解析路径和校验目录。
 
-当前 `registry()` 用 `static mut MaybeUninit + READY Atomic` 惰性初始化，没有 once 状态机；必须保证首次调用在串行 bring-up 完成。若多个 CPU 同时第一次进入，存在并发写静态存储的风险。扩展时优先改为项目统一的 once-cell，而不是继续增加裸原子分支。
+这项检查只协调挂载表写者。卷内目录的并发修改和页缓存写回分别由 FS 与页缓存管理。
 
 ## 5. 挂载操作的真实能力边界
 
@@ -193,7 +203,13 @@ registry 使用 `MultiprocessorSafeCell` 包住整张注册表。路由会先克
 | `tmpfile_linked_path` | `linkat(AT_EMPTY_PATH)` 后记录路径 |
 | `flock_owner_id` | OFD/flock owner；duplicate 保持相同值 |
 
-`Clone`（dup/fork 的底层 duplicate）共享 `description` 和 detached state，并增加 page-cache open ref，因此 offset 和 O_APPEND 状态按 OFD 共享。`tmpfile_linked_path` 当前复制值到新的 Mutex，而不是 Arc 共享；重复 fd 间对“后来 link 到哪个路径”的观察可能不同，扩展 `AT_EMPTY_PATH` 行为时要修正这一点。
+`dup`、fork 和 `pidfd_getfd` 直接共享原 OFD。它们看到的是同一个 `PagedFileHandle`，
+包括偏移、状态标志和 `tmpfile_linked_path`，不会为描述符别名单独增加页缓存打开计数。
+
+`VfsIoHandle::duplicate` 为锁外 I/O 或映射创建临时副本。这里才调用
+`PagedFileHandle::clone`，共享 `description` 和 detached state，原句柄仍持有打开引用时
+为副本增加一份页缓存引用。临时副本中的 `tmpfile_linked_path` 是复制时的值，
+打开后发生的 `linkat(AT_EMPTY_PATH)` 应通过原 OFD 观察。
 
 ### 6.2 `StableNodeLease`
 
@@ -355,7 +371,7 @@ normalize + 两端 writable
 
 ### 11.1 目录 handle
 
-第一次 `getdents64` 时读取并缓存整个目录列表；之后是打开时段内的 snapshot，不会自动观察新增/删除。offset 是下一条 entry 的数组索引 cookie，duplicate/fork 共享 OFD state。记录布局：ino 8、d_off 8、reclen 2、type 1、NUL name，再向 8 字节对齐。
+第一次 `getdents64` 时读取并缓存整个目录列表；之后是打开时段内的 snapshot，不会自动观察新增/删除。offset 是下一条 entry 的数组索引 cookie，dup 和 fork 共享原 OFD 的游标。记录布局：ino 8、d_off 8、reclen 2、type 1、NUL name，再向 8 字节对齐。
 
 若 buffer 连下一条完整记录都装不下且目录未 EOF，返回 `InvalidPath`（上层应映射 EINVAL），游标不动；不能返回 0 冒充 EOF。当前 inode 字段统一编码为 1，不是后端真实 inode。
 
@@ -500,6 +516,9 @@ make check ARCH=la PROFILE=pre
 | OOM | prepared-read staging、detached 16 MiB 边界、mount/dir 大列表 |
 | long run | forkheavy + rename/unlink/fsync + mount namespace churn |
 
-现有 `test()` 只覆盖 API smoke、mount identity/基本 route 和 prepared-read 分配失败；它不能证明上述并发、持久化和生命周期语义。运行通过时必须准确描述覆盖范围，不能把 self-test 当成完整 VFS 回归。
-
-当前在 x86_64/macOS 直接运行 `cargo test -p wateros-vfs-impl-fs-bridge --lib` 会先在依赖链的 `sbi-rt` 因 RISC-V `a0..a7` 寄存器不可用而编译失败，尚未执行本 crate 的 `mount_ns` unit tests。这是 host-test 隔离缺口，不代表测试通过或失败；要让这些纯数据结构测试可离线运行，应把 task/platform 依赖隔离到 feature 或为 host 提供无硬件 mock。修复前以目标架构 `make check` 加 QEMU self-test/功能用例作为证据。
+启用 `self_test` 时，[挂载表自检](src/mount_table/tests.rs) 通过局部快照校验设备与挂载
+身份、路径边界、卸载、更新失败回滚和并发发布冲突，无需在运行任务上注册虚构 TID。
+[任务绑定自检](src/mount_ns.rs) 检查复制、共享、拆分和 owner 退出后的 TID 复用。
+桥接层还检查 devfs 合成元数据、预读分配失败、换根重定位及页缓存代次。
+[聚合层](../../src/self_test.rs) 单独在临时 ramfs 上验证实际文件 I/O、描述符别名和临时句柄。
+多核争用、ext4 持久化和真实换根仍需启动镜像回归。

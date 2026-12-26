@@ -215,9 +215,5 @@ pub(super) fn run() {
     table_binding();
     single_reservation();
     pair_reservation();
-    assert!(impl_fd_session::poll_pipe_smoke(),
-            "ppoll pipe");
-    assert!(impl_fd_session::stream_pair_smoke(),
-            "socketpair stream");
     log::info!("[vfs-fd] OFD, descriptor tables and descriptor reservations passed");
 }

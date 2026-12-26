@@ -37,9 +37,3 @@
         "dep:driver-display-api-v0",
         "dep:driver-input-api-v0",
     ]
-
-[profile.dev]
-    panic = "abort"
-
-[profile.release]
-    panic = "abort"

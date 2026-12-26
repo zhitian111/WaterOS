@@ -89,6 +89,7 @@ pub(crate) fn try_zeroed(len : usize) -> VfsResult<Vec<u8>> {
     Ok(data)
 }
 
+#[cfg(feature = "self_test")]
 pub(crate) fn allocation_failure_self_test() -> VfsResult<()> {
     let description = Arc::new(VfsOpenDescriptionState::new(0, 0));
     let reservation = ReservationGuard::begin(description.clone())?;

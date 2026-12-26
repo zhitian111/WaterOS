@@ -13,7 +13,7 @@ use api_v0::{
 
 use crate::console_device::{default_stdin_handle, default_stdout_handle};
 use crate::fd_table::{FdSlotSnapshot, FdTable};
-pub use crate::fd_table::{FD_CLOEXEC, FD_PATH_ONLY};
+use crate::fd_table::FD_CLOEXEC;
 use crate::open_description::SharedIoHandle;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -1,51 +1,40 @@
 //! per-task fd 表与控制台/pipe [`VfsIoHandle`] 实现。
-//! 本模块代码由AI完成
 
 #![no_std]
 
 extern crate alloc;
 
-pub mod char_dev_handle;
+mod char_dev_handle;
 mod console_device;
-pub mod cwd;
+mod cwd;
 mod fd_table;
 pub mod file_lock;
-pub mod handles;
-pub mod interrupt_guard;
+mod handles;
+mod interrupt_guard;
 mod open_description;
 mod pty;
-pub mod registry;
+mod registry;
 #[cfg(feature = "user-graphics")]
 mod user_graphics;
 
 pub use char_dev_handle::{is_rtc_dev_path, metadata_for_devfs_path, CharDevHandle};
 
+pub use console_device::poll_console_input_once;
 pub use cwd::{PerTaskCwdRegistry, PATH_MAX};
+pub use fd_table::FdSlotSnapshot;
 pub use file_lock::{Flock, InodeKey, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN};
 pub use handles::{
-    open_named_pipe, pipe_handle_pair, pipe_handle_pair_with_flags, poll_pipe_smoke,
-    stream_pair_handle_pair, stream_pair_smoke, ConsoleInHandle, ConsoleOutHandle,
-    CpuDmaLatencyDeviceHandle, NamedPipeHandle, NullDeviceHandle, PipeReadHandle, PipeWriteHandle,
-    UnixStreamPairEnd, UrandomDeviceHandle, ZeroDeviceHandle,
+    open_named_pipe, pipe_handle_pair, pipe_handle_pair_with_flags, stream_pair_handle_pair,
+    ConsoleInHandle, ConsoleOutHandle, CpuDmaLatencyDeviceHandle, NamedPipeHandle,
+    NullDeviceHandle, PipeReadHandle, PipeWriteHandle, UnixStreamPairEnd, UrandomDeviceHandle,
+    ZeroDeviceHandle,
 };
 pub use interrupt_guard::with_interrupt_disabled;
-pub use fd_table::FdSlotSnapshot;
 pub use open_description::{SharedIoHandle, WeakIoHandle};
-pub use console_device::poll_console_input_once;
 pub use registry::PerTaskFdRegistry;
 
 #[cfg(feature = "user-graphics")]
 pub use user_graphics::{initialize_user_graphics_devices, user_graphics_input_worker};
-
-#[cfg(not(feature = "user-graphics"))]
-pub fn initialize_user_graphics_devices() -> bool { false }
-
-#[cfg(not(feature = "user-graphics"))]
-pub extern "C" fn user_graphics_input_worker(_arg : usize) -> ! {
-    loop {
-        task::sleep_for_ticks(1);
-    }
-}
 
 pub fn special_device_exists(path : &str) -> bool {
     // 先查询 PTY，再按 feature 查询图形设备，保持特殊节点命名空间统一。
@@ -119,12 +108,11 @@ pub fn pty_endpoint_for_handle(handle : &(dyn api_v0::VfsIoHandle + '_))
 /// “源文件被替换”。
 pub fn devfs_node_inode(path : &str) -> u64 { char_dev_handle::path_inode(path) }
 
-pub fn test() {
+#[cfg(feature = "self_test")]
+pub fn self_test() {
     ipc::pipe::test();
     driver_character_api_v0::test();
     char_dev_handle::read_lease_self_test();
-    handles::read_lease_self_test();
+    handles::self_test();
+    file_lock::self_test();
 }
-
-#[cfg(feature = "self_test")]
-pub fn self_test() { test(); }

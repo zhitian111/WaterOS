@@ -1,5 +1,4 @@
 //! 已打开目录句柄：供 `openat(dirfd, …)` 与 `getdents64` 使用。
-//! 本模块代码由AI完成
 
 extern crate alloc;
 
@@ -18,7 +17,6 @@ use crate::FsBridge;
 
 /// 根卷上已打开的目录（缓存 `read_dir` 结果供 `getdents64` 续读）。
 #[derive(Clone)]
-// 本结构代码由AI完成
 pub struct DirectoryHandle {
     /// 规范化后的绝对目录路径。
     path : String,
@@ -29,7 +27,6 @@ pub struct DirectoryHandle {
 }
 
 impl DirectoryHandle {
-    // 本方法代码由AI完成
     pub(crate) fn open(bridge : &FsBridge, path : String) -> VfsResult<Box<dyn VfsIoHandle>> {
         if !bridge.exists(path.as_str())? {
             return Err(VfsError::NotFound);
@@ -44,7 +41,6 @@ impl DirectoryHandle {
                            description : Arc::new(VfsOpenDescriptionState::new(0, 0)) }))
     }
 
-    // 本方法代码由AI完成
     fn load_dirents(&mut self, bridge : &FsBridge) -> VfsResult<()> {
         if self.dirents
                .is_some()
@@ -56,22 +52,16 @@ impl DirectoryHandle {
     }
 }
 
-// 本变量代码由AI完成
 const DT_REG : u8 = 8;
-// 本变量代码由AI完成
 const DT_DIR : u8 = 4;
-// 本变量代码由AI完成
 const DT_LNK : u8 = 10;
-// 本变量代码由AI完成
 const HEADER_SIZE : usize = 19;
 
-// 本方法代码由AI完成
 fn dirent64_reclen(name_len : usize) -> usize {
     let with_name = HEADER_SIZE + name_len + 1;
     (with_name + 7) & !7
 }
 
-// 本方法代码由AI完成
 pub(crate) fn node_type_to_dt(t : VfsNodeType) -> u8 {
     match t {
         VfsNodeType::File => DT_REG,
@@ -82,7 +72,6 @@ pub(crate) fn node_type_to_dt(t : VfsNodeType) -> u8 {
 }
 
 
-// 本方法代码由AI完成
 pub(crate) fn encode_one(buf : &mut [u8],
                          ino : u64,
                          next_off : i64,
@@ -119,24 +108,19 @@ impl VfsIoHandle for DirectoryHandle {
         Err(VfsError::NotAFile)
     }
 
-    // 本方法代码由AI完成
     fn metadata(&self) -> VfsResult<VfsMetadata> { Ok(self.meta.clone()) }
 
-    // 本方法代码由AI完成
     fn directory_path(&self) -> Option<&str> { Some(self.path.as_str()) }
 
-    // 本方法代码由AI完成
     fn backing_path(&self) -> Option<&str> { Some(self.path.as_str()) }
 
-    // 本方法代码由AI完成
     fn read(&mut self, _buf : &mut [u8]) -> VfsResult<usize> { Err(VfsError::NotAFile) }
 
-    // 本方法代码由AI完成
     fn write(&mut self, _buf : &[u8]) -> VfsResult<usize> { Err(VfsError::NotAFile) }
 
     /// 目录偏移是下一条 dirent 的 cookie。glibc `rewinddir()` 通过
     /// `lseek(fd, 0, SEEK_SET)` 复位，因此目录句柄必须和普通文件一样在
-    /// duplicate/fork 间共享游标。`SEEK_END` 对目录没有稳定语义。
+    /// dup 和 fork 的描述符共享同一 OFD 游标。`SEEK_END` 对目录没有稳定语义。
     fn seek(&mut self, offset : i64, whence : VfsSeekWhence) -> VfsResult<u64> {
         match whence {
             VfsSeekWhence::Set if offset >= 0 => {
@@ -154,10 +138,8 @@ impl VfsIoHandle for DirectoryHandle {
         crate::sync_path_filesystem(self.path.as_str())
     }
 
-    // 本方法代码由AI完成
     fn duplicate(&self) -> VfsResult<Box<dyn VfsIoHandle>> { Ok(Box::new(self.clone())) }
 
-    // 本方法代码由AI完成
     fn fill_getdents64(&mut self, buf : &mut [u8]) -> VfsResult<usize> {
         let bridge = FsBridge;
         self.load_dirents(&bridge)?;

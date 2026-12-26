@@ -172,7 +172,7 @@ pub struct VfsDeviceMapping {
 
 /// 一个 Linux 打开文件描述的共享偏移和状态标志。
 ///
-/// 每次成功 `open` 创建新状态，`dup` 与 `fork` 包装器通过 `Arc` 共享它；
+/// 每次成功 `open` 创建新状态。描述符别名共享同一 OFD，临时 I/O 副本通过 `Arc` 共享状态。
 /// `FD_CLOEXEC` 等描述符标志不属于此处。持有 OFD 自旋锁时不得执行慢速后端 I/O，
 /// 因此标量字段使用原子操作；RIO-04 使用 `next_reservation_generation`
 /// 为预备读保留排序。

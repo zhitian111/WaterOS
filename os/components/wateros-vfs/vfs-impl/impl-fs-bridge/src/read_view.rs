@@ -3,7 +3,6 @@
 use super::*;
 
 impl SingleRootReadView for FsBridge {
-    // 本方法代码由AI完成
     fn exists(&self, path : &str) -> VfsResult<bool> {
         // 先处理设备和特殊目录，再按最长挂载前缀路由，避免把伪节点交给根卷。
         let abs = normalize_absolute_path(path)?;
@@ -34,7 +33,6 @@ impl SingleRootReadView for FsBridge {
         }
     }
 
-    // 本方法代码由AI完成
     fn metadata(&self, path : &str) -> VfsResult<VfsMetadata> {
         let abs = normalize_absolute_path(path)?;
         if char_dev_exists(abs.as_str()) {
@@ -80,7 +78,6 @@ impl SingleRootReadView for FsBridge {
         Ok(meta)
     }
 
-    // 本方法代码由AI完成
     fn read(&self, path : &str) -> VfsResult<Vec<u8>> {
         let abs = normalize_absolute_path(path)?;
         match resolve_route(abs.as_str())? {
@@ -101,12 +98,10 @@ impl SingleRootReadView for FsBridge {
         }
     }
 
-    // 本方法代码由AI完成
     fn read_range(&self, path : &str, offset : u64, buf : &mut [u8]) -> VfsResult<usize> {
         FsBridge::read_range(self, path, offset, buf)
     }
 
-    // 本方法代码由AI完成
     fn read_dir(&self, path : &str) -> VfsResult<Vec<VfsDirEntry>> {
         let abs = normalize_absolute_path(path)?;
         let virtual_directory = special_dev_directory_exists(abs.as_str());
@@ -139,7 +134,6 @@ impl SingleRootReadView for FsBridge {
         Ok(entries)
     }
 
-    // 本方法代码由AI完成
     fn boot_dump_all_paths(&self) {
         // bring-up 单 RW 根卷：启动树打印仍可由 fs 层自检触发。
     }

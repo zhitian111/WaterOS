@@ -1,8 +1,7 @@
 //! 虚拟文件系统 **聚合 crate**：[`api`] 定义基本能力，[`active_impl`] 选择后端，
-//! [`root`] / [`mount`] / [`self_test`] 将能力组合为对外稳定接口。
+//! [`root`] / [`mount`] / `self_test` 将能力组合为对外稳定接口。
 
 #![no_std]
-#![allow(static_mut_refs)]
 
 extern crate alloc;
 
@@ -23,6 +22,7 @@ pub use api_v0::*;
 
 /// `/proc/<pid>/ns/<type>` 是 Linux 的 magic link：`readlink` 返回
 /// `type:[inode]`，但路径解析不能把该文本当作普通文件名继续跟随。
+#[cfg(feature = "bridge-fs-api")]
 fn is_proc_namespace_magic_link(path : &str, target : &str) -> bool {
     let mut components = path.rsplit('/').filter(|part| !part.is_empty());
     let Some(namespace) = components.next() else { return false; };
@@ -460,7 +460,7 @@ pub fn is_mount_point(mount_point: &str) -> bool {
     impl_fs_bridge::is_mount_point(mount_point)
 }
 
-/// 卸载 `mount_point`；`detach` 为 true 时接受 lazy umount（`MNT_DETACH`）。
+/// 卸载挂载点。当前普通卸载和 MNT_DETACH 都只移除匹配项，不检查打开句柄。
 #[cfg(feature = "bridge-fs-api")]
 pub fn unmount_at(mount_point: &str, detach: bool) -> VfsResult<()> {
     impl_fs_bridge::unmount_at(mount_point, detach)
@@ -472,7 +472,7 @@ pub fn mount_securityfs_at(mount_point: &str) -> VfsResult<()> {
     impl_fs_bridge::mount_securityfs_at(mount_point)
 }
 
-/// bind 挂载：`target` 成为 `source` 路径的别名。
+/// 使 target 成为 source 的别名。并发修改同一挂载表导致快照过期时返回 Busy。
 #[cfg(feature = "bridge-fs-api")]
 pub fn mount_bind_at(source: &str, target: &str, recursive: bool) -> VfsResult<()> {
     impl_fs_bridge::mount_bind_at(source, target, recursive)
@@ -597,22 +597,15 @@ pub mod root;
 /// RW 挂载会话。
 pub mod mount;
 
-/// 模块自检：组合挂载与只读读回等（warn 不 panic）。
-pub mod self_test;
+#[cfg(all(feature = "self_test", feature = "bridge-fs-api"))]
+#[path = "self_test.rs"]
+mod file_checks;
 
-pub fn test() {
-    api_v0::test();
-    #[cfg(feature = "bridge-fs-api")]
-    impl_fs_bridge::test();
-    #[cfg(feature = "impl-fd-session")]
-    {
-        fd::self_test();
-        cwd::self_test();
-    }
-    self_test::run();
-}
+// 保留统一入口的兼容名称，避免通配再导出只运行 api_v0::test。
+#[cfg(feature = "self_test")]
+pub use self_test as test;
 
-/// VFS 组件统一内核态自检入口；测试完成后由各测试项清理临时文件和句柄。
+/// 仅在启动用户态前执行。文件测试要求根槽为空，退出时恢复为空。
 #[cfg(feature = "self_test")]
 pub fn self_test() {
     log::info!("[vfs] self_test begin");
@@ -620,7 +613,11 @@ pub fn self_test() {
     #[cfg(feature = "bridge-fs-api")]
     impl_fs_bridge::self_test();
     #[cfg(feature = "impl-fd-session")]
-    fd::self_test();
-    self_test::run();
+    {
+        fd::self_test();
+        cwd::self_test();
+    }
+    #[cfg(feature = "bridge-fs-api")]
+    file_checks::run();
     log::info!("[vfs] self_test complete; temporary VFS resources were reclaimed");
 }

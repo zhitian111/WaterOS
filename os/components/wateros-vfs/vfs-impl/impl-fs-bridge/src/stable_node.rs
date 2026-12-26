@@ -318,7 +318,6 @@ pub(crate) fn prepare_unlink_detach(path : &str) -> VfsResult<Option<PendingUnli
     Ok(Some(PendingUnlinkDetach { key, state, data : Some(data) }))
 }
 
-// 本方法代码由AI完成
 fn check_detached_len(len : usize) -> VfsResult<()> {
     if len > DETACHED_DATA_MAX {
         log::warn!("[paged_handle] detached buffer cap exceeded len={} max={}",
@@ -329,7 +328,6 @@ fn check_detached_len(len : usize) -> VfsResult<()> {
     Ok(())
 }
 
-// 本方法代码由AI完成
 pub(crate) fn grow_detached_data(buf : &mut Vec<u8>, new_len : usize) -> VfsResult<()> {
     check_detached_len(new_len)?;
     if buf.len() < new_len {

@@ -13,20 +13,7 @@ pub fn mount_ext4_block_at(mount_point : &str, block_dev : &str, readonly : bool
     }
 }
 
-/// 挂载点须为已存在目录（支持 tmpfs 等辅助卷下的路径）。
-// 本方法代码由AI完成
-#[allow(dead_code)]
-pub(crate) fn assert_mount_point_directory(path : &str) -> VfsResult<()> {
-    let bridge = FsBridge;
-    let meta = bridge.metadata(path)?;
-    if meta.node_type != VfsNodeType::Directory {
-        return Err(VfsError::NotAFile);
-    }
-    Ok(())
-}
-
 /// 挂载内存 tmpfs 到 `mount_point`。
-// 本方法代码由AI完成
 pub fn mount_tmpfs_at(mount_point : &str) -> VfsResult<()> {
     mount_table::mount_tmpfs_at(mount_point)
 }
@@ -42,29 +29,24 @@ pub fn mount_bootstrap_tmpfs_at(mount_point : &str) -> VfsResult<()> {
 }
 
 /// 挂载 cgroup v1/v2 到 `mount_point`。
-// 本方法代码由AI完成
 pub fn mount_cgroup_at(mount_point : &str, v2 : bool, options : &str) -> VfsResult<()> {
     mount_table::mount_cgroup_at(mount_point, v2, options)
 }
 
 /// 查询路径所在辅助卷的 `statfs` 文件系统 magic。
-// 本方法代码由AI完成
 pub fn mount_statfs_magic(path : &str) -> Option<isize> { mount_table::mount_statfs_magic(path) }
 
 /// 将 `mount_point` 上已挂载的辅助卷重载为只读。
-// 本方法代码由AI完成
 pub fn remount_readonly_at(mount_point : &str) -> VfsResult<()> {
     mount_table::remount_aux_readonly(mount_point)
 }
 
 /// 卸载 `mount_point` 上的辅助卷。
-// 本方法代码由AI完成
 pub fn unmount_at(mount_point : &str, detach : bool) -> VfsResult<()> {
     mount_table::unmount_aux_at(mount_point, detach)
 }
 
 /// 在 ext4 根卷上创建 `/proc` 挂载点目录（已存在则忽略）。
-// 本方法代码由AI完成
 pub fn ensure_proc_mount_point() -> VfsResult<()> {
     let path = "/proc";
     let bridge = FsBridge;
@@ -85,7 +67,6 @@ pub fn ensure_sys_mount_point() -> VfsResult<()> {
 }
 
 /// 将 procfs 挂到 `mount_point`（须先 [`ensure_proc_mount_point`]）。
-// 本方法代码由AI完成
 pub fn mount_procfs_at(mount_point : &str) -> VfsResult<()> {
     mount_table::mount_aux_proc_at(mount_point)
 }
@@ -95,24 +76,20 @@ pub fn mount_sysfs_at(mount_point : &str) -> VfsResult<()> {
     mount_table::mount_aux_sys_at(mount_point)
 }
 
-// 本方法代码由AI完成
 pub fn mount_securityfs_at(mount_point : &str) -> VfsResult<()> {
     mount_table::mount_securityfs_at(mount_point)
 }
 
-// 本方法代码由AI完成
 pub fn mount_bind_at(source : &str, target : &str, recursive : bool) -> VfsResult<()> {
     mount_table::mount_bind_at(source, target, recursive)
 }
 
-// 本方法代码由AI完成
 pub fn move_mount_at(source : &str, target : &str) -> VfsResult<()> {
     mount_table::move_mount_at(source, target)
 }
 
 pub use mount_table::{MountPropagation, switch_root};
 
-// 本方法代码由AI完成
 pub fn set_mount_propagation(mount_point : &str,
                              propagation : MountPropagation,
                              recursive : bool)
@@ -131,7 +108,6 @@ pub use mount_table::{
 };
 
 /// 删除绝对路径（经挂载表路由）。
-// 本方法代码由AI完成
 pub fn unlink_path(path : &str, remove_dir : bool) -> VfsResult<()> {
     mount_table::assert_path_writable(path)?;
     let pending_detach = if remove_dir {
@@ -188,7 +164,6 @@ pub(crate) fn flush_all_pages() -> VfsResult<()> {
 /// 先把所有脏页写回根卷，再重建空缓存：既避免长跑后 `files`/LRU 饱和推高内核堆，
 /// 也消除历史文件页在饱和时被逐页驱逐、对 ext4 发起越过 EOF 写的隐患。
 /// 仅应在已无活跃用户 fd 持有脏页的安全点调用。
-// 本方法代码由AI完成
 pub fn reset_file_page_cache() -> VfsResult<()> {
     let mount_gen = fs::rootfs::active_impl::mount_generation();
     sync_file_page_cache()?;
@@ -197,7 +172,6 @@ pub fn reset_file_page_cache() -> VfsResult<()> {
 }
 
 /// 创建目录（经挂载表路由）。
-// 本方法代码由AI完成
 pub fn mkdir_path(path : &str, mode : u32) -> VfsResult<()> {
     let normalized = normalize_absolute_path(path)?;
     if normalized.as_str() == "/" {
@@ -210,7 +184,6 @@ pub fn mkdir_path(path : &str, mode : u32) -> VfsResult<()> {
 }
 
 /// 创建符号链接（经挂载表路由）。
-// 本方法代码由AI完成
 pub fn symlink_path(link_path : &str, target : &str) -> VfsResult<()> {
     let normalized = normalize_absolute_path(link_path)?;
     if normalized.as_str() == "/" {
@@ -223,7 +196,6 @@ pub fn symlink_path(link_path : &str, target : &str) -> VfsResult<()> {
 }
 
 /// 创建硬链接（经挂载表路由）。
-// 本方法代码由AI完成
 pub fn hardlink_path(existing_path : &str, new_path : &str) -> VfsResult<()> {
     let existing = normalize_absolute_path(existing_path)?;
     let new = normalize_absolute_path(new_path)?;
@@ -243,7 +215,6 @@ pub fn hardlink_path(existing_path : &str, new_path : &str) -> VfsResult<()> {
 }
 
 /// 读取符号链接目标（经挂载表路由）。
-// 本方法代码由AI完成
 pub fn read_symlink_path(path : &str) -> VfsResult<Vec<u8>> {
     let abs = normalize_absolute_path(path)?;
     if char_dev_exists(abs.as_str()) || special_dev_directory_exists(abs.as_str()) {
@@ -271,7 +242,6 @@ pub fn read_symlink_path(path : &str) -> VfsResult<Vec<u8>> {
 pub fn metadata_path(path : &str) -> VfsResult<VfsMetadata> { FsBridge.metadata(path) }
 
 /// 截断普通文件（经挂载表路由）；同步失效页缓存。
-// 本方法代码由AI完成
 pub fn truncate_path(path : &str, len : u64) -> VfsResult<()> {
     let normalized = normalize_absolute_path(path)?;
     if char_dev_exists(normalized.as_str()) {
@@ -292,7 +262,6 @@ pub fn truncate_path(path : &str, len : u64) -> VfsResult<()> {
 }
 
 /// 修改路径权限（经挂载表路由）。
-// 本方法代码由AI完成
 pub fn chmod_path(path : &str, mode : u32) -> VfsResult<()> {
     let normalized = normalize_absolute_path(path)?;
     if char_dev_exists(normalized.as_str()) {
@@ -305,7 +274,6 @@ pub fn chmod_path(path : &str, mode : u32) -> VfsResult<()> {
 }
 
 /// 修改路径 uid/gid（经挂载表路由）。
-// 本方法代码由AI完成
 pub fn chown_path(path : &str, uid : Option<u32>, gid : Option<u32>) -> VfsResult<()> {
     let normalized = normalize_absolute_path(path)?;
     if char_dev_exists(normalized.as_str()) {
@@ -322,19 +290,15 @@ pub fn chown_path(path : &str, uid : Option<u32>, gid : Option<u32>) -> VfsResul
     sess.chown(rel.as_str(), uid, gid)
 }
 
-// 本变量代码由AI完成
 const CGROUP_SUPER_MAGIC : isize = 0x0027_E0EB;
-// 本变量代码由AI完成
 const CGROUP2_SUPER_MAGIC : isize = 0x6367_7270;
 
-// 本方法代码由AI完成
 fn path_on_cgroup_fs(path : &str) -> bool {
     matches!(mount_table::mount_statfs_magic(path),
              Some(CGROUP_SUPER_MAGIC) | Some(CGROUP2_SUPER_MAGIC))
 }
 
 /// cgroupfs 扩展属性命名规则（LTP cgroup_xattr）。
-// 本方法代码由AI完成
 pub fn validate_xattr_name(path : &str, name : &str) -> VfsResult<()> {
     if name.is_empty() || name.len() > 255 {
         return Err(VfsError::InvalidPath);
@@ -357,13 +321,11 @@ pub fn validate_xattr_name(path : &str, name : &str) -> VfsResult<()> {
     Ok(())
 }
 
-// 本方法代码由AI完成
 fn xattr_route(path : &str) -> VfsResult<(SharedRwFs, String)> {
     mount_table::assert_path_writable(path)?;
     fs_and_rel_rw(path)
 }
 
-// 本方法代码由AI完成
 fn map_xattr_get_err(err : VfsError) -> VfsError {
     match err {
         VfsError::InvalidPath => VfsError::NotFound,
@@ -372,7 +334,6 @@ fn map_xattr_get_err(err : VfsError) -> VfsError {
 }
 
 /// 设置路径扩展属性。
-// 本方法代码由AI完成
 pub fn setxattr_path(path : &str, name : &str, value : &[u8]) -> VfsResult<()> {
     validate_xattr_name(path, name)?;
     let normalized = normalize_absolute_path(path)?;
@@ -385,7 +346,6 @@ pub fn setxattr_path(path : &str, name : &str, value : &[u8]) -> VfsResult<()> {
 }
 
 /// 读取路径扩展属性。
-// 本方法代码由AI完成
 pub fn getxattr_path(path : &str, name : &str, buf : &mut [u8]) -> VfsResult<usize> {
     validate_xattr_name(path, name)?;
     let normalized = normalize_absolute_path(path)?;
@@ -399,7 +359,6 @@ pub fn getxattr_path(path : &str, name : &str, buf : &mut [u8]) -> VfsResult<usi
 }
 
 /// 列出路径扩展属性名。
-// 本方法代码由AI完成
 pub fn listxattr_path(path : &str, buf : &mut [u8]) -> VfsResult<usize> {
     let normalized = normalize_absolute_path(path)?;
     if char_dev_exists(normalized.as_str()) {
@@ -411,7 +370,6 @@ pub fn listxattr_path(path : &str, buf : &mut [u8]) -> VfsResult<usize> {
 }
 
 /// 删除路径扩展属性。
-// 本方法代码由AI完成
 pub fn removexattr_path(path : &str, name : &str) -> VfsResult<()> {
     validate_xattr_name(path, name)?;
     let normalized = normalize_absolute_path(path)?;
@@ -424,7 +382,6 @@ pub fn removexattr_path(path : &str, name : &str) -> VfsResult<()> {
         .map_err(map_xattr_get_err)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn replace_file_contents(path : &str, data : &[u8]) -> VfsResult<()> {
     mount_table::assert_path_writable(path)?;
     let (fs, rel) = fs_and_rel_rw(path)?;
@@ -433,7 +390,6 @@ pub(crate) fn replace_file_contents(path : &str, data : &[u8]) -> VfsResult<()> 
 }
 
 /// 覆盖绝对路径文件：优先原地 truncate+写入；失败时再 unlink 重建，并驱逐页缓存。
-// 本方法代码由AI完成
 pub fn overwrite_file_at(path : &str, data : &[u8]) -> VfsResult<()> {
     match replace_file_contents(path, data) {
         Ok(()) => {}
@@ -453,7 +409,6 @@ pub fn overwrite_file_at(path : &str, data : &[u8]) -> VfsResult<()> {
 }
 
 /// 在绝对路径创建 AF_UNIX 套接字节点（`S_IFSOCK`）。
-// 本方法代码由AI完成
 pub fn mknod_socket_at(path : &str) -> VfsResult<()> {
     mount_table::assert_path_writable(path)?;
     let (fs, rel) = fs_and_rel_rw(path)?;
@@ -462,7 +417,6 @@ pub fn mknod_socket_at(path : &str) -> VfsResult<()> {
 }
 
 /// 在绝对路径创建普通/特殊节点（`mknodat(2)`）。
-// 本方法代码由AI完成
 pub fn mknod_path(path : &str, mode : u32, rdev : u32) -> VfsResult<()> {
     mount_table::assert_path_writable(path)?;
     let (fs, rel) = fs_and_rel_rw(path)?;
@@ -471,7 +425,6 @@ pub fn mknod_path(path : &str, mode : u32, rdev : u32) -> VfsResult<()> {
 }
 
 /// 重命名绝对路径（经挂载表路由；要求 old/new 落在同一 RW 卷）。
-// 本方法代码由AI完成
 pub fn rename_path(old_path : &str, new_path : &str) -> VfsResult<()> {
     let old_path = normalize_absolute_path(old_path)?;
     let new_path = normalize_absolute_path(new_path)?;
@@ -564,7 +517,6 @@ fn unused_rename_temp_path(target : &str) -> VfsResult<String> {
 }
 
 /// 与只读根句柄分离的可写挂载会话。
-// 本结构代码由AI完成
 pub struct MountedRwSession {
     pub(crate) inner : SharedRwFs,
 }

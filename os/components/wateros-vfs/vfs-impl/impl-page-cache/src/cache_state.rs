@@ -2,7 +2,6 @@
 
 use super::*;
 
-// 本结构代码由AI完成
 /// 一个固定大小缓存槽的元数据；实际页内容存放在 [`GlobalCacheState::data`] 中。
 pub(crate) struct PageFrame {
     /// 已装入页的文件键和页号；`None` 表示该槽尚未分配或已脱离缓存。
@@ -31,7 +30,6 @@ pub(crate) enum LruClass {
     Dirty,
 }
 
-// 本结构代码由AI完成
 /// 全局缓存的所有可变状态，必须由外层 `state` 互斥锁独占访问。
 pub(crate) struct GlobalCacheState {
     /// 槽位总数；同时也是 `frames` 和空闲下标的最大长度。
@@ -57,7 +55,6 @@ pub(crate) struct GlobalCacheState {
 }
 
 impl GlobalCacheState {
-// 本方法代码由AI完成
     /// 以配置的容量创建空缓存。容量为零时所有缺页都由上层绕过缓存处理。
     pub(crate) fn new() -> Self { Self::with_capacity(FILE_PAGE_CACHE_CAPACITY) }
 
@@ -222,7 +219,6 @@ impl GlobalCacheState {
         self.set_lru_tail(class, Some(idx));
     }
 
-// 本方法代码由AI完成
     /// 将命中的页移动到相应 LRU 尾端，使前端始终是最久未使用页。
     pub(crate) fn touch_lru(&mut self, idx : usize) {
         let class = if self.frames[idx].dirty {
@@ -247,7 +243,6 @@ impl GlobalCacheState {
         head
     }
 
-// 本方法代码由AI完成
     /// 取得可安装页的槽位，优先空闲槽、其次干净 LRU、最后脏 LRU。
     ///
     /// 返回脏槽后，调用者必须先按版本协议在锁外写回其旧内容，才可复用该槽。
@@ -268,7 +263,6 @@ impl GlobalCacheState {
         None
     }
 
-// 本方法代码由AI完成
     /// 从缓存索引和 LRU 脱离槽，并在旧页为脏页时复制出写回所需的数据与版本号。
     ///
     /// 复制使后续 I/O 可在释放 `state` 锁后进行；返回 `None` 不代表原槽无效，而是表示无需写回。
@@ -330,7 +324,6 @@ impl GlobalCacheState {
         }
     }
 
-// 本方法代码由AI完成
     /// 将未绑定且不在 LRU 中的槽归还空闲栈；重复归还会被显式抑制。
     pub(crate) fn return_detached_slot(&mut self, idx : usize) {
         if self.frames[idx].key.is_none() &&
@@ -344,7 +337,6 @@ impl GlobalCacheState {
 
     /// 原地清空所有帧元数据并复用已分配的页帧内存（不释放/重分配 16MiB 帧池）。
     /// 供挂载代次切换时调用，避免每次 mount/umount 都重建整个缓存导致内核堆碎片化。
-// 本方法代码由AI完成
     pub(crate) fn clear_in_place(&mut self) {
         for frame in self.frames
                          .iter_mut()

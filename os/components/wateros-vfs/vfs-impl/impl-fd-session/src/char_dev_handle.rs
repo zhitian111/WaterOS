@@ -1,5 +1,4 @@
 //! 字符设备 [`VfsIoHandle`]：包装 [`SharedCharacterDevice`]。
-//! 本模块代码由AI完成
 
 extern crate alloc;
 
@@ -17,7 +16,6 @@ use driver_character_api_v0::{
 };
 use tty::{self, TtyPreparedRead, TtyReadReservation};
 
-// 本方法代码由AI完成
 fn map_driver_err(e: DriverError) -> VfsError {
     match e {
         DriverError::Unsupported => VfsError::Unsupported,
@@ -27,7 +25,6 @@ fn map_driver_err(e: DriverError) -> VfsError {
     }
 }
 
-// 本方法代码由AI完成
 fn char_metadata(mode: u16, inode: u64) -> VfsMetadata {
     VfsMetadata {
         node_type: VfsNodeType::Special,
@@ -43,7 +40,6 @@ fn char_metadata(mode: u16, inode: u64) -> VfsMetadata {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn path_inode(path: &str) -> u64 {
     let mut hash = 0xCBF2_9CE4_8422_2325u64;
     for byte in path.as_bytes() {
@@ -54,7 +50,6 @@ pub(crate) fn path_inode(path: &str) -> u64 {
 }
 
 /// 已打开的字符设备句柄。
-// 本结构代码由AI完成
 pub struct CharDevHandle {
     device: SharedCharacterDevice,
     read_eof: bool,
@@ -69,7 +64,6 @@ pub struct CharDevHandle {
 }
 
 impl CharDevHandle {
-// 本方法代码由AI完成
     pub fn new(device: SharedCharacterDevice, input: bool) -> Self {
         Self {
             device,
@@ -85,7 +79,6 @@ impl CharDevHandle {
         }
     }
 
-// 本方法代码由AI完成
     pub fn new_rtc(device: SharedCharacterDevice) -> Self {
         Self {
             device,
@@ -101,7 +94,6 @@ impl CharDevHandle {
         }
     }
 
-// 本方法代码由AI完成
     pub fn from_devfs_path(device: SharedCharacterDevice, path: &str, accmode: u32) -> Self {
         if path == "/dev/null" {
             Self {
@@ -130,21 +122,16 @@ impl CharDevHandle {
         }
     }
 
-// 本方法代码由AI完成
     pub fn new_stdin(device: SharedCharacterDevice) -> Self {
         Self::new(device, true)
     }
 
-// 本方法代码由AI完成
     pub fn new_stdout(device: SharedCharacterDevice) -> Self {
         Self::new(device, false)
     }
 }
 
-// 本方法代码由AI完成
 fn serial_poll_revents(device: &SharedCharacterDevice, events: i16) -> VfsResult<i16> {
-// 本变量代码由AI完成
-// 本变量代码由AI完成
     const POLLOUT: i16 = 0x004;
     let mut guard = device.lock();
     let mut revents = guard.poll_revents(events).map_err(map_driver_err)?;
@@ -310,6 +297,7 @@ impl Drop for TtyVfsReadLease {
     }
 }
 
+#[cfg(feature = "self_test")]
 pub(crate) fn read_lease_self_test() {
     tty::configure(tty::ConsoleTtyMode::Fixture);
     let TtyPreparedRead::Data(read) = tty::prepare_read(3) else {
@@ -332,7 +320,6 @@ impl VfsIoHandle for CharDevHandle {
         }))
     }
 
-// 本方法代码由AI完成
     fn read(&mut self, buf: &mut [u8]) -> VfsResult<usize> {
         let prepared = self.prepare_read(buf.len())?;
         let lease = prepared.acquire()?;
@@ -344,7 +331,6 @@ impl VfsIoHandle for CharDevHandle {
         }
     }
 
-// 本方法代码由AI完成
     fn write(&mut self, buf: &[u8]) -> VfsResult<usize> {
         if self.tty_output {
             let output = tty::transform_output(buf);
@@ -355,16 +341,13 @@ impl VfsIoHandle for CharDevHandle {
         guard.write(buf).map_err(map_driver_err)
     }
 
-// 本方法代码由AI完成
     fn poll_revents(&mut self, events: i16) -> VfsResult<i16> {
         if self.rtc {
             let mut guard = self.device.lock();
             return guard.poll_revents(events).map_err(map_driver_err);
         }
         if self.read_eof {
-// 本变量代码由AI完成
             const POLLIN: i16 = 0x001;
-// 本变量代码由AI完成
             const POLLOUT: i16 = 0x004;
             let mut revents = 0i16;
             if events & POLLIN != 0 {
@@ -390,7 +373,6 @@ impl VfsIoHandle for CharDevHandle {
         serial_poll_revents(&self.device, events)
     }
 
-// 本方法代码由AI完成
     fn poll_wait_for_ticks(
         &mut self,
         events: i16,
@@ -400,7 +382,6 @@ impl VfsIoHandle for CharDevHandle {
         if self.rtc || self.read_eof {
             return Err(VfsError::Unsupported);
         }
-// 本变量代码由AI完成
         const POLLIN: i16 = 0x001;
         if events & POLLIN == 0 {
             return Err(VfsError::Unsupported);
@@ -431,7 +412,6 @@ impl VfsIoHandle for CharDevHandle {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn ioctl(&mut self, request: usize, arg: usize) -> VfsResult<isize> {
         if !self.rtc {
             return Err(VfsError::Unsupported);
@@ -448,12 +428,10 @@ impl VfsIoHandle for CharDevHandle {
         self.tty
     }
 
-// 本方法代码由AI完成
     fn metadata(&self) -> VfsResult<VfsMetadata> {
         Ok(char_metadata(self.mode, self.inode))
     }
 
-// 本方法代码由AI完成
     fn duplicate(&self) -> VfsResult<Box<dyn VfsIoHandle>> {
         Ok(Box::new(Self {
             device: self.device.clone(),
@@ -469,7 +447,6 @@ impl VfsIoHandle for CharDevHandle {
         }))
     }
 
-// 本方法代码由AI完成
     fn open_status_flags(&self) -> u32 {
         if self.nonblocking.load(Ordering::Acquire) {
             0o0004000
@@ -480,7 +457,6 @@ impl VfsIoHandle for CharDevHandle {
 
     fn open_accmode(&self) -> u32 { self.accmode }
 
-// 本方法代码由AI完成
     fn set_open_status_flags(&mut self, flags: u32) -> VfsResult<()> {
         self.nonblocking.store(flags & 0o0004000 != 0, Ordering::Release);
         Ok(())
@@ -492,7 +468,6 @@ pub fn is_rtc_dev_path(path: &str) -> bool {
     matches!(path, "/dev/misc/rtc" | "/dev/rtc0" | "/dev/rtc")
 }
 
-// 本方法代码由AI完成
 fn mode_for_devfs_path(path: &str) -> u16 {
     if path == "/dev/null" {
         0o20666
@@ -508,7 +483,6 @@ fn mode_for_devfs_path(path: &str) -> u16 {
 }
 
 /// 未打开 fd 时按 devfs 路径返回字符设备元数据（`fstatat` / `faccessat`）。
-// 本方法代码由AI完成
 pub fn metadata_for_devfs_path(path: &str) -> VfsMetadata {
     char_metadata(mode_for_devfs_path(path), path_inode(path))
 }
