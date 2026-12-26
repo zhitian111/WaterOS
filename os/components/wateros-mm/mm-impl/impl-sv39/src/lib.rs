@@ -20,11 +20,26 @@ mod asid;
 mod pagetable;
 
 mod kernel_elf;
-mod kernel_executable;
 mod kernel_global;
-pub mod user_access;
-pub mod user_aspace;
-mod user_heap_mmap;
+/// 选定当前 ISA 的页表后端。所有句柄与用户拷贝遵守同一套生命周期规则。
+pub type UserAddressSpace = impl_common::UserAddressSpaceCell<pagetable::Sv39PageTable>;
+pub type ActiveAddressSpace = pagetable::Sv39AddressSpace;
+pub mod user_access {
+    use crate::pagetable::Sv39PageTable;
+    pub use impl_common::user_access::UserVirtProbe;
+    pub type Sv39UserMemoryOps = impl_common::user_access::UserMemory<Sv39PageTable>;
+
+    pub fn debug_probe_user_virt(handle : usize,
+                                 va : api_v0::addr::VirtAddr)
+                                 -> api_v0::error::MmResult<UserVirtProbe> {
+        impl_common::user_access::debug_probe_user_virt::<Sv39PageTable>(handle, va)
+    }
+
+    pub fn test_copy_to_user_progress() {
+        impl_common::user_access::test_copy_to_user_progress::<Sv39PageTable>()
+    }
+}
+
 
 use pagetable::{VmaBacking, VmaSharing};
 
@@ -108,14 +123,13 @@ pub fn test_with_range(start_ppn : PhysPageNum, end_ppn : PhysPageNum) {
     let lazy_start = lazy_vpn.start_addr();
     let lazy_end = VirtPageNum(lazy_vpn.0 + 1).start_addr();
     aspace.register_demand_vma(lazy_start,
-                                  lazy_end,
-                                  PagePerm::R | PagePerm::U,
-                                  VmaSharing::Private,
-                                  0,
-                                  0,
-                                  VmaBacking::File {
-                                      loader : Some(Box::new(WritableFaultTestLoader)),
-                                  })
+                               lazy_end,
+                               PagePerm::R | PagePerm::U,
+                               VmaSharing::Private,
+                               0,
+                               0,
+                               VmaBacking::File { loader:
+                                                      Some(Box::new(WritableFaultTestLoader)) })
           .expect("register lazy page");
     let lazy_changed = MmapOps::mprotect(&mut aspace,
                                          lazy_start,
@@ -156,66 +170,24 @@ pub fn self_test() {
 /// 内核全局页表与用户 ELF 装载（QEMU RISC-V bring-up）；由 `wateros-mm` 聚合为
 /// `mm::kernel_mm`。
 pub mod kernel_mm_impl {
+    pub use crate::kernel_elf::load_program_from_path;
     pub use crate::kernel_elf::{from_elf_bytes, from_elf_path, read_path_bytes};
-    pub use crate::kernel_executable::load_program_from_path;
     pub use crate::kernel_global::{
         ensure_user_execute_for_kernel_va, init, kernel_satp, map_anon_range_user,
         map_identity_range_user,
     };
-    pub use crate::user_aspace::handle_tlb_shootdown_ipi;
+    pub use impl_common::handle_tlb_shootdown_ipi;
 
-    /// 基于父地址空间创建独立子地址空间：分配新页表树并逐帧复制所有带 `U`
-    /// 权限的用户页。
-    ///
-    /// `parent_aspace_ptr` 来自 `LoadedElf::user_aspace_ptr` /
-    /// `UserTask::user_aspace_ptr()`， 即 `Sv39AddressSpace` 的泄漏裸指针。
-    ///
-    /// 返回 `(子地址空间裸指针, 子 satp 编码值)`；`parent_aspace_ptr == 0`
-    /// 时返回 [`api_v0::error::MmError::InvalidAddress`]。
-    pub fn fork_user_aspace(parent_aspace_ptr : usize) -> api_v0::error::MmResult<(usize, usize)> {
-        use api_v0::address_space::AddressSpaceOps;
-        use api_v0::error::MmError;
-
-        if parent_aspace_ptr == 0 {
-            return Err(MmError::InvalidAddress);
-        }
-        let (child, satp) = crate::user_aspace::with_user_aspace_mut_and_flush(parent_aspace_ptr,
-                                                                               |parent| {
-                                                                                   let child = parent.fork_cow()?;
-                                                                                   let satp = child.satp_value();
-                                                                                   Ok((child, satp))
-                                                                               })?;
-        Ok((crate::user_aspace::into_handle(child), satp))
+    /// 创建 COW 子空间，返回子句柄和地址空间 token。
+    pub fn fork_user_aspace(handle : usize) -> api_v0::error::MmResult<(usize, usize)> {
+        crate::UserAddressSpace::fork_user_aspace(handle)
     }
 
-    pub fn handle_cow_fault(parent_aspace_ptr : usize,
-                            fault_addr : usize)
-                            -> api_v0::error::MmResult<bool> {
-        use api_v0::addr::VirtAddr;
-        use api_v0::address_space::AddressSpaceOps;
-        use api_v0::error::MmError;
-
-        if parent_aspace_ptr == 0 {
-            return Err(MmError::InvalidAddress);
-        }
-        crate::user_aspace::with_user_aspace_mut_and_page_flush(
-                                                                parent_aspace_ptr,
-                                                                fault_addr,
-                                                                |aspace| {
-                                                                    let changed = aspace.handle_cow_fault_no_flush(VirtAddr(fault_addr))?;
-                                                                    // 如果同级 CPU 已解决此 COW 页，PTE 虽已可写，但当前 hart 可能仍因旧只读 TLB 项
-                                                                    // 触发 trap。将其视为已处理；外层包装器会始终执行所需的本地页失效。
-                                                                    let stale_writable = !changed &&
-                    aspace.leaf_page_perm(VirtAddr(fault_addr).floor_page())?
-                          .is_some_and(|perm| perm.user() && perm.writable());
-                                                                    Ok((changed || stale_writable,
-                                                                        changed))
-                                                                },
-        )
+    /// 处理用户 COW 写故障并刷新可能过期的本地转换。
+    pub fn handle_cow_fault(handle : usize, addr : usize) -> api_v0::error::MmResult<bool> {
+        crate::UserAddressSpace::handle_cow_fault(handle, addr)
     }
 
-    /// 销毁用户地址空间：递归释放所有用户页帧和页表帧。
-    ///
-    /// `aspace_ptr` 来自 `LoadedElf::user_aspace_ptr`，调用后指针失效。
-    pub fn drop_user_aspace(aspace_ptr : usize) { crate::user_aspace::destroy(aspace_ptr); }
+    /// 在任务退出后销毁用户空间。无效和已销毁的句柄不会重复释放页表。
+    pub fn drop_user_aspace(handle : usize) { crate::UserAddressSpace::destroy(handle) }
 }

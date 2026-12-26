@@ -19,3 +19,4 @@ python3 scripts/testing/kernel_design_smoke.py --arch la --case fd --smp 2
 
 `lifecycle` 验证失败回滚、线程创建和 join、私有 fork、共享 VM 和信号处理器、unshare、SysV SHM 和 SEM_UNDO。
 `credentials` 在子进程中验证身份变更、附加组、能力裁剪、信号量访问和资源上限。
+`mm` 检查静态 ELF、跨页复制、COW、共享映射、页保护、驻留和丢弃。

@@ -8,7 +8,7 @@
 
 `wateros-mm` 是 WaterOS 的物理帧和虚拟地址空间聚合层。它拥有 4 KiB 页粒度的地址/权限契约、全局物理帧池、内核恒等映射、用户页表及其 VMA 和 TLB 一致性机制；它不拥有任务调度、陷入分发、用户 ABI 的 `-errno` 转换、文件描述符或设备发现。任务组件保存每个任务的用户地址空间句柄并在切换时通知 CPU 使用状态；syscall 组件把 `mmap`、`brk` 与用户拷贝请求转换为本组件 API；平台组件负责实际的地址空间激活、TLB 刷新和 IPI 投递。
 
-当前聚合 crate 的稳定边界是 `mm-api/api-v0` 及 `src/lib.rs` 的再导出。Sv39 和 LoongArch64 的 PTE 格式、页表 walk 与地址空间存储都保持在各 `impl-*` crate 内，不能通过 `mm_impl` 整包访问（`src/lib.rs`）。
+当前聚合 crate 的稳定边界是 `mm-api/api-v0` 及 `src/lib.rs` 的再导出。[公共实现](mm-impl/common/README.md) 用 `AddressSpace<P>` 持有虚拟布局、VMA 和一个架构页表。Sv39 和 LoongArch64 分别实现 `PageTable` 和 `ElfTarget`，这两个 trait 仅用于 MM 内部协作。
 
 ## 定位和配置边界
 
@@ -21,12 +21,15 @@
 
 | 职责 | 位置 | 当前代码中的边界 |
 | --- | --- | --- |
-| 聚合、实现选择和统一初始化 | `src/lib.rs`、`src/kernel_mm.rs` | 再导出 `api`、帧分配器、活动 `user_aspace`；`init_after_boot` 转入活动架构的 `kernel_mm::init`。 |
+| 聚合、实现选择和统一初始化 | `src/lib.rs`、`src/kernel_mm.rs` | 再导出 `api`、帧分配器，由 `src/user_aspace.rs` 绑定活动用户地址空间；`init_after_boot` 转入活动架构的 `kernel_mm::init`。 |
 | 地址、权限和生命周期契约 | `mm-api/api-v0/src/{addr,perm,address_space,mmap,brk,user_access,user_aspace_lifecycle}.rs` | 定义 newtype、页权限、地址空间/mmap/brk/用户拷贝语义和 task 回调钩子，不编码 PTE。 |
 | 帧分配 | `mm-frame-alloctor/frame-alloctor-impl/impl-stack/src/lib.rs` | 全局栈式帧池、引用计数和保留区；聚合 crate 中的 `OwnedPhysPage` 管一页 RAII。 |
-| 统一 VMA 与按需映射机制 | `mm-impl/common/src/{vma,mapping,fault,cache,elf}.rs` | 唯一、以 `BTreeMap` 索引的有序 `VmaSet`，统一匿名/文件/堆/栈/SysV SHM/设备语义、ELF 页填充和只读页缓存辅助；不是稳定对外 API。 |
-| RISC-V 地址空间 | `mm-impl/impl-sv39/src/{pagetable,asid,kernel_global,kernel_elf,user_aspace,user_heap_mmap,user_access}.rs` | Sv39 三级页表、运行时 ASID 位宽、DTB 保留区和 `satp` 路径。 |
-| LoongArch 地址空间 | `mm-impl/impl-loongarch64/src/{pagetable,asid,kernel_global,kernel_elf,user_aspace,user_heap_mmap,user_access}.rs` | LoongArch64 三级页表、固定 10 位 ASID 和 `PGDL` token 路径。 |
+| 统一 VMA 与按需映射机制 | `mm-impl/common/src/{vma,mapping,fault,cache,layout,user_heap_mmap,advice}.rs` | 唯一、以 `BTreeMap` 索引的有序 `VmaSet`，统一匿名/文件/堆/栈/SysV SHM/设备语义、ELF 页填充和只读页缓存辅助；不是稳定对外 API。 |
+| 地址空间与 CPU 协作 | `mm-impl/common/src/{address_space,user_aspace,snapshot,tlb}.rs` | fork/销毁顺序、句柄锁、快照和远端 TLB 失效。 |
+| 用户内存访问 | `mm-impl/common/src/user_access.rs` | 按架构上界逐页校验，统一 copy、原子操作和 futex 的权限与物理页身份。 |
+| ELF 与脚本 | `mm-impl/common/src/elf/` | 路径及脚本解析、程序头、段映射、动态解释器、入口验证和用户栈。 |
+| RISC-V 地址空间 | `mm-impl/impl-sv39/src/{pagetable,asid,kernel_global,kernel_elf}.rs` | Sv39 三级页表、运行时 ASID 位宽、DTB 保留区和 `satp` 路径。 |
+| LoongArch 地址空间 | `mm-impl/impl-loongarch64/src/{pagetable,asid,kernel_global,kernel_elf}.rs` | LoongArch64 三级页表、固定 10 位 ASID 和 `PGDL` token 路径。 |
 
 ## 核心状态和所有权
 
@@ -36,8 +39,8 @@
 | `StackFrameAllocator` | `impl-stack` 的 `FRAME_ALLOCATOR: MaybeUninit<MultiprocessorSafeCell<_>>` | BSP 先构造，`FRAME_ALLOCATOR_READY` 以 Release/Acquire 发布；运行期经中断保护和单元锁访问 | 帧池为 `[start_ppn,end_ppn)`，保留区永不分配；`recycled` 与尚未使用的连续区共同构成空闲帧。 |
 | `allocated` 与 `ref_counts` | `StackFrameAllocator` 内的 `Vec<bool>` / `Vec<u32>` | 与分配器同锁 | 重复回收、未分配帧或保留帧被拒绝；引用减至零才进入 `recycled`。该早期栈式实现不提供完备的重复释放诊断保证。 |
 | `OwnedPhysPage` | 调用者栈上持有一个不可复制的 `PhysPageNum` | `alloc_zeroed` 分配且清零；`Drop` 调 `frame_dealloc_result` | 只能借出与 `self` 同寿命的一页切片，正常路径恰好归还一次（`mm-frame-alloctor/src/lib.rs`）。 |
-| 内核地址空间 | `KERNEL_ASPACE: BootOnceCell<KernelAddressSpaceCell>`，内部为 `MultiprocessorSafeCell` | `kernel_global::init` 只允许一次；RAM 上界用 `PHYS_RAM_END_EXCL` Release/Acquire 发布 | 页表根和中间页来自帧池；全局页表在运行期不销毁，LoongArch 路径明确以 `Box::leak` 保证 PGDL 不悬空。 |
-| 用户地址空间 | 各架构 `user_aspace` 将泄漏的地址空间对象登记为 `usize` 句柄 | `with_user_aspace_mut` 先验证句柄和 dropped 状态，再独占访问；task exit 通过 API 注册的释放钩子销毁 | 句柄为零或已销毁均为 `MmError::InvalidAddress`；销毁须递归回收用户映射、页表帧和 ASID。 |
+| 内核地址空间 | `KERNEL_ASPACE: BootOnceCell<KernelAddressSpaceCell>`，内部为 `MultiprocessorSafeCell` | `kernel_global::init` 只允许一次，RAM 上界传给帧池与内核映射初始化 | 页表根和中间页来自帧池；全局页表在运行期不销毁，LoongArch 路径明确以 `Box::leak` 保证 PGDL 不悬空。 |
+| 用户地址空间 | `common::UserAddressSpaceCell<P>` 将保留的控制块地址登记为 `usize` 句柄 | `with_user_aspace_mut` 先验证句柄和 dropped 状态，再独占访问；task exit 通过 API 注册的释放钩子销毁 | 句柄为零或已销毁均为 `MmError::InvalidAddress`；销毁须递归回收用户映射、页表帧和 ASID。 |
 | 页表、VMA 与 resident PTE | `Sv39AddressSpace` / `LoongArch64AddressSpace` 内部的单一 B-tree `VmaSet` 与页表 | 由用户地址空间锁串行；映射变更经带 flush 的包装器完成 | VMA 有序且全局无重叠，是区间语义唯一来源；PTE 只描述驻留/COW/硬件状态。SysV SHM/设备映射解除时只删除 PTE，不把外部页归入普通帧池。 |
 | ASID 与 TLB 使用者位图 | 每架构 `USER_ASIDS` 互斥分配器；地址空间记录 `tlb_cpus` | ASID 只能在可能缓存其翻译的 CPU 完成失效后释放；远端事务由 shootdown 锁串行 | ASID 0 保留给内核。Sv39 依据硬件 `ASIDLEN` 缩小可用空间，零位时退化为 ASID 0 和全量 fence；LoongArch 固定 10 位。 |
 
@@ -52,7 +55,7 @@ sequenceDiagram
     participant Boot as os/src/main.rs
     participant MM as mm::init_after_boot / kernel_mm::init
     participant KA as kernel_global::init
-    participant ELF as kernel_elf::from_elf_bytes
+    participant ELF as common::elf::from_elf_bytes
     participant Stack as prepare_elf_user_stack
     participant Task as wateros-task::spawn
     participant Arch as platform::arch::paging
@@ -98,7 +101,7 @@ flowchart TD
 
 `ActiveUserMemoryOps` 绑定当前用户地址空间句柄。读写可以跨页；写接口保留错误前的精确前缀，空输入不触碰用户地址。每页在写入前都会走缺页/COW 处理、权限检查和翻译，未映射或越权转为 `MmError`，syscall 再映射为 `EFAULT` 等 ABI 错误（`mm-api/api-v0/src/user_access.rs`、`wateros-syscall/.../user_copy.rs`）。
 
-fork 使用 `fork_user_aspace` 复制页表树并把可 COW 的用户页共享为只读；写 fault 经 `handle_cow_fault` 取得页级本地 flush，PTE 实际改变时再通知远端 CPU。设备页不进入 COW，fork 后共享映射（`impl-*/src/lib.rs::kernel_mm_impl::fork_user_aspace`、`user_heap_mmap.rs`）。
+fork 使用 `fork_user_aspace` 复制页表树并把可 COW 的用户页共享为只读；写 fault 经 `handle_cow_fault` 取得页级本地 flush，PTE 实际改变时再通知远端 CPU。设备页不进入 COW，fork 后共享映射（`mm-impl/common/src/user_aspace.rs::fork_user_aspace`、`address_space.rs::fork_cow`）。
 
 ## 机制与正确性
 
@@ -116,7 +119,7 @@ fork 使用 `fork_user_aspace` 复制页表树并把可 COW 的用户页共享�
 
 ### SMP、ASID 与 TLB
 
-地址空间的可变操作不能绕开 `with_user_aspace_mut_and_flush*` 包装器。它们在锁保护下修改 PTE/VMA，随后做本地 TLB invalidation，并从该地址空间的 `tlb_cpus` 交集在线 CPU 集合选择目标。远端支持硬件 flush 时优先使用；否则发布序号到每 CPU `TLB_PENDING`（Release）、发送 TLB shootdown IPI，并等待 `TLB_COMPLETED`（Acquire）（`impl-loongarch64/src/user_aspace.rs::request_tlb_shootdown_targets`；Sv39 有等价路径）。
+地址空间的可变操作不能绕开 `with_user_aspace_mut_and_flush*` 包装器。它们在锁保护下修改 PTE/VMA，随后做本地 TLB invalidation，并从该地址空间的 `tlb_cpus` 交集在线 CPU 集合选择目标。远端支持硬件 flush 时优先使用；否则发布序号到每 CPU `TLB_PENDING`（Release）、发送 TLB shootdown IPI，并等待 `TLB_COMPLETED`（Acquire）（`mm-impl/common/src/tlb.rs::request_tlb_shootdown_targets`）。
 
 shootdown 事务由 `TLB_SHOOTDOWN_LOCK` 串行，避免单个 pending slot 被并发事务覆盖。等待该锁时会处理本 CPU 已到达的 IPI，防止“持锁 CPU 等确认、目标 CPU 等锁”的环形死锁。超时或 IPI 失败记录 warning 并使请求失败；这意味着映射修改路径仍需将该运行时故障视为一致性风险，而不是把日志当作成功确认。
 

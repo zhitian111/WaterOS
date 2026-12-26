@@ -1503,9 +1503,16 @@ version = "0.1.0"
 dependencies = [
  "log",
  "spin 0.10.0",
+ "wateros-base",
+ "wateros-base-config",
+ "wateros-debug",
+ "wateros-fs",
  "wateros-mm-api-v0",
  "wateros-mm-frame-alloctor",
+ "wateros-platform",
  "wateros-runtime",
+ "wateros-task",
+ "wateros-vfs",
  "wateros-vfs-api-v0",
 ]
 
@@ -1516,16 +1523,11 @@ dependencies = [
  "log",
  "spin 0.10.0",
  "wateros-base",
- "wateros-base-config",
- "wateros-debug",
- "wateros-fs",
  "wateros-mm-api-v0",
  "wateros-mm-frame-alloctor",
  "wateros-mm-impl-common",
  "wateros-platform",
  "wateros-runtime",
- "wateros-task",
- "wateros-vfs",
 ]
 
 [[package]]
@@ -1536,16 +1538,11 @@ dependencies = [
  "log",
  "spin 0.10.0",
  "wateros-base",
- "wateros-base-config",
- "wateros-debug",
- "wateros-fs",
  "wateros-mm-api-v0",
  "wateros-mm-frame-alloctor",
  "wateros-mm-impl-common",
  "wateros-platform",
  "wateros-runtime",
- "wateros-task",
- "wateros-vfs",
 ]
 
 [[package]]

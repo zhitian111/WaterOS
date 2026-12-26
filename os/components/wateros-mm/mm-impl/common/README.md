@@ -10,14 +10,33 @@
 | 文件 | 主要对象 | 职责 |
 | --- | --- | --- |
 | `src/vma.rs` | `VmArea`、`VmaSet`、`VmaBacking` | 地址空间唯一 VMA 模型、查找、切分、权限更新、合并 |
-| `src/fault.rs` | `VmaAccess`、`handle_vma_fault` | 按统一 VMA 完成权限检查和按需装页 |
+| `src/address_space.rs` | `AddressSpace<P>`、`PageTable` | 页表所有权、fork 与部分失败清理、拆表与 ASID 交还 |
+| `src/layout.rs`、`src/snapshot.rs` | 用户布局、映射快照 | 选址、区间边界、文件写回、由 VMA 和驻留叶生成快照 |
+| `src/user_heap_mmap.rs`、`src/advice.rs` | `HeapBrk`、`MmapOps`、madvise | 堆、匿名/文件/设备映射和预取、丢页 |
+| `src/user_aspace.rs`、`src/tlb.rs` | `UserAddressSpaceCell<P>` | 锁、销毁标志、CPU 使用历史和 shootdown 协议 |
+| `src/user_access.rs` | `UserMemory<P>` | 跨页拷贝、原子 u32、futex 身份和调试探针 |
+| `src/fault.rs` | `handle_vma_fault` | 按统一 VMA 完成权限检查和按需装页 |
 | `src/mapping.rs` | 映射辅助函数、`mremap_range` | 清零、eager 映射、mremap 驻留页迁移 |
 | `src/cache.rs` | ELF/mmap 只读页缓存 | 跨地址空间共享不可写文件页 |
-| `src/elf.rs` | ELF 读取辅助 | ELF 头快速校验与稳定读取 |
+| `src/elf.rs`、`src/elf/` | `ElfTarget`、`Image`、`Segment` | 程序和解释器共用的头部校验、路径/内存读取、装页和入口校验 |
 
-架构实现持有根页表、ASID、地址游标和一个 `VmaSet`。页表只记录已经驻留的硬件
+`AddressSpace<P>` 持有地址游标和一个 `VmaSet`，其字段 `table: P` 持有根页表与 ASID。页表只记录已经驻留的硬件
 映射、A/D 位与 COW 状态；区间是否存在、权限、private/shared、用途、按需策略和
 backing 均以 VMA 为准。
+
+### 扩展入口
+
+- 添加内存策略时只改对应公共模块。若需要新硬件操作，先确认现有 `AddressSpaceOps`
+  和内部 `PageTable` 无法表达，再补两个架构实现与测试。后者是 unsafe trait，要求根页表
+  独占、翻译和权限可信，fork/拆表按 VMA 区分所有权。发布后的地址空间只在 cell 锁下访问。
+- `elf/executable.rs` 解析脚本，`interpreter.rs` 处理解释器路径。`reader.rs` 持有按需读页
+  所需文件身份。`header.rs` 检查机器类型、程序头范围和段边界。`segments.rs` 安装 eager 或
+  lazy 段，`loader.rs` 完成布局、入口检查和句柄发布。机器号、栈顶、信号返回指令、
+  内核保留页和按需装载开关由各架构 `kernel_elf.rs` 给出。
+- `user_access.rs` 以当前页首个待访问字节检查 `P::USER_VA_LIMIT`，通过后才翻译地址。
+  读和写各有一条权限路径，原子访问复用对应路径。零长度拷贝不访问用户地址，跨页写失败
+  返回已完成前缀。用户地址空间锁不保护其他 CPU 正在执行的用户指令，COW 路径仍须单独
+  检查 TLB 失效范围。
 
 ## 2. Linux 风格的统一 VMA
 
@@ -76,7 +95,7 @@ VMA 会自动合并。文件 backing 尚无可比较的稳定对象 identity，�
                  -> demand_paged + U/R/W/X 校验
                  -> File/Anonymous backing 装页
             -> 架构 local TLB flush
-       -> COW 写故障路径（若适用）
+       -> 未处理则由 trap 区分 COW 写故障等情况
        -> 未处理则交给信号/错误路径
 ```
 

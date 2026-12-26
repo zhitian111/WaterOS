@@ -2,25 +2,22 @@
 
 [MM 总览](../../README.md) · [公共实现](../common/README.md) · [MM API](../../mm-api/api-v0/README.md) · [RISC-V 架构手册](../../../wateros-platform/platform-arch/arch-impl/impl-riscv64/README.md)
 
-本 crate 实现 WaterOS 的 RISC-V64 Sv39 页表、用户地址空间、ASID、COW、ELF/脚本
-装载、用户拷贝及 `brk/mmap`。公共 VMA、lazy fault、只读缓存和 `mremap` 数据复制来自
-`impl-common`；PTE 位、`satp`、页表树生命周期和 shootdown 在本 crate。
-
-本文以当前源码为准。标为“当前限制/缺陷”的内容要保留在比赛排障清单中，不能按
-Linux 完整语义理解。
+本 crate 实现 Sv39 页表、satp、ASIDLEN 和内核 trampoline 窗口。`Sv39AddressSpace`
+是公共 `AddressSpace<Sv39PageTable>` 的类型别名。下文的 VMA、ELF、用户拷贝和
+TLB 协议由[公共实现](../common/README.md)维护。修改这些行为时用两个架构做回归。
 
 ## 1. 文件地图
 
 | 文件 | 职责 |
 | --- | --- |
-| `pagetable.rs` | Sv39 PTE、三级 walk、VMA 容器、COW fork、页表销毁和映射快照 |
+| `pagetable.rs` | Sv39 PTE、三级 walk、COW 叶、页表树复制与销毁 |
 | `asid.rs` | ASIDLEN 探测结果接入、用户 ASID 位图、回收 |
 | `kernel_global.rs` | 帧池初始化、RAM/MMIO 恒等映射、内核 `satp` 与生命周期 hook |
-| `user_aspace.rs` | raw handle、地址空间互斥、CPU 缓存位图、TLB shootdown |
-| `user_heap_mmap.rs` | `HeapBrk/MmapOps`、stack/brk/lazy fault、madvise |
-| `user_access.rs` | 跨页用户拷贝、原子 u32、futex 物理身份、调试 probe |
-| `kernel_elf.rs` | ELF64-RISC-V、lazy 段 loader、动态解释器、栈和 signal trampoline |
-| `kernel_executable.rs` | ELF/shebang 判别和递归解释器 argv 重写 |
+| `kernel_elf.rs` | `ElfTarget` 的机器号、信号返回指令、栈顶和页保护策略 |
+| `../common/src/address_space.rs` | 地址空间和页表所有权，fork、COW 与销毁顺序 |
+| `../common/src/{user_aspace,tlb,user_access}.rs` | 句柄、互斥、CPU 使用历史、shootdown 与用户内存访问 |
+| `../common/src/{layout,user_heap_mmap,fault,advice,snapshot}.rs` | 布局、堆和映射、缺页、madvise 与快照 |
+| `../common/src/elf/` | ELF、脚本解析、解释器和栈 |
 | `lib.rs` | 聚合导出、fork/COW/drop hook、自检 |
 
 ## 2. Sv39 地址与 PTE
@@ -42,10 +39,9 @@ satp root PPN       bit 43..0
 映射都是 level 0 的 4 KiB 页，不创建 2 MiB/1 GiB superpage；`translate_addr` 遇到
 高层叶返回 `Unsupported`。
 
-软件 walker 只提取 27 位 VPN 索引，并不自行检查 Sv39 canonical sign-extension。
-普通 mmap 范围由 `USER_VA_LIMIT` 限制，但 `user_access` 的任意 syscall 指针会直接进入
-walker。当前应补一层统一的 lower-canonical 用户地址检查，避免非 canonical 地址在
-软件 walk 中别名到高半区索引；即使当前高半区 PTE 无 `U`，也不应依赖这一偶然条件。
+软件 walker 只取三个 9-bit VPN 索引。公共 `user_access` 在每页翻译前校验
+`PageTable::USER_VA_LIMIT`，防止高位截断。直接调用原始页表接口的内核代码
+需要自行保证虚拟地址有效。
 
 ### 2.2 PTE 位
 
@@ -80,8 +76,8 @@ destroy 和重复 map 正确处理。
 ## 3. `Sv39AddressSpace` 数据结构
 
 ```text
-root                    根页表 PPN
-asid                    u16；0 保留内核/无硬件 ASID 退化
+table.root              根页表 PPN
+table.asid              u16；0 保留内核/无硬件 ASID 退化
 user_brk_start/current/max
 mmap_anon_cursor        私有/共享匿名选址游标
 mmap_file_cursor        文件/设备选址游标
@@ -336,9 +332,8 @@ VMA 类型必须加入 `find_free_mmap_base_considering_vmas`。
 
 ```text
 MmapOps::handle_page_fault
-  -> stack fault（R/W；保留区内按需零页）
-  -> brk fault（R/W；current break 内按需零页）
-  -> common lazy file/private-anon fault
+  -> AddressSpace::handle_vma_page_fault
+  -> handle_vma_fault（在同一 VmaSet 中查找 stack、heap、匿名或文件 VMA）
 ```
 
 COW fault 不在这个函数内，由 trap 的写故障分类另行调用。stack 顶部实际预映射 16 页，

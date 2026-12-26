@@ -1,4 +1,4 @@
-//! 全局内核 LoongArch64 页表：根表与中间表由帧分配器分配，运行期 `Box::leak`
+//! 全局内核 LoongArch64 页表：根表与中间表由帧分配器分配，运行期由 `BootOnceCell` 持有，
 //! 永不 `Drop`，避免 PGDL 悬空。
 //!
 //! ## trap 与映射语义
@@ -17,7 +17,6 @@
 
 extern crate alloc;
 
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use api_v0::addr::{PhysAddr, PhysPageNum, VirtAddr, VirtPageNum, PAGE_SIZE};
 use api_v0::address_space::AddressSpaceOps;
@@ -35,9 +34,7 @@ struct KernelAddressSpaceCell {
 
 static KERNEL_ASPACE : BootOnceCell<KernelAddressSpaceCell> = BootOnceCell::new();
 
-/// 恒等映射物理 RAM 上界（不包含）；由 `kernel_mm::init` 写入，供 ELF
-/// 装载等路径读取。
-static PHYS_RAM_END_EXCL : AtomicUsize = AtomicUsize::new(0);
+
 
 /// 低地址 UART、PLIC/MSI 等 MMIO 窗口起点（含）。
 const LOONGARCH64_LOW_MMIO_START : usize = 0x1000_0000;
@@ -83,17 +80,6 @@ fn kernel_access_addr(pa : usize) -> usize {
     kernel_va_window_base() | (pa & LOONGARCH64_PHYS_ADDR_MASK)
 }
 
-#[inline]
-pub(crate) fn phys_ram_end_exclusive() -> usize {
-    let v = PHYS_RAM_END_EXCL.load(Ordering::Acquire);
-    if v != 0 {
-        v
-    } else {
-        // 回退值：仓库 QEMU LoongArch64 `virt -m 1G` 高 RAM 段上界。
-        0xC000_0000
-    }
-}
-
 // `KERNEL_ASPACE` 的初始化发布后才允许访问；调用方不得在启动顺序完成前进入此锁。
 #[inline]
 fn with_kernel_aspace<R>(f: impl FnOnce(&mut LoongArch64AddressSpace) -> R) -> R {
@@ -117,7 +103,6 @@ pub fn init(_dtb_pa : usize, ram_end_exclusive : usize, initrd : Option<(PhysPag
     let ram_base_low = platform::memory::kernel_layout().ram.start;
     assert!(ram_end_exclusive > ram_base_low,
             "kernel_mm: ram_end_exclusive must be above RAM base");
-    PHYS_RAM_END_EXCL.store(ram_end_exclusive, Ordering::Release);
 
     let window_base = kernel_va_window_base();
     let kernel_ram_start = window_base | ram_base_low;
@@ -260,10 +245,10 @@ pub fn init(_dtb_pa : usize, ram_end_exclusive : usize, initrd : Option<(PhysPag
                  .expect("kernel_mm: duplicate initialization");
     api_v0::kernel_satp::set(pgdl_target);
     api_v0::user_aspace_lifecycle::register_drop_user_aspace_hook(crate::kernel_mm_impl::drop_user_aspace);
-    api_v0::user_aspace_lifecycle::register_aspace_cpu_hooks(crate::user_aspace::mark_active,
-                                                              crate::user_aspace::mark_inactive);
+    api_v0::user_aspace_lifecycle::register_aspace_cpu_hooks(crate::UserAddressSpace::mark_active,
+                                                              crate::UserAddressSpace::mark_inactive);
     api_v0::user_mapping::register_snapshot_user_mappings_hook(
-        crate::user_aspace::snapshot_user_mappings,
+        crate::UserAddressSpace::snapshot_user_mappings,
     );
 }
 

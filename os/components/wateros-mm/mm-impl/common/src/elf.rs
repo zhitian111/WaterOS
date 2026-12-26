@@ -1,8 +1,24 @@
-//! ELF 文件解析辅助与稳定读取策略。
+//! 从文件或内存装载 ELF。架构相关布局和信号返回序列由 ElfTarget 指定。
 //!
-//! 所有解析器都以 `Option`/布尔值报告短输入、越界和溢出；真正的装载器负责把失败转换为用户可见错误。
+//! 头部和段校验返回 LoadElfError，路径探针仅用于决定是否重读文件。
 
-use super::*;
+use crate::{fill_elf_load_page, ElfSegmentLoadParams};
+use alloc::vec::Vec;
+use api_v0::error::MmResult;
+use api_v0::executable as exec_probe;
+use api_v0::kernel_bringup::LoadElfError;
+
+mod executable;
+mod header;
+mod interpreter;
+mod loader;
+mod reader;
+mod segments;
+
+pub use executable::load_program_from_path;
+pub use header::{rd_u16, rd_u32, rd_u64, PT_LOAD};
+pub use loader::{from_elf_bytes, from_elf_path, ElfTarget};
+pub use reader::{read_path_bytes, resolve_elf_path};
 
 impl ElfSegmentLoadParams {
     pub fn page_va_from_file_offset(&self, file_offset : usize) -> usize {
@@ -25,43 +41,13 @@ impl ElfSegmentLoadParams {
     }
 }
 
-/// `PT_LOAD` 程序头类型（可装载段）。
-pub const PT_LOAD : u32 = 1;
-
-/// 从小端字节序读取 `u16`；范围越界或切片不足时返回 `None`，不会 panic。
-#[inline]
-pub fn rd_u16(s : &[u8], o : usize) -> Option<u16> {
-    s.get(o..o + 2)?
-     .try_into()
-     .ok()
-     .map(u16::from_le_bytes)
-}
-
-/// 从小端字节序读取 `u32`；范围越界或切片不足时返回 `None`，不会 panic。
-#[inline]
-pub fn rd_u32(s : &[u8], o : usize) -> Option<u32> {
-    s.get(o..o + 4)?
-     .try_into()
-     .ok()
-     .map(u32::from_le_bytes)
-}
-
-/// 从小端字节序读取 `u64`；范围越界或切片不足时返回 `None`，不会 panic。
-#[inline]
-pub fn rd_u64(s : &[u8], o : usize) -> Option<u64> {
-    s.get(o..o + 8)?
-     .try_into()
-     .ok()
-     .map(u64::from_le_bytes)
-}
-
 /// 仅检查 mm-api 接受的 ELF64 小端前缀；通过不代表程序头、入口或段范围有效。
 #[inline]
-pub fn elf64_le_prefix_ok(data : &[u8]) -> bool { executable::is_elf_prefix(data) }
+pub fn elf64_le_prefix_ok(data : &[u8]) -> bool { exec_probe::is_elf_prefix(data) }
 
 /// 判断输入是否为文本/脚本；这类输入不应触发 ELF 重读，否则会制造无意义的 I/O 和日志。
 #[inline]
-pub fn skip_elf_prefix_retry(data : &[u8]) -> bool { executable::is_text_file(data) }
+pub fn skip_elf_prefix_retry(data : &[u8]) -> bool { exec_probe::is_text_file(data) }
 
 /// 检查 `e_entry` 是否位于某个可装载段内。
 ///
@@ -93,8 +79,12 @@ pub fn elf_entry_plausible(data : &[u8]) -> bool {
         return false;
     }
     for i in 0..e_phnum {
-        let ph = e_phoff + i * e_phentsize;
-        if ph + 56 > data.len() {
+        let Some(ph) = e_phoff.checked_add(i * e_phentsize) else {
+            return false;
+        };
+        if ph.checked_add(56)
+             .is_none_or(|end| end > data.len())
+        {
             return false;
         }
         if rd_u32(data, ph) != Some(PT_LOAD) {
@@ -187,8 +177,8 @@ pub fn entry_file_offset(data : &[u8], entry_pc : usize) -> Option<usize> {
         return None;
     }
     for i in 0..e_phnum {
-        let ph = e_phoff + i * e_phentsize;
-        if ph + 56 > data.len() {
+        let ph = e_phoff.checked_add(i * e_phentsize)?;
+        if ph.checked_add(56)? > data.len() {
             return None;
         }
         if rd_u32(data, ph)? != PT_LOAD {

@@ -2,25 +2,22 @@
 
 [MM 总览](../../README.md) · [公共实现](../common/README.md) · [MM API](../../mm-api/api-v0/README.md) · [LoongArch64 架构手册](../../../wateros-platform/platform-arch/arch-impl/impl-loongarch64/README.md)
 
-本 crate 实现 LoongArch64 三级页表、PGDL/ASID token、硬件 refill 所需目录、COW、
-用户地址空间、ELF/脚本、用户拷贝和 `brk/mmap`。公共 VMA、只读页缓存、lazy fault 与
-`mremap` 算法来自 `impl-common`。
-
-它与 Sv39 暴露相同 MM API，但 PTE 格式、写保护、地址上界、用户页表内核窗口和 TLB
-失效均不同。只能共享契约和测试，不能逐行复制实现。
+本 crate 实现 LoongArch64 页表、PGDL、ASID、硬件 refill 目录与 MMIO 缓存属性。`LoongArch64AddressSpace`
+是公共 `AddressSpace<LoongArch64PageTable>` 的类型别名。下文的 VMA、ELF、用户拷贝和
+TLB 协议由[公共实现](../common/README.md)维护。修改这些行为时用两个架构做回归。
 
 ## 1. 文件地图
 
 | 文件 | 职责 |
 | --- | --- |
-| `pagetable.rs` | LA PTE、三级 walk、refill 路径、VMA、COW fork、销毁 |
+| `pagetable.rs` | LA PTE、三级 walk、refill 路径、COW 叶、页表树复制与销毁 |
 | `asid.rs` | 固定 10-bit 用户 ASID、PGDL+ASID token 编码 |
 | `kernel_global.rs` | 帧池、RAM/低 MMIO/PCI MMIO 恒等页表与 PGDL 激活 |
-| `user_aspace.rs` | raw handle、地址空间互斥、CPU 历史集合、shootdown |
-| `user_heap_mmap.rs` | `HeapBrk/MmapOps`、fault、madvise |
-| `user_access.rs` | 跨页 copy、atomic u32、futex identity、probe |
-| `kernel_elf.rs` | ELF64-LoongArch、lazy 段、解释器、musl 兼容补丁、栈 |
-| `kernel_executable.rs` | ELF/shebang 递归解析 |
+| `kernel_elf.rs` | `ElfTarget` 的机器号、信号返回指令、栈顶和页保护策略 |
+| `../common/src/address_space.rs` | 地址空间和页表所有权，fork、COW 与销毁顺序 |
+| `../common/src/{user_aspace,tlb,user_access}.rs` | 句柄、互斥、CPU 使用历史、shootdown 与用户内存访问 |
+| `../common/src/{layout,user_heap_mmap,fault,advice,snapshot}.rs` | 布局、堆和映射、缺页、madvise 与快照 |
+| `../common/src/elf/` | ELF、脚本解析、解释器和栈 |
 | `lib.rs` | 对外聚合、fork/COW/drop hook、自检 |
 
 ## 2. 地址空间与页表几何
@@ -39,9 +36,9 @@ token bits 48..57    10-bit ASID
 `encode_token(pgdl,asid)` 会截取 PGDL 低 48 位和 ASID 低 10 位。根页表物理地址必须
 4 KiB 对齐并低于 2^48；当前没有运行时检查被截掉的高位。
 
-软件 walker 只取三个 9-bit VPN 索引。mmap 范围检查 `USER_VA_LIMIT`，但 user-copy 的
-任意用户指针未统一验证地址架构合法性；新增 syscall 应先检查 `addr+len` 溢出及用户
-下半区范围，不能让任意 64-bit 值直接进入软件 walker。
+软件 walker 只取三个 9-bit VPN 索引。公共 `user_access` 在每页翻译前校验
+`PageTable::USER_VA_LIMIT`，防止高位截断。直接调用原始页表接口的内核代码
+需要自行保证虚拟地址有效。
 
 ## 3. LoongArch PTE 位语义
 
@@ -100,7 +97,7 @@ leaf_pte      = data_ppn << 12 | flags
 ## 4. `LoongArch64AddressSpace`
 
 ```text
-root, asid
+table.root, table.asid
 user_brk_start/current/max
 mmap_anon_cursor, mmap_file_cursor, mmap_base
 user_stack_bottom/top   布局边界
@@ -329,14 +326,13 @@ EM_LOONGARCH             258
 ET_DYN main bias         0x0040_0000（path loader）
 interpreter base         0x7000_0000
 preferred mmap base      max(image_end+64MiB, 0x10000000)
-stack top                0x0000007ffffffa000
+stack top                0x0000_007f_ffff_a000
 stack reserve            2 MiB
 stack premap             16 页 + stack_top 兼容页
 signal trampoline        下一页：a7=139; syscall 0
 ```
 
-源码中 `map_user_stack` 的旧注释仍写“256KiB”，实际常量是 2 MiB，以常量为准。地址空间
-记录的 stack top 包含额外兼容页，signal trampoline 不属于 stack。
+地址空间记录的 stack top 包含额外兼容页，signal trampoline 不属于 stack。
 
 path loader 只读 ELF header+phdrs，支持 ET_EXEC/ET_DYN、PT_INTERP、lazy/eager 段和
 只读缓存。内存 `from_elf_bytes` 是兼容路径：它没有读取 `e_type`/应用 PIE load bias，也
@@ -372,8 +368,8 @@ copy-to 返回部分完成数；copy-from 错误时 destination 可能已有前�
 u32 atomic 要求 4-byte 对齐且不跨页，使用 SeqCst。CAS 会处理 lazy和 COW，返回观察到
 的旧值。
 
-shared futex key 是完整物理地址。`shared_vma_contains` 只查 shared-anon；共享文件当前
-通过双登记也能命中。重构时要显式加入 shared-file，否则跨进程文件 futex会被当 private。
+shared futex key 是完整物理地址。`shared_vma_contains` 查询唯一 VMA 的共享属性，
+共享匿名页和共享文件页按相同规则处理。
 
 已知 SMP 缺口与 Sv39 相同：user copy/CAS 触发 `ensure_private_for_write/handle_cow_fault`
 换 PPN后没有走远端 shootdown包装。两架构应以同一 API修复，但各自 local invalidate

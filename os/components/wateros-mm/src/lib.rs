@@ -12,10 +12,9 @@
 //!
 //! ## Feature 与桩路径
 //!
-//! - 默认组合为中性 `api-v0`；`impl-sv39` 用于 RISC-V，`impl-loongarch64` 用于
+//! - 默认组合启用 `impl-sv39`；`impl-sv39` 用于 RISC-V，`impl-loongarch64` 用于
 //!   LoongArch， 通过根 crate feature chain 选择。
-//! - 两者互斥：Cargo features 不支持在依赖链上去重，但本文件通过 `cfg`
-//!   确保仅一个 impl 的符号被编译进当前 crate。
+//! - 两个活动后端 feature 互斥，两份页表实现均可参与自检。
 
 #![no_std]
 
@@ -26,10 +25,7 @@ pub use impl_common::load_or_get_readonly_mmap_page;
 
 pub mod mempolicy;
 
-// ── 互斥的 impl 选择 ────────────────────────────────────────────
-// 三个 impl 各提供同名的模块与类型，但它们通过 `optional` 依赖 + feature flag
-// 被条件编译， 因此只要不两条 feature chain 同时激活，就不会冲突。
-
+// 两个后端可同时构建用于自检，生产入口只绑定一个后端。
 #[cfg(feature = "impl-loongarch64")]
 use impl_loongarch64 as active_mm_impl;
 #[cfg(feature = "impl-sv39")]
@@ -37,7 +33,7 @@ use impl_sv39 as active_mm_impl;
 
 /// 用户地址空间句柄解析（`LoadedElf::user_aspace_ptr` → 可调用 `HeapBrk` /
 /// `MmapOps` 的实例）。
-pub use active_mm_impl::user_aspace;
+pub mod user_aspace;
 
 /// 用户缓冲区访问（syscall 路径）。
 pub mod user_access {

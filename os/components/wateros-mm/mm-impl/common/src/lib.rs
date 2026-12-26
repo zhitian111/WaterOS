@@ -10,17 +10,14 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
 use api_v0::addr::{PhysPageNum, VirtAddr, VirtPageNum, PAGE_SIZE};
-use core::cmp;
 use api_v0::address_space::AddressSpaceOps;
 use api_v0::error::{MmError, MmResult};
-use api_v0::executable;
 use api_v0::frame_allocator::PhysicalFrameAllocator;
-use api_v0::kernel_bringup::LoadElfError;
 use api_v0::mmap::DemandPageLoader;
 use api_v0::perm::PagePerm;
+use core::cmp;
 use core::sync::atomic::AtomicU64;
 use frame_alloctor::{frame_alloc_result, frame_dealloc_result, frame_inc_ref, frame_ref_count};
 use vfs_api::VfsFileContentIdentity;
@@ -35,7 +32,9 @@ pub(crate) fn phys_access_addr(pa : usize) -> usize {
         0x9000_0000_0000_0000usize | pa
     }
     #[cfg(not(feature = "loongson2k1000la"))]
-    { pa }
+    {
+        pa
+    }
 }
 
 /// 私有匿名映射的惰性缺页 loader：缺页时不做任何加载，
@@ -50,7 +49,8 @@ pub struct ZeroAnonLoader;
 pub fn self_test() {
     log::info!("[mm/common] self_test begin");
     let mut page = [0xA5; 16];
-    ZeroAnonLoader.load_page(0, &mut page).expect("zero loader must accept a page");
+    ZeroAnonLoader.load_page(0, &mut page)
+                  .expect("zero loader must accept a page");
     assert_eq!(page, [0xA5; 16]);
     test_readonly_elf_page_cache();
     test_readonly_mmap_page_cache();
@@ -94,7 +94,8 @@ pub fn fill_elf_load_page<F>(vbase : usize,
     let len = seg_end - seg_start;
     let file_pos = p_offset.checked_add(rel)
                            .ok_or(MmError::InvalidAddress)?;
-    read_file(file_pos, &mut dst[dst_off..dst_off + len])
+    read_file(file_pos,
+              &mut dst[dst_off..dst_off + len])
 }
 
 /// execve 登记惰性映射 VMA 时的段参数（供各架构 `kernel_elf` 构造 loader）。
@@ -115,7 +116,6 @@ pub struct ElfSegmentLoadParams {
 
 #[path = "cache.rs"]
 mod cache;
-#[path = "elf.rs"]
 mod elf;
 #[path = "fault.rs"]
 mod fault;
@@ -123,9 +123,25 @@ mod fault;
 mod mapping;
 #[path = "vma.rs"]
 mod vma;
-pub use cache::{load_or_get_readonly_elf_page, load_or_get_readonly_mmap_page,
-                test_readonly_elf_page_cache, test_readonly_mmap_page_cache};
+pub use cache::{
+    load_or_get_readonly_elf_page, load_or_get_readonly_mmap_page, test_readonly_elf_page_cache,
+    test_readonly_mmap_page_cache,
+};
 pub use elf::*;
-pub use fault::*;
+use fault::handle_vma_fault;
 pub use mapping::*;
 pub use vma::*;
+
+mod address_space;
+mod advice;
+mod layout;
+mod snapshot;
+mod user_heap_mmap;
+pub use address_space::{AddressSpace, PageTable, UserLeafPage};
+
+mod tlb;
+pub mod user_access;
+mod user_aspace;
+pub use tlb::handle_tlb_shootdown_ipi;
+pub use user_aspace::UserAddressSpaceCell;
+pub use wateros_base::cpu::CpuId;

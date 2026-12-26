@@ -1,4 +1,4 @@
-//! 全局内核 Sv39 页表：根表与中间表由帧分配器分配，运行期 `Box::leak` 永不
+//! 全局内核 Sv39 页表：根表与中间表由帧分配器分配，运行期由 `BootOnceCell` 持有， 永不
 //! `Drop`，避免 `satp` 悬空。
 //!
 //! ## trap 与映射语义
@@ -17,7 +17,6 @@
 
 extern crate alloc;
 
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use api_v0::addr::{PhysAddr, PhysPageNum, VirtAddr, VirtPageNum, PAGE_SIZE};
 use api_v0::address_space::AddressSpaceOps;
@@ -34,9 +33,7 @@ struct KernelAddressSpaceCell {
 
 static KERNEL_ASPACE : BootOnceCell<KernelAddressSpaceCell> = BootOnceCell::new();
 
-/// 恒等映射物理 RAM 上界（不包含）；由 `kernel_mm::init` 写入，供 ELF
-/// 装载等路径读取。
-static PHYS_RAM_END_EXCL : AtomicUsize = AtomicUsize::new(0);
+
 
 
 // `Acquire` 与 `init` 末尾 `Release` 配对；仅在 `init` 完成后合法调用。
@@ -68,7 +65,6 @@ pub fn init(dtb_pa : usize, ram_end_exclusive : usize, initrd : Option<(PhysPage
     debug_assert_eq!(ram_end,
                      ram_end_exclusive,
                      "kernel_mm: ram_end must match platform layout");
-    PHYS_RAM_END_EXCL.store(ram_end, Ordering::Release);
 
     // 从 kernel_end 到 DTB `/memory` 上界都属于帧池；DTB 自身仅作为一个小的
     // reserved region 排除，不能再把 DTB 的放置地址误当成 RAM 终点。QEMU 9.2.1
@@ -139,7 +135,7 @@ pub fn init(dtb_pa : usize, ram_end_exclusive : usize, initrd : Option<(PhysPage
                            PagePerm::R | PagePerm::W)
           .expect("kernel_mm: map probe page");
 
-    let satp_target = aspace.kernel_satp_value();
+    let satp_target = aspace.satp_value();
     #[cfg(all(feature = "impl-riscv64", target_arch = "riscv64"))]
     platform::arch::trap::set_kernel_trap_satp(satp_target);
     runtime::logging::trace!("[kernel-mm] identity map RAM [{:#x},{:#x}) MMIO ranges={} \
@@ -182,10 +178,10 @@ pub fn init(dtb_pa : usize, ram_end_exclusive : usize, initrd : Option<(PhysPage
                  .expect("kernel_mm: duplicate initialization");
     api_v0::kernel_satp::set(satp_target);
     api_v0::user_aspace_lifecycle::register_drop_user_aspace_hook(crate::kernel_mm_impl::drop_user_aspace);
-    api_v0::user_aspace_lifecycle::register_aspace_cpu_hooks(crate::user_aspace::mark_active,
-                                                              crate::user_aspace::mark_inactive);
+    api_v0::user_aspace_lifecycle::register_aspace_cpu_hooks(crate::UserAddressSpace::mark_active,
+                                                              crate::UserAddressSpace::mark_inactive);
     api_v0::user_mapping::register_snapshot_user_mappings_hook(
-        crate::user_aspace::snapshot_user_mappings,
+        crate::UserAddressSpace::snapshot_user_mappings,
     );
 }
 

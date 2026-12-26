@@ -9,23 +9,16 @@
     frame-alloctor = { path = "../../mm-frame-alloctor", package = "wateros-mm-frame-alloctor", default-features = true, features = [
         "impl-stack",
     ] }
-    fs = { package = "wateros-fs", path = "../../../wateros-fs", default-features = true }
-    vfs = { package = "wateros-vfs", path = "../../../wateros-vfs", default-features = false, features = [
-        "bridge-fs-api",
-    ], optional = true }
     platform = { package = "wateros-platform", path = "../../../wateros-platform", default-features = false }
     runtime = { package = "wateros-runtime", path = "../../../wateros-runtime", default-features = false }
     wateros-base = { path = "../../../wateros-base", package = "wateros-base", default-features = true }
-    wateros-base-config = { path = "../../../wateros-base/base-config", package = "wateros-base-config" }
-    task = { package = "wateros-task", path = "../../../wateros-task", default-features = true }
     spin = { version = "0.10.0", default-features = false, features = [ "mutex", "spin_mutex" ] }
     log = { version = "0.4.29" }
-    debug = { path = "../../../wateros-debug/", package = "wateros-debug", default-features = false }
 
 [features]
     self_test = [ "impl-common/self_test" ]
     api-v0 = [  ]
     default = [ "api-v0" ]
     elf-lazy-map = [  ]
-    vfs-root-read = [ "dep:vfs" ]
+    vfs-root-read = [ "impl-common/vfs-root-read" ]
     loongson2k1000la = [ "api-v0/loongson2k1000la", "impl-common/loongson2k1000la", "frame-alloctor/loongson2k1000la" ]

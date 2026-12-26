@@ -1,11 +1,11 @@
-//! 用户堆 `brk` 与匿名/文件 `mmap`/`munmap`/`mprotect` 的 LoongArch64 实现。
+//! 用户堆 `brk` 与匿名/文件 `mmap`/`munmap`/`mprotect` 的共享实现。
 //!
 //! # 缺页与 trap
 //!
-//! 与 [`crate::pagetable`] 一致：私有匿名/文件映射可只登记 VMA 并在 page fault 时按需装页；
+//! 私有匿名/文件映射可只登记 VMA 并在 page fault 时按需装页；
 //! 共享匿名、SysV SHM 和设备映射 eager 建立驻留 PTE。
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
 use api_v0::addr::{PhysPageNum, VirtAddr, VirtPageNum};
 use api_v0::address_space::AddressSpaceOps;
 use api_v0::brk::{BrkRegion, HeapBrk};
@@ -13,22 +13,21 @@ use api_v0::error::{MmError, MmResult};
 use api_v0::flags::MapFlags;
 use api_v0::frame_allocator::PhysicalFrameAllocator;
 
+use crate::{
+    map_external_pages, map_range_from_backing, map_range_from_loader, map_zeroed_page_with_alloc,
+    map_zeroed_range_with_alloc, mmap_map_end, mremap_range, MREMAP_FIXED, MREMAP_MAYMOVE,
+};
 use api_v0::mmap::{
     DemandPageLoader, DeviceMapping, MmapKind, MmapOps, MmapRequest, PageFaultAccess, PteChange,
 };
 use api_v0::perm::PagePerm;
-use impl_common::{
-    map_external_pages, map_range_from_backing, map_range_from_loader, map_zeroed_page_with_alloc,
-    map_zeroed_range_with_alloc, mmap_map_end, mremap_range, MREMAP_FIXED, MREMAP_MAYMOVE,
-};
 
-use crate::pagetable::{LoongArch64AddressSpace, VmArea, VmaBacking, VmaKind, VmaSharing};
+use crate::{AddressSpace, PageTable, VmArea, VmaBacking, VmaKind, VmaSharing};
 
 #[inline]
 fn fence_user_ptes() { platform::arch::paging::flush_address_space_translations(); }
 
-impl HeapBrk for LoongArch64AddressSpace {
-    /// 返回 LoongArch 用户堆的半开边界；`current_end` 可非页对齐，实际 PTE 按页管理。
+impl<P : PageTable> HeapBrk for AddressSpace<P> {
     fn brk_region(&self) -> BrkRegion {
         BrkRegion { start : self.user_brk_start,
                     current_end : self.user_brk_current_end,
@@ -39,7 +38,6 @@ impl HeapBrk for LoongArch64AddressSpace {
                                                               allocator : &mut A,
                                                               new_end : VirtAddr)
                                                               -> MmResult<VirtAddr> {
-        // `brk(0)` 是查询，不改变页表或当前 break。
         if new_end.0 == 0 {
             return Ok(self.user_brk_current_end);
         }
@@ -51,7 +49,7 @@ impl HeapBrk for LoongArch64AddressSpace {
             return Err(MmError::InvalidAddress);
         }
         if new_end.0 > r.current_end.0 {
-            // 堆向上增长：为新增虚拟页分配并映射零页；先检查栈和 lazy VMA，避免建立重叠映射。
+            // 堆向上增长：为新增虚拟页分配并映射零页
             let end_vpn_excl = VirtAddr(new_end.0).ceil_page()
                                                   .0;
             let mut vpn_i = VirtAddr(r.current_end.0).floor_page()
@@ -60,7 +58,8 @@ impl HeapBrk for LoongArch64AddressSpace {
                 let vpn = VirtPageNum(vpn_i);
                 let page_start = vpn.start_addr();
                 let page_end = VirtPageNum(vpn.0 + 1).start_addr();
-                if self.vmas
+                if self.range_overlaps_kernel_reserved(page_start, page_end) ||
+                   self.vmas
                        .overlaps_where(page_start, page_end, |vma| {
                            vma.kind != VmaKind::Heap
                        })
@@ -93,7 +92,7 @@ impl HeapBrk for LoongArch64AddressSpace {
                 page = VirtPageNum(page.0 + 1);
             }
         } else if new_end.0 < r.current_end.0 {
-            // 堆收缩：解除新边界之外的已映射页；保留新 break 所在的部分页。
+            // 堆收缩：解除新边界之外的已映射页
             let new_end_vpn_excl = VirtAddr(new_end.0).ceil_page()
                                                       .0;
             let cur_end_vpn_excl = VirtAddr(r.current_end.0).ceil_page()
@@ -117,8 +116,7 @@ impl HeapBrk for LoongArch64AddressSpace {
     }
 }
 
-impl LoongArch64AddressSpace {
-    /// 校验并建立设备页映射；设备帧由租约管理，不得交给普通帧分配器回收。
+impl<P : PageTable> AddressSpace<P> {
     fn mmap_device_inner<A>(&mut self,
                             allocator : &mut A,
                             req : MmapRequest,
@@ -474,7 +472,7 @@ impl LoongArch64AddressSpace {
     }
 }
 
-impl MmapOps for LoongArch64AddressSpace {
+impl<P : PageTable> MmapOps for AddressSpace<P> {
     fn mmap<A : PhysicalFrameAllocator<FrameId = PhysPageNum>>(&mut self,
                                                                allocator : &mut A,
                                                                req : MmapRequest,
@@ -628,7 +626,7 @@ impl MmapOps for LoongArch64AddressSpace {
         let end = VirtAddr(addr.0
                                .checked_add(len)
                                .ok_or(MmError::InvalidAddress)?);
-        if end.0 > crate::pagetable::USER_VA_LIMIT {
+        if end.0 > P::USER_VA_LIMIT || self.range_overlaps_kernel_reserved(addr, end) {
             return Err(MmError::InvalidAddress);
         }
         let page_start = addr.floor_page()
@@ -652,7 +650,7 @@ impl MmapOps for LoongArch64AddressSpace {
         let end = VirtAddr(addr.0
                                .checked_add(len)
                                .ok_or(MmError::InvalidAddress)?);
-        if end.0 > crate::pagetable::USER_VA_LIMIT {
+        if end.0 > P::USER_VA_LIMIT || self.range_overlaps_kernel_reserved(addr, end) {
             return Err(MmError::InvalidAddress);
         }
         let page_start = addr.floor_page()
@@ -703,7 +701,7 @@ impl MmapOps for LoongArch64AddressSpace {
         let end = VirtAddr(addr.0
                                .checked_add(len)
                                .ok_or(MmError::InvalidAddress)?);
-        if end.0 > crate::pagetable::USER_VA_LIMIT {
+        if end.0 > P::USER_VA_LIMIT || self.range_overlaps_kernel_reserved(addr, end) {
             return Err(MmError::InvalidAddress);
         }
         let page_start = addr.floor_page()
@@ -776,8 +774,9 @@ impl MmapOps for LoongArch64AddressSpace {
         if self.device_vma_overlaps(old_start, old_end) {
             return Err(MmError::Unsupported);
         }
-        if old_end.0 > crate::pagetable::USER_VA_LIMIT ||
-           self.range_overlaps_stack(old_addr, old_end)
+        if old_end.0 > P::USER_VA_LIMIT ||
+           self.range_overlaps_stack(old_addr, old_end) ||
+           self.range_overlaps_kernel_reserved(old_addr, old_end)
         {
             return Err(MmError::InvalidAddress);
         }
@@ -793,7 +792,10 @@ impl MmapOps for LoongArch64AddressSpace {
             }
         } else {
             let end = mmap_map_end(old_addr, new_size)?;
-            if end.0 > crate::pagetable::USER_VA_LIMIT || self.range_overlaps_stack(old_addr, end) {
+            if end.0 > P::USER_VA_LIMIT ||
+               self.range_overlaps_stack(old_addr, end) ||
+               self.range_overlaps_kernel_reserved(old_addr, end)
+            {
                 return Err(MmError::InvalidAddress);
             }
         }
@@ -842,7 +844,7 @@ impl MmapOps for LoongArch64AddressSpace {
                                   force_move,
                                   perm)?;
         let result_end = mmap_map_end(result, new_size)?;
-        let keep_old = flags & impl_common::MREMAP_DONTUNMAP != 0;
+        let keep_old = flags & crate::MREMAP_DONTUNMAP != 0;
         if !keep_old {
             self.remove_vmas(old_start, old_end)?;
         }
@@ -854,121 +856,5 @@ impl MmapOps for LoongArch64AddressSpace {
         self.vmas
             .insert(source_vma)?;
         Ok(result)
-    }
-}
-
-impl LoongArch64AddressSpace {
-    /// 使统一表中所有 `demand_paged` VMA 全部驻留。
-    pub fn prefault_all_current_user_ranges<A>(&mut self, allocator : &mut A) -> MmResult<()>
-        where A : PhysicalFrameAllocator<FrameId = PhysPageNum> {
-        let ranges : Vec<(VirtAddr, VirtAddr, PageFaultAccess)> =
-            self.vmas
-                .iter()
-                .filter(|vma| vma.demand_paged)
-                .filter_map(|vma| {
-                    let access = if vma.perm.writable() {
-                        PageFaultAccess::Write
-                    } else if vma.perm.readable() {
-                        PageFaultAccess::Read
-                    } else if vma.perm
-                                 .executable()
-                    {
-                        PageFaultAccess::Execute
-                    } else {
-                        return None;
-                    };
-                    Some((vma.start, vma.end, access))
-                })
-                .collect();
-        for (start, end, access) in ranges {
-            let mut vpn = start.floor_page();
-            let vpn_end = end.ceil_page();
-            while vpn.0 < vpn_end.0 {
-                let page = vpn.start_addr();
-                if self.translate_addr(page)?
-                       .is_none() &&
-                   !MmapOps::handle_page_fault(self, allocator, page, access)?
-                {
-                    return Err(MmError::InvalidAddress);
-                }
-                vpn = VirtPageNum(vpn.0 + 1);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn madvise_range_mapped(&self, addr : VirtAddr, len : usize) -> bool {
-        if len == 0 {
-            return true;
-        }
-        let Some(end) = addr.0
-                            .checked_add(len)
-                            .map(VirtAddr)
-        else {
-            return false;
-        };
-        let mut vpn = addr.floor_page();
-        let vpn_end = end.ceil_page();
-        while vpn.0 < vpn_end.0 {
-            let page = vpn.start_addr();
-            if self.translate_addr(page)
-                   .ok()
-                   .flatten()
-                   .is_some()
-            {
-                vpn = VirtPageNum(vpn.0 + 1);
-                continue;
-            }
-            if self.vmas
-                   .lookup(page)
-                   .is_none()
-            {
-                return false;
-            }
-            vpn = VirtPageNum(vpn.0 + 1);
-        }
-        true
-    }
-
-    pub fn madvise_range_shared_or_file(&self, addr : VirtAddr, len : usize) -> bool {
-        if len == 0 {
-            return false;
-        }
-        let Some(end) = addr.0
-                            .checked_add(len)
-                            .map(VirtAddr)
-        else {
-            return true;
-        };
-        self.vmas
-            .overlaps_where(addr, end, |vma| {
-                vma.is_shared() || vma.kind == VmaKind::File || vma.is_device()
-            })
-    }
-
-    pub fn madvise_discard_mapped_pages<A : PhysicalFrameAllocator<FrameId = PhysPageNum>>(
-        &mut self,
-        allocator : &mut A,
-        addr : VirtAddr,
-        len : usize)
-        -> MmResult<()> {
-        if len == 0 {
-            return Ok(());
-        }
-        let end = VirtAddr(addr.0
-                               .checked_add(len)
-                               .ok_or(MmError::InvalidAddress)?);
-        let mut vpn = addr.floor_page();
-        let vpn_end = end.ceil_page();
-        while vpn.0 < vpn_end.0 {
-            if self.translate_addr(vpn.start_addr())?
-                   .is_some()
-            {
-                self.unmap_page_with_alloc(allocator, vpn)?;
-            }
-            vpn = VirtPageNum(vpn.0 + 1);
-        }
-        fence_user_ptes();
-        Ok(())
     }
 }
