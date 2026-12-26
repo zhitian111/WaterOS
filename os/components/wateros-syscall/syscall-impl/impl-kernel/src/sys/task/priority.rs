@@ -1,5 +1,4 @@
 //! `setpriority(2)` / `getpriority(2)`：维护 task-level nice 属性。
-//! 本模块代码由AI完成
 use alloc::vec::Vec;
 
 use api_v0::ErrNo;
@@ -155,7 +154,6 @@ fn check_setpermission(which : i32, who : i32, prio : i32) -> Result<(), ErrNo> 
     Ok(())
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_setpriority(args : SyscallArgs) -> UserRet {
     let which = args.arg(0) as i32;
     let who = args.arg(1) as i32;
@@ -219,7 +217,6 @@ pub(crate) fn sys_setpriority(args : SyscallArgs) -> UserRet {
     UserRet::from_success(0)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_getpriority(args : SyscallArgs) -> UserRet {
     let which = args.arg(0) as i32;
     let who = args.arg(1) as i32;

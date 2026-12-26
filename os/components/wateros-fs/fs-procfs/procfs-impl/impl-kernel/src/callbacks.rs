@@ -4,13 +4,11 @@
 
 use super::*;
 
-// 本变量代码由AI完成
 /// exec 参数、环境、auxv 和 I/O 统计的查询入口；未注册时对应文件以空内容或默认值降级。
 pub(crate) static ARGV_LOOKUP : Mutex<Option<TaskArgvLookup>> = Mutex::new(None);
 pub(crate) static ENV_LOOKUP : Mutex<Option<TaskEnvLookup>> = Mutex::new(None);
 pub(crate) static AUXV_LOOKUP : Mutex<Option<TaskAuxvLookup>> = Mutex::new(None);
 pub(crate) static IO_LOOKUP : Mutex<Option<TaskIoLookup>> = Mutex::new(None);
-// 本变量代码由AI完成
 /// 可执行文件、cwd、根目录和 fd 信息的查询入口。
 pub(crate) static EXE_LOOKUP : Mutex<Option<TaskExeLookup>> = Mutex::new(None);
 pub(crate) static CWD_LOOKUP : Mutex<Option<TaskPathLookup>> = Mutex::new(None);
@@ -18,7 +16,6 @@ pub(crate) static ROOT_LOOKUP : Mutex<Option<TaskPathLookup>> = Mutex::new(None)
 pub(crate) static FD_LOOKUP : Mutex<Option<TaskFdLookup>> = Mutex::new(None);
 pub(crate) static FD_TARGET_LOOKUP : Mutex<Option<TaskFdTargetLookup>> = Mutex::new(None);
 pub(crate) static TIMER_SLACK_LOOKUP : Mutex<Option<TaskTimerSlackLookup>> = Mutex::new(None);
-// 本变量代码由AI完成
 /// 挂载、时钟和 SysV IPC 快照的查询入口。
 pub(crate) static MOUNT_LOOKUP : Mutex<Option<MountListLookup>> = Mutex::new(None);
 pub(crate) static UPTIME_LOOKUP : Mutex<Option<UptimeLookup>> = Mutex::new(None);
@@ -26,7 +23,6 @@ pub(crate) static IDLE_TIME_LOOKUP : Mutex<Option<IdleTimeLookup>> = Mutex::new(
 pub(crate) static SYSVIPC_LOOKUP : Mutex<Option<SysVIpcTableLookup>> = Mutex::new(None);
 
 /// 注册按 leader task id 查询 argv 的回调（VFS 层在 init 时注入）。
-// 本方法代码由AI完成
 ///
 /// 同类回调后注册者会覆盖前者，故只能在单一的系统初始化所有者处调用。
 pub fn register_task_argv_lookup(f : TaskArgvLookup) { *ARGV_LOOKUP.lock() = Some(f); }
@@ -39,7 +35,6 @@ pub fn register_task_auxv_lookup(f : TaskAuxvLookup) { *AUXV_LOOKUP.lock() = Som
 pub fn register_task_io_lookup(f : TaskIoLookup) { *IO_LOOKUP.lock() = Some(f); }
 
 /// 注册按 leader task id 查询 exe 路径的回调。
-// 本方法代码由AI完成
 pub fn register_task_exe_lookup(f : TaskExeLookup) { *EXE_LOOKUP.lock() = Some(f); }
 
 /// 注册按 task id 查询 cwd 与进程根目录的回调。
@@ -59,7 +54,6 @@ pub fn register_task_timer_slack_lookup(f : TaskTimerSlackLookup) {
     *TIMER_SLACK_LOOKUP.lock() = Some(f);
 }
 
-// 本方法代码由AI完成
 /// 注册挂载表枚举回调（供 `/proc/mounts`）；回调应自行产出一致快照。
 pub fn register_mount_list_lookup(f : MountListLookup) { *MOUNT_LOOKUP.lock() = Some(f); }
 
@@ -74,7 +68,6 @@ pub fn register_sysvipc_table_lookup(f : SysVIpcTableLookup) {
     *SYSVIPC_LOOKUP.lock() = Some(f);
 }
 
-// 本方法代码由AI完成
 /// 经已注册回调查 argv；复制指针后在锁外执行，未注册或任务不存在时返回 `None`。
 pub(crate) fn argv_for(leader : TaskId) -> Option<Vec<String>> {
     let lookup = *ARGV_LOOKUP.lock();
@@ -96,7 +89,6 @@ pub(crate) fn io_for(leader : TaskId) -> Option<[u64; 4]> {
     lookup.and_then(|f| f(leader))
 }
 
-// 本方法代码由AI完成
 /// 查询 exe 路径；进程尚未 exec 或已退出时返回 `None`。
 pub(crate) fn exe_for(leader : TaskId) -> Option<String> {
     let lookup = *EXE_LOOKUP.lock();
@@ -139,7 +131,6 @@ pub(crate) fn timer_slack_for(leader : TaskId) -> u64 {
           .unwrap_or(0)
 }
 
-// 本方法代码由AI完成
 /// 枚举挂载行；未注册时返回空表而不是使 procfs 读取失败。
 pub(crate) fn mount_lines() -> Vec<ProcMountLine> {
     let lookup = *MOUNT_LOOKUP.lock();

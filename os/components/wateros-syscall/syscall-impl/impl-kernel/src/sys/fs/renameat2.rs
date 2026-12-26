@@ -1,5 +1,4 @@
 //! `renameat2(2)`：bring-up 同父目录 rename（文件与目录）；非 journal 原子语义。
-//! 本模块代码由AI完成
 
 extern crate alloc;
 
@@ -20,7 +19,6 @@ const RENAME_EXCHANGE : u32 = 2;
 const RENAME_WHITEOUT : u32 = 4;
 const NAME_MAX : usize = 255;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_renameat2(args : SyscallArgs) -> UserRet {
     let old_dirfd = args.arg(0) as isize;
     let old_path_ptr = args.arg(1);
@@ -35,7 +33,6 @@ pub(crate) fn sys_renameat2(args : SyscallArgs) -> UserRet {
                    flags)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_renameat(args : SyscallArgs) -> UserRet {
     let old_dirfd = args.arg(0) as isize;
     let old_path_ptr = args.arg(1);

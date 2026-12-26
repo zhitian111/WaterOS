@@ -30,7 +30,6 @@ pub(crate) fn publish_root(next: Option<RootVolume>) {
 
 // 生命周期：'static 引用指向注册表中的 impl，由链接期/聚合 init 保证长于内核运行期。
 /// 由聚合层在启动期注入的「当前根 FS impl」。聚合层根据 `probe` 选定后调用 [`set_active_fs_impl`]。
-// 本变量代码由AI完成
 /// 启动期注入的文件系统实现；引用必须在整个内核运行期有效。
 pub(crate) static ACTIVE_FS_IMPL: Mutex<Option<&'static dyn FsImpl>> = Mutex::new(None);
 

@@ -1,6 +1,5 @@
 //! `syslog(2)` → 内核 klog 环。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -14,7 +13,6 @@ const SYSLOG_ACTION_READ_ALL: i32 = 3;
 const SYSLOG_ACTION_READ_CLEAR: i32 = 4;
 
 /// `syslog(type, buf, len)`（RISC-V：`a0`/`a1`/`a2`）。
-// 本方法代码由AI完成
 pub(crate) fn sys_syslog(args: SyscallArgs) -> UserRet {
     let action = args.arg(0) as i32;
     let buf_ptr = args.arg(1);

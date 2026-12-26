@@ -113,7 +113,6 @@ pub(crate) fn sys_fchdir(args : SyscallArgs) -> UserRet {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_getcwd(args: SyscallArgs) -> UserRet {
     let buf_ptr = args.arg(0);
     let size = args.arg(1);

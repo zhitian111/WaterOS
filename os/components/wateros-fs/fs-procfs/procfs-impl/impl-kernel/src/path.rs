@@ -183,7 +183,6 @@ pub(crate) enum ProcNode {
     PidTaskSched(ProcessId, TaskId),
 }
 
-// 本方法代码由AI完成
 /// 为 proc 节点分配稳定 inode 号（pid 子树按 pid 编码）。
 ///
 /// 编号只承诺本次启动内稳定，供 `stat`、目录遍历和 namespace 工具关联同一节点，
@@ -318,7 +317,6 @@ pub(crate) fn proc_inode(node : ProcNode) -> u64 {
 }
 
 /// 与 VFS `normalize_absolute_path` 一致：折叠 `//`、`.`，解析 `..`。
-// 本方法代码由AI完成
 /// 根以上的 `..` 被钳制在 `/`，使伪文件系统路径不能借此逃逸到其他挂载点。
 pub(crate) fn normalize_rel(path : &str) -> String {
     use alloc::borrow::Cow;
@@ -357,7 +355,6 @@ pub(crate) fn normalize_rel(path : &str) -> String {
     out
 }
 
-// 本方法代码由AI完成
 /// 解析 PID 目录名：`self` 映射当前进程，否则仅接受十进制 `usize` PID。
 /// 已退出或从未存在的 PID 可能仍被解析，但随后可见性检查会拒绝该节点。
 pub(crate) fn parse_pid(name : &str) -> Option<ProcessId> {
@@ -377,7 +374,6 @@ pub(crate) fn parse_thread_task(pid : ProcessId, name : &str) -> Option<TaskId> 
                                     .then_some(task_id)
 }
 
-// 本方法代码由AI完成
 /// 将相对 `/proc` 的路径映射为内部节点；未知路径、格式错误的 PID/TID 返回 `None`。
 /// 先规范化再按完整分段匹配，避免 `.`, 重复斜杠和前缀歧义改变节点含义。
 pub(crate) fn parse_node(path : &str) -> Option<ProcNode> {

@@ -1,5 +1,4 @@
 //! `umount2(2)`：卸载辅助卷挂载点；支持 `MNT_DETACH`。
-//! 本模块代码由AI完成
 
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
@@ -12,7 +11,6 @@ use crate::vfs_util::vfs_error_to_errno;
 
 const MNT_DETACH: u32 = 2;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_umount2(args: SyscallArgs) -> UserRet {
     // WaterOS 尚未实现 capability namespace；euid 0 对应 Linux CAP_SYS_ADMIN。
     if !cred::has_cap(&cred::current_credentials(), cred::Capability::SysAdmin) {

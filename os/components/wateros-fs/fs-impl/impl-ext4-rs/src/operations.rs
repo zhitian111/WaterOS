@@ -3,7 +3,6 @@
 use super::*;
 
 impl ReadOnlyFs for Ext4RsFs {
-// 本方法代码由AI完成
     fn mount(&mut self, device : SharedBlockDevice) -> FsResult<()> {
         // 先构造块设备适配器再发布 Ext4 对象，失败时保持未挂载状态。
         let dev : Arc<dyn Ext4RsBlockDevice> = Arc::new(BlockDevAdapter { device });
@@ -13,7 +12,6 @@ impl ReadOnlyFs for Ext4RsFs {
 
     fn is_mounted(&self) -> bool { self.fs.is_some() }
 
-// 本方法代码由AI完成
     fn exists(&self, path : &str) -> FsResult<bool> {
         match lookup_inode(self.fs()?, path) {
             Ok(_) => Ok(true),
@@ -22,13 +20,11 @@ impl ReadOnlyFs for Ext4RsFs {
         }
     }
 
-// 本方法代码由AI完成
     fn metadata(&self, path : &str) -> FsResult<FsMetadata> {
         let inode = lookup_inode(self.fs()?, path)?;
         metadata_for_inode(self.fs()?, inode)
     }
 
-// 本方法代码由AI完成
     fn read(&self, path : &str) -> FsResult<Vec<u8>> {
         let inode = lookup_inode_follow(self.fs()?, path)?;
         let meta = metadata_for_inode(self.fs()?, inode)?;
@@ -49,7 +45,6 @@ impl ReadOnlyFs for Ext4RsFs {
         Ok(out)
     }
 
-// 本方法代码由AI完成
     fn read_range(&self, path : &str, offset : u64, buf : &mut [u8]) -> FsResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -71,7 +66,6 @@ impl ReadOnlyFs for Ext4RsFs {
           .map_err(map_ext4_rs)
     }
 
-// 本方法代码由AI完成
     fn read_prefix(&self, path : &str, len : usize) -> FsResult<Vec<u8>> {
         let mut buf = vec![0u8; len];
         let n = ReadOnlyFs::read_range(self, path, 0, &mut buf)?;
@@ -79,7 +73,6 @@ impl ReadOnlyFs for Ext4RsFs {
         Ok(buf)
     }
 
-// 本方法代码由AI完成
     fn read_dir(&self, path : &str) -> FsResult<Vec<FsDirEntry>> {
         let fs = self.fs()?;
         let inode = lookup_inode(fs, path)?;
@@ -107,14 +100,12 @@ impl ReadOnlyFs for Ext4RsFs {
         Ok(out)
     }
 
-// 本方法代码由AI完成
     fn read_symlink(&self, path : &str) -> FsResult<Vec<u8>> {
         let fs = self.fs()?;
         let inode = lookup_inode(fs, path)?;
         read_symlink_inode(fs, inode)
     }
 
-// 本方法代码由AI完成
     fn boot_dump_all_paths(&self) {
         if self.fs.is_some() {
             walk_ext4_rs_tree(self, "/");
@@ -127,7 +118,6 @@ impl ReadWriteFs for Ext4RsFs {
 
     fn is_mounted(&self) -> bool { self.fs.is_some() }
 
-// 本方法代码由AI完成
     fn write_regular_file_at_root(&mut self, name : &str, data : &[u8]) -> FsResult<()> {
         if name.is_empty() || name.contains('/') {
             return Err(FsError::InvalidPath);
@@ -137,7 +127,6 @@ impl ReadWriteFs for Ext4RsFs {
         self.write_regular_file(path.as_str(), data)
     }
 
-// 本方法代码由AI完成
     fn write_regular_file(&mut self, path : &str, data : &[u8]) -> FsResult<()> {
         let fs = self.fs_mut()?;
         let inode = match lookup_inode(fs, path) {
@@ -162,7 +151,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn unlink(&mut self, path : &str) -> FsResult<()> {
         let fs = self.fs_mut()?;
         let (parent_path, name) = split_parent_and_name(path)?;
@@ -206,7 +194,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn rmdir(&mut self, path : &str) -> FsResult<()> {
         if !ReadOnlyFs::read_dir(self, path)?.is_empty() {
             return Err(FsError::Exists);
@@ -219,7 +206,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn write_range(&mut self, path : &str, offset : u64, data : &[u8]) -> FsResult<usize> {
         if data.is_empty() {
             return Ok(0);
@@ -242,7 +228,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(data.len())
     }
 
-// 本方法代码由AI完成
     fn truncate(&mut self, path : &str, len : u64) -> FsResult<()> {
         let fs = self.fs_mut()?;
         let inode = lookup_inode(fs, path)?;
@@ -265,14 +250,12 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn mkdir(&mut self, path : &str, mode : u32) -> FsResult<()> {
         let fs = self.fs_mut()?;
         let mode = S_IFDIR | (mode as u16 & 0o7777);
         create_directory(fs, path, mode)
     }
 
-// 本方法代码由AI完成
     fn chmod(&mut self, path : &str, mode : u32) -> FsResult<()> {
         let fs = self.fs_mut()?;
         let inode = lookup_inode(fs, path)?;
@@ -284,7 +267,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn chown(&mut self, path : &str, uid : Option<u32>, gid : Option<u32>) -> FsResult<()> {
         if uid.is_none() && gid.is_none() {
             return ReadOnlyFs::metadata(self, path).map(|_| ());
@@ -304,7 +286,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn hardlink(&mut self, existing_path : &str, new_path : &str) -> FsResult<()> {
         let fs = self.fs_mut()?;
         let existing = lookup_inode(fs, existing_path)?;
@@ -334,7 +315,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn rename(&mut self, old_path : &str, new_path : &str) -> FsResult<()> {
         let (old_parent_path, old_name) = split_parent_and_name(old_path)?;
         let (new_parent_path, new_name) = split_parent_and_name(new_path)?;
@@ -405,7 +385,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn symlink(&mut self, link_path : &str, target : &str) -> FsResult<()> {
         let fs = self.fs_mut()?;
         let (parent_path, name) = split_parent_and_name(link_path)?;
@@ -422,7 +401,6 @@ impl ReadWriteFs for Ext4RsFs {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn mknod(&mut self, path : &str, mode : u32, rdev : u32) -> FsResult<()> {
         let fs = self.fs_mut()?;
         let (parent_path, name) = split_parent_and_name(path)?;
@@ -458,7 +436,6 @@ impl ReadWriteFs for Ext4RsFs {
 }
 
 // 从 offset 起分片写入，直至 data 全部落盘。
-// 本方法代码由AI完成
 fn write_all(fs : &Ext4, inode : u32, offset : u64, data : &[u8]) -> FsResult<()> {
     let mut done = 0usize;
     while done < data.len() {
@@ -476,7 +453,6 @@ fn write_all(fs : &Ext4, inode : u32, offset : u64, data : &[u8]) -> FsResult<()
 }
 
 // 将 [old_size, new_size) 区间用零块填满，供跨 EOF 写前补洞。
-// 本方法代码由AI完成
 fn zero_extend_file(fs : &Ext4, inode : u32, old_size : u64, new_size : u64) -> FsResult<()> {
     let zeroes = [0u8; ext4_rs::BLOCK_SIZE];
     let mut offset = old_size;
@@ -491,14 +467,11 @@ fn zero_extend_file(fs : &Ext4, inode : u32, old_size : u64, new_size : u64) -> 
 }
 
 /// ext4_rs 的 [`FsImpl`] 注册类型。
-// 本结构代码由AI完成
 pub struct Ext4RsImpl;
 
 /// 全局 ext4-rs impl 实例。
-// 本变量代码由AI完成
 pub static IMPL : Ext4RsImpl = Ext4RsImpl;
 
-// 本变量代码由AI完成
 const SUPPORTED : &[FsCapability] = &[FsCapability::new(FsKind::Ext4, FsAccessMode::ReadOnly),
                                       FsCapability::new(FsKind::Ext4, FsAccessMode::ReadWrite)];
 
@@ -507,7 +480,6 @@ impl FsImpl for Ext4RsImpl {
 
     fn supported(&self) -> &'static [FsCapability] { SUPPORTED }
 
-// 本方法代码由AI完成
     fn probe(&self, device : &SharedBlockDevice) -> FsResult<Option<FsKind>> {
         if probe_ext4_magic(device)? {
             Ok(Some(FsKind::Ext4))
@@ -516,7 +488,6 @@ impl FsImpl for Ext4RsImpl {
         }
     }
 
-// 本方法代码由AI完成
     fn mount_ro(&self, device : SharedBlockDevice) -> FsResult<SharedFs> {
         log::info!("[fs::ext4-rs] mount_ro begin");
         let mut fs = Ext4RsFs::new();
@@ -524,7 +495,6 @@ impl FsImpl for Ext4RsImpl {
         Ok(Arc::new(Mutex::new(LocalFs::new(Box::new(fs)))))
     }
 
-// 本方法代码由AI完成
     fn mount_rw(&self, device : SharedBlockDevice) -> FsResult<SharedRwFs> {
         log::info!("[fs::ext4-rs] mount_rw begin");
         let mut fs = Ext4RsFs::new();

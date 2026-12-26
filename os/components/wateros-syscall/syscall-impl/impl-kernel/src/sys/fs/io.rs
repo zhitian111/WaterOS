@@ -224,7 +224,6 @@ fn scatter_progress(iovecs : &[UserIoVec], data : &[u8]) -> UserWriteProgress {
     IovScatterCursor::new(iovecs).write(data)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_readv(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let iov_ptr = args.arg(1);
@@ -330,7 +329,6 @@ fn check_fsize_rlimit(lease : &vfs::fd::FdIoLease, write_len : usize) -> Result<
     Ok(())
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_writev(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let iov_ptr = args.arg(1);

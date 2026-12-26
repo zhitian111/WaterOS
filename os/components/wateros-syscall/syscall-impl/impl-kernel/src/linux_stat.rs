@@ -1,13 +1,11 @@
 //! Linux riscv64 `struct stat` 布局（与 musl/glibc 用户态一致）。
 
-//! 本模块代码由AI完成
 use vfs::api::VfsMetadata;
 use vfs::api::VfsNodeType;
 
 /// riscv64 LP64 `struct stat`（128 字节）。
 #[repr(C)]
 #[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
-// 本结构代码由AI完成
 pub struct LinuxStat {
     /// 设备编号。
     pub st_dev: u64,
@@ -55,7 +53,6 @@ pub struct LinuxStatxTimestamp {
 /// Linux asm-generic `struct statx`（256 字节）。
 #[repr(C)]
 #[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
-// 本结构代码由AI完成
 pub struct LinuxStatx {
     /// 返回字段有效性掩码。
     pub stx_mask: u32,
@@ -135,7 +132,6 @@ fn linux_dev(major: u32, minor: u32) -> u64 {
         | ((major & !0xfff) << 32)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn fill_linux_stat(meta: &VfsMetadata, size: u64) -> LinuxStat {
     let mode = linux_mode(meta);
     LinuxStat {
@@ -161,7 +157,6 @@ pub(crate) fn fill_linux_stat(meta: &VfsMetadata, size: u64) -> LinuxStat {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn fill_linux_statx(meta: &VfsMetadata, size: u64, _requested_mask: u32) -> LinuxStatx {
     let mode = linux_mode(meta);
     LinuxStatx {

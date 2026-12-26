@@ -1,5 +1,4 @@
 //! `setsockopt(2)` / `getsockopt(2)` 的参数校验与网络层错误映射。
-//! 本模块代码由AI完成
 
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
@@ -35,7 +34,6 @@ fn setsockopt_error(error : NetworkError) -> ErrNo {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_setsockopt(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let level = args.arg(1);
@@ -74,7 +72,6 @@ pub(crate) fn sys_setsockopt(args : SyscallArgs) -> UserRet {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_getsockopt(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let level = args.arg(1);

@@ -1,5 +1,4 @@
 //! `truncate(2)`：按路径调整普通文件长度。
-//! 本模块代码由AI完成
 
 extern crate alloc;
 
@@ -17,7 +16,6 @@ use vfs::api::FinalSymlink;
 
 pub(crate) const RLIMIT_FSIZE : usize = 1;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_truncate(args : SyscallArgs) -> UserRet {
     let path_ptr = args.arg(0);
     let raw_len = args.arg(1);

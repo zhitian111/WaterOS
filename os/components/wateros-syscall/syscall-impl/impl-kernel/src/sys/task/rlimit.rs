@@ -1,5 +1,4 @@
 //! 资源限制与 umask 系统调用：`getrlimit`、`setrlimit`、`prlimit64`、`umask`。
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;

@@ -1,6 +1,5 @@
 //! `mount(2)`：块设备 ext4、tmpfs、procfs 挂载与 bind/传播/move。
 
-//! 本模块代码由AI完成
 use alloc::string::String;
 
 use api_v0::ErrNo;
@@ -83,7 +82,6 @@ fn parse_tmpfs_size_option(options: &str) -> Result<Option<usize>, ErrNo> {
     Ok(size)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_mount(args: SyscallArgs) -> UserRet {
     // WaterOS 尚未实现 capability namespace；euid 0 对应 Linux CAP_SYS_ADMIN。
     if !cred::has_cap(&cred::current_credentials(), cred::Capability::SysAdmin) {

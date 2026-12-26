@@ -1,5 +1,4 @@
 //! 进程标识类系统调用：`getpid`、`getppid`、`gettid`、`setsid`、`setpgid`、`getpgid`、`set_tid_address`。
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;

@@ -1,6 +1,5 @@
 //! `openat(2)`：经 VFS 打开 ext4 根卷文件并分配 fd。
 
-//! 本模块代码由AI完成
 use alloc::string::String;
 
 use api_v0::ErrNo;
@@ -57,7 +56,6 @@ const O_NOATIME : u32 = 0o1_000_000;
 const O_TMPFILE : u32 = 0o20_200_000;
 const KNOWN_UNSUPPORTED_OPEN_FLAGS : u32 = O_ASYNC | O_DIRECT;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_openat(args : SyscallArgs) -> UserRet {
     let dirfd = args.arg(0) as isize;
     let path_ptr = args.arg(1);

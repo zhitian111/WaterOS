@@ -44,7 +44,6 @@ const MSG_ERRQUEUE : usize = 0x2000;
 const MSG_WAITFORONE : usize = 0x10000;
 const SOCKET_RECVMSG_WAIT_TICKS : usize = 4096;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_sendmsg(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let msg_ptr = args.arg(1);
@@ -311,7 +310,6 @@ fn sendmsg_one(fd : usize, msg_ptr : usize, flags : usize) -> Result<usize, ErrN
     sent
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_recvmsg(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let msg_ptr = args.arg(1);

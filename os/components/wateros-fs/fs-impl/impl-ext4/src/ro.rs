@@ -1,7 +1,6 @@
 //! 只读路径（基于 `ext4plus`）：实现 [`api_v0::ReadOnlyFs`] 与启动期目录树打印。
 //!
 //! 大块文件读路径刻意按 `driver_block_api_v0::BLOCK_SIZE` 分片，规避部分 VirtIO 小扇区组合下的一次性整读问题（见本文件中 `ReadOnlyFs::read` 实现内注释）。
-//! 本模块代码由AI完成
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -17,13 +16,11 @@ use crate::boot_inspect;
 use crate::rw::map_ext4_plus;
 
 // 只读块设备适配器；错误经 `BlockIoError` 装箱给 ext4plus。
-// 本结构代码由AI完成
 struct BlockDeviceReader {
     device: SharedBlockDevice,
 }
 
 impl Ext4Read for BlockDeviceReader {
-// 本方法代码由AI完成
     fn read(
         &self,
         start_byte: u64,
@@ -37,11 +34,9 @@ impl Ext4Read for BlockDeviceReader {
 }
 
 #[derive(Debug)]
-// 本结构代码由AI完成
 struct BlockIoError(driver_block_api_v0::DriverError);
 
 impl core::fmt::Display for BlockIoError {
-// 本方法代码由AI完成
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "block io error: {:?}", self.0)
     }
@@ -50,7 +45,6 @@ impl core::fmt::Display for BlockIoError {
 impl core::error::Error for BlockIoError {}
 
 /// 只读 ext4 句柄。挂载成功后内部持有 `ext4plus::Ext4`。
-// 本结构代码由AI完成
 pub struct Ext4Fs {
     fs: Option<Ext4>,
 }
@@ -63,7 +57,6 @@ impl Ext4Fs {
 }
 
 impl ReadOnlyFs for Ext4Fs {
-// 本方法代码由AI完成
     fn mount(&mut self, device: SharedBlockDevice) -> FsResult<()> {
         let fs = Ext4::load(Box::new(BlockDeviceReader { device })).map_err(map_ext4_plus)?;
         self.fs = Some(fs);
@@ -72,13 +65,11 @@ impl ReadOnlyFs for Ext4Fs {
 
     fn is_mounted(&self) -> bool { self.fs.is_some() }
 
-// 本方法代码由AI完成
     fn exists(&self, path: &str) -> FsResult<bool> {
         let path = Path::try_from(path).map_err(|_| FsError::InvalidPath)?;
         self.fs()?.exists(path).map_err(map_ext4_plus)
     }
 
-// 本方法代码由AI完成
     fn metadata(&self, path: &str) -> FsResult<FsMetadata> {
         let fs = self.fs()?;
         let path = Path::try_from(path).map_err(|_| FsError::InvalidPath)?;
@@ -89,7 +80,6 @@ impl ReadOnlyFs for Ext4Fs {
         Ok(map_metadata(&metadata, u64::from(inode.index.get())))
     }
 
-// 本方法代码由AI完成
     fn read_dir(&self, path: &str) -> FsResult<Vec<FsDirEntry>> {
         let fs = self.fs()?;
         let pathv = Path::try_from(path).map_err(|_| FsError::InvalidPath)?;
@@ -120,7 +110,6 @@ impl ReadOnlyFs for Ext4Fs {
         Ok(out)
     }
 
-// 本方法代码由AI完成
     fn read(&self, path: &str) -> FsResult<Vec<u8>> {
         // 不用 `Ext4::read` 单次 `read_inode_file`：在大量目录遍历 + 大块整读时，
         // 曾与内核侧 VirtIO 512B 扇区路径组合出现首读 ELF 头损坏；按块设备逻辑块
@@ -152,7 +141,6 @@ impl ReadOnlyFs for Ext4Fs {
         Ok(out)
     }
 
-// 本方法代码由AI完成
     fn read_range(&self, path: &str, offset: u64, buf: &mut [u8]) -> FsResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -186,7 +174,6 @@ impl ReadOnlyFs for Ext4Fs {
         Ok(filled)
     }
 
-// 本方法代码由AI完成
     fn read_prefix(&self, path: &str, len: usize) -> FsResult<Vec<u8>> {
         let mut buf = vec![0u8; len];
         let n = self.read_range(path, 0, &mut buf)?;
@@ -194,7 +181,6 @@ impl ReadOnlyFs for Ext4Fs {
         Ok(buf)
     }
 
-// 本方法代码由AI完成
     fn boot_dump_all_paths(&self) {
         let Some(ext4) = self.fs.as_ref() else { return };
         walk_ext4_tree(ext4, Path::ROOT);
@@ -234,7 +220,6 @@ fn walk_ext4_tree(ext4: &Ext4, dir: Path<'_>) {
     }
 }
 
-// 本方法代码由AI完成
 fn map_metadata(meta: &Metadata, inode: u64) -> FsMetadata {
     let node_type = if meta.is_dir() {
         FsNodeType::Directory

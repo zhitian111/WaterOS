@@ -1,5 +1,4 @@
 //! `flock(2)` — BSD 风格整文件 advisory 锁。
-//! 本模块代码由AI完成
 
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
@@ -8,7 +7,6 @@ use api_v0::UserRet;
 use crate::vfs_util::vfs_error_to_errno;
 use vfs::fd;
 
-// 本方法代码由AI完成
 pub(crate) fn sys_flock(args: SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let operation = args.arg(1);

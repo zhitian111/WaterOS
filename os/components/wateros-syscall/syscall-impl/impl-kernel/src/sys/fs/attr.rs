@@ -70,7 +70,6 @@ pub(crate) fn sys_fchmodat(args : SyscallArgs) -> UserRet {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_fchmod(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let mut mode = (args.arg(1) as u32) & 0o7777;

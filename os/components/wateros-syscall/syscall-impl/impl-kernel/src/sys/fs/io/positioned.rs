@@ -54,7 +54,6 @@ fn validate_pread_lease(lease : &vfs::fd::FdIoLease) -> Result<(), ErrNo> {
          .map_err(vfs_io_at_error_to_errno)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_pread64(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let ptr = args.arg(1);
@@ -99,7 +98,6 @@ pub(crate) fn sys_pread64(args : SyscallArgs) -> UserRet {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_pwrite64(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let ptr = args.arg(1);
@@ -155,7 +153,6 @@ pub(crate) fn sys_pwrite64(args : SyscallArgs) -> UserRet {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_preadv(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let iov_ptr = args.arg(1);
@@ -265,7 +262,6 @@ pub(crate) fn sys_preadv2(args : SyscallArgs) -> UserRet {
               offset)
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_pwritev(args : SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let iov_ptr = args.arg(1);

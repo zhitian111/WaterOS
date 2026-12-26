@@ -1,5 +1,4 @@
 //! `sched_*` 系统调用：参数解析与用户拷贝；语义委托 [`task`] 调度原语。
-//! 本模块代码由AI完成
 
 extern crate alloc;
 
@@ -17,7 +16,6 @@ use crate::user_copy::{copy_from_user, copy_to_user, copy_to_user_struct};
 
 const SCHED_RR_QUANTUM_MS : u64 = MAX_TICKS_PER_TASK * SCHED_TIMER_PERIOD_MS;
 
-// 本结构代码由AI完成
 #[repr(C)]
 #[derive(Clone, Copy, Default, zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::Immutable)]
 struct UserSchedAttr {
@@ -135,7 +133,6 @@ pub(crate) fn sys_sched_setparam(args : SyscallArgs) -> UserRet {
 }
 
 /// `sched_setscheduler(pid, policy, param)`。
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_setscheduler(args : SyscallArgs) -> UserRet {
     let pid = args.arg(0) as isize;
     let policy_raw = args.arg(1) as isize;
@@ -165,7 +162,6 @@ pub(crate) fn sys_sched_setscheduler(args : SyscallArgs) -> UserRet {
 }
 
 /// `sched_getscheduler(pid)`。
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_getscheduler(args : SyscallArgs) -> UserRet {
     let pid = args.arg(0) as isize;
     let task_id = match task::resolve_sched_pid(pid) {
@@ -179,7 +175,6 @@ pub(crate) fn sys_sched_getscheduler(args : SyscallArgs) -> UserRet {
 }
 
 /// `sched_getparam(pid, param)`。
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_getparam(args : SyscallArgs) -> UserRet {
     let pid = args.arg(0) as isize;
     let param_ptr = args.arg(1);
@@ -201,7 +196,6 @@ pub(crate) fn sys_sched_getparam(args : SyscallArgs) -> UserRet {
 }
 
 /// `sched_setaffinity(pid, cpusetsize, mask)`。
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_setaffinity(args : SyscallArgs) -> UserRet {
     let pid = args.arg(0) as isize;
     let cpusetsize = args.arg(1);
@@ -247,7 +241,6 @@ fn can_change_affinity(target : task::TaskId) -> bool {
 }
 
 /// `sched_getaffinity(pid, cpusetsize, mask)`。
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_getaffinity(args : SyscallArgs) -> UserRet {
     let pid = args.arg(0) as isize;
     let cpusetsize = args.arg(1);
@@ -280,7 +273,6 @@ pub(crate) fn sys_sched_getaffinity(args : SyscallArgs) -> UserRet {
 }
 
 /// `sched_setattr(pid, attr, flags)`.
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_setattr(args : SyscallArgs) -> UserRet {
     let pid = args.arg(0) as isize;
     let attr_ptr = args.arg(1);
@@ -326,7 +318,6 @@ pub(crate) fn sys_sched_setattr(args : SyscallArgs) -> UserRet {
 }
 
 /// `sched_getattr(pid, attr, size, flags)`.
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_getattr(args : SyscallArgs) -> UserRet {
     let pid = args.arg(0) as isize;
     let attr_ptr = args.arg(1);
@@ -371,7 +362,6 @@ pub(crate) fn sys_sched_getattr(args : SyscallArgs) -> UserRet {
 }
 
 /// `sched_get_priority_max(policy)`。
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_get_priority_max(args : SyscallArgs) -> UserRet {
     let max = match args.arg(0) as isize {
         SCHED_OTHER_RAW | SCHED_BATCH_RAW | SCHED_IDLE_RAW | SCHED_DEADLINE_RAW => 0,
@@ -382,7 +372,6 @@ pub(crate) fn sys_sched_get_priority_max(args : SyscallArgs) -> UserRet {
 }
 
 /// `sched_get_priority_min(policy)`。
-// 本方法代码由AI完成
 pub(crate) fn sys_sched_get_priority_min(args : SyscallArgs) -> UserRet {
     let min = match args.arg(0) as isize {
         SCHED_OTHER_RAW | SCHED_BATCH_RAW | SCHED_IDLE_RAW | SCHED_DEADLINE_RAW => 0,

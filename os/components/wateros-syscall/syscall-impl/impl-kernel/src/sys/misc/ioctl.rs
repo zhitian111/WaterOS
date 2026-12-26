@@ -1,6 +1,5 @@
 //! `ioctl(2)`：优先按 fd 句柄分发；RTC 与 TTY 兼容 fallback。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -547,7 +546,6 @@ fn tty_char_ioctl(fd: usize, request: u32, argp: usize) -> UserRet {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_ioctl(args: SyscallArgs) -> UserRet {
     let fd = args.arg(0);
     let request = ioctl_req(args.arg(1));

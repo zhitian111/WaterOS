@@ -6,7 +6,6 @@ pub(crate) use aliases::linux_vd_disk_path;
 use aliases::{linux_vd_partition_path, push_block_alias, push_char_alias};
 
 #[derive(Default)]
-// 本结构代码由AI完成
 pub(crate) struct DevFsImpl {
     // 当前 refresh 后的节点快照（块/字符/占位）。
     pub(crate) nodes: Vec<DevNode>,
@@ -19,10 +18,8 @@ pub(crate) struct DevFsImpl {
 }
 
 /// 零大小 [`DevFsManager`] 句柄；实际状态在静态 `DEVFS` 中。
-// 本结构代码由AI完成
 pub struct KernelDevFsManager;
 
-// 本变量代码由AI完成
 static DEVFS: Mutex<DevFsImpl> = Mutex::new(DevFsImpl {
     nodes: Vec::new(),
     block_bindings: Vec::new(),
@@ -31,9 +28,7 @@ static DEVFS: Mutex<DevFsImpl> = Mutex::new(DevFsImpl {
 });
 
 // Linux 风格磁盘名：索引 0 → `/dev/vda`，超过 26 个盘符时截断到 `z`。
-// 本方法代码由AI完成
 impl DevFsManager for KernelDevFsManager {
-// 本方法代码由AI完成
     fn refresh(&mut self) {
         // 先复制包含磁盘/分区角色的驱动注册表快照再持有 devfs 锁，避免锁顺序反转。
         let block_snapshot = block_devices_snapshot();
@@ -121,17 +116,14 @@ impl DevFsManager for KernelDevFsManager {
         );
     }
 
-// 本方法代码由AI完成
     fn set_dt_unsupported_paths(&mut self, paths: Vec<String>) {
         DEVFS.lock().dt_unsupported_paths = paths;
     }
 
-// 本方法代码由AI完成
     fn list_nodes(&self) -> Vec<DevNode> {
         DEVFS.lock().nodes.clone()
     }
 
-// 本方法代码由AI完成
     fn register_block_device(
         &mut self,
         path: &str,
@@ -154,7 +146,6 @@ impl DevFsManager for KernelDevFsManager {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn lookup_block_device(&self, path: &str) -> fs_api_v0::FsResult<SharedBlockDevice> {
         DEVFS
             .lock()
@@ -165,7 +156,6 @@ impl DevFsManager for KernelDevFsManager {
             .ok_or(fs_api_v0::FsError::NotFound)
     }
 
-// 本方法代码由AI完成
     fn register_character_device(
         &mut self,
         path: &str,
@@ -188,7 +178,6 @@ impl DevFsManager for KernelDevFsManager {
         Ok(())
     }
 
-// 本方法代码由AI完成
     fn lookup_character_device(&self, path: &str) -> fs_api_v0::FsResult<SharedCharacterDevice> {
         DEVFS
             .lock()
@@ -199,7 +188,6 @@ impl DevFsManager for KernelDevFsManager {
             .ok_or(fs_api_v0::FsError::NotFound)
     }
 
-// 本方法代码由AI完成
     fn default_root_block_path(&self) -> Option<String> {
         let inner = DEVFS.lock();
         inner
@@ -216,7 +204,6 @@ impl DevFsManager for KernelDevFsManager {
 }
 
 /// 重建 devfs 节点表并返回当前节点数量。
-// 本方法代码由AI完成
 pub fn refresh() -> usize {
     let mut m = KernelDevFsManager;
     m.refresh();
@@ -224,35 +211,30 @@ pub fn refresh() -> usize {
 }
 
 /// 登记 DTB 占位路径（下次 [`refresh`] 时合并进节点表）。
-// 本方法代码由AI完成
 pub fn set_dt_unsupported_paths(paths: Vec<String>) {
     let mut m = KernelDevFsManager;
     m.set_dt_unsupported_paths(paths);
 }
 
 /// 返回当前节点列表快照。
-// 本方法代码由AI完成
 pub fn list_nodes() -> Vec<DevNode> {
     let m = KernelDevFsManager;
     m.list_nodes()
 }
 
 /// 按路径查找块设备句柄。
-// 本方法代码由AI完成
 pub fn lookup_block_device(path: &str) -> fs_api_v0::FsResult<SharedBlockDevice> {
     let m = KernelDevFsManager;
     m.lookup_block_device(path)
 }
 
 /// 按路径查找字符设备句柄。
-// 本方法代码由AI完成
 pub fn lookup_character_device(path: &str) -> fs_api_v0::FsResult<SharedCharacterDevice> {
     let m = KernelDevFsManager;
     m.lookup_character_device(path)
 }
 
 /// 默认根块设备路径：优先 `/dev/vda`，否则取首个块节点。
-// 本方法代码由AI完成
 pub fn default_root_block_path() -> Option<String> {
     let m = KernelDevFsManager;
     m.default_root_block_path()

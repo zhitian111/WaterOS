@@ -51,7 +51,6 @@ fn random_uuid() -> Vec<u8> {
 }
 
 /// 内核 procfs 只读视图（零大小；无实例状态）。
-// 本结构代码由AI完成
 /// 全局单例不缓存任务或目录结果，避免进程退出后泄漏陈旧的用户态可见信息。
 pub struct KernelProcFs;
 
@@ -59,7 +58,6 @@ pub struct KernelProcFs;
 pub fn view() -> &'static KernelProcFs { &KernelProcFs }
 
 impl ProcFsView for KernelProcFs {
-    // 本方法代码由AI完成
     /// 仅报告当前存在、且其 PID/TID/FD 仍可见的节点；解析失败属于普通的“不存在”。
     fn exists(&self, rel_path : &str) -> FsResult<bool> {
         let Some(node) = parse_node(rel_path) else {
@@ -185,7 +183,6 @@ impl ProcFsView for KernelProcFs {
         })
     }
 
-    // 本方法代码由AI完成
     /// 返回当前快照元数据；动态文件大小通过读取内容计算，故可能与随后的读取得到不同快照。
     fn metadata(&self, rel_path : &str) -> FsResult<FsMetadata> {
         let node = parse_node(rel_path).ok_or(FsError::NotFound)?;
@@ -368,7 +365,6 @@ impl ProcFsView for KernelProcFs {
         }
     }
 
-    // 本方法代码由AI完成
     /// 生成普通文件的当前内容；对目录和符号链接返回 `NotAFile`。
     fn read(&self, rel_path : &str) -> FsResult<Vec<u8>> {
         let node = parse_node(rel_path).ok_or(FsError::NotFound)?;
@@ -580,7 +576,6 @@ impl ProcFsView for KernelProcFs {
         }
     }
 
-    // 本方法代码由AI完成
     /// 枚举当前目录快照；进程目录和 fd 目录会过滤已退出任务或已关闭描述符。
     fn read_dir(&self, rel_path : &str) -> FsResult<Vec<FsDirEntry>> {
         let node = parse_node(rel_path).ok_or(FsError::NotFound)?;
