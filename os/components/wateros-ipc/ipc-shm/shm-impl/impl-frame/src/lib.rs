@@ -19,5 +19,5 @@ mod registry;
 mod state;
 
 pub use api_v0::*;
-pub use global::registry;
+pub use global::{MappingGuard, registry};
 pub use registry::{ShmAttachReservation, ShmRegistry};

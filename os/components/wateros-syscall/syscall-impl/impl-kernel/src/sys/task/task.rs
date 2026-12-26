@@ -87,102 +87,53 @@ pub(crate) fn sys_exit(exit_code : isize) -> isize {
 }
 
 pub(crate) fn exit_current_with_wait_code(exit_code : isize) -> isize {
-    let mut process_task = None;
-    let mut process_was_exiting = false;
-    if let Some(task_id) = task::current_task_id() {
-        if let Some(snapshot) = task::process_task_snapshot(task_id) {
-            process_was_exiting = task::process_snapshot(snapshot.pid).is_some_and(|process| {
-                                                                          matches!(process.state,
-                                               task::ProcessState::Exiting(_))
-                                                                      });
-            process_task = Some(snapshot);
+    finish_exit(exit_code, false)
+}
+
+pub(crate) fn sys_exit_group(exit_code : isize) -> isize {
+    exit_group_with_wait_code(normalize_user_exit_code(exit_code))
+}
+
+pub(crate) fn exit_group_with_wait_code(exit_code : isize) -> isize {
+    finish_exit(exit_code, true)
+}
+
+/// 只请求其他线程返回退出路径，让每个线程自行展开其阻塞 syscall 栈并释放 I/O 租约。
+fn finish_exit(exit_code : isize, group : bool) -> isize {
+    let current = task::current_process_task_snapshot();
+    if let Some(snapshot) = &current {
+        if group {
+            super::resources::reap_members(snapshot.pid);
+            let notifications = task::begin_current_process_exit(exit_code);
+            crate::sys::ipc::signal::deliver_parent_death_notifications(notifications);
+            if let Some(tasks) = task::task_ids_for_process(snapshot.pid) {
+                for other in tasks {
+                    if other != snapshot.task_id && !task::interrupt_task(other) {
+                        task::request_task_reschedule(other);
+                    }
+                }
+            }
         }
-        super::wait::wake_clear_child_tid_for_task(task_id);
-        crate::sys::ipc::robust::robust_exit_cleanup(task_id);
-        super::wait::drop_task_runtime_resources(task_id);
+        super::resources::exit(snapshot.task_id);
     }
-    let exit_outcome = task::record_current_task_exit(exit_code);
-    crate::sys::ipc::signal::deliver_parent_death_notifications(
-        exit_outcome.parent_death_notifications.iter().copied());
-    let completed_process = exit_outcome.completed_process;
-    if let (Some(task_id), Some(process_task)) = (task::current_task_id(), process_task) {
-        crate::sys::ipc::signal::on_thread_exit(task_id,
-                                                process_task.pid
-                                                            .raw(),
-                                                completed_process.is_some());
+    let outcome = task::record_current_task_exit(exit_code);
+    crate::sys::ipc::signal::deliver_parent_death_notifications(outcome.parent_death_notifications);
+    if let Some(snapshot) = current {
+        crate::sys::ipc::signal::on_thread_exit(snapshot.task_id, snapshot.pid.raw(),
+                                                outcome.completed_process.is_some());
     }
-    if let Some(pid) = completed_process {
-        // POSIX 记录锁属于进程：最后一个线程退出时立即释放，避免孤儿进程
-        // （父进程不 reap）残留锁导致后续同文件加锁被旧 pid 挡住。
+    // 只有完成最后一个线程的 CPU 执行进程级清理和通知。
+    if let Some(pid) = outcome.completed_process {
         vfs::fd::release_process_all_locks(pid);
         tty::detach_session_by_sid(pid.raw());
         if tty::controlling_sid() == pid.raw() {
             tty::detach_controlling_terminal();
         }
-        if !process_was_exiting {
-            super::super::acct::record_current_process_exit(exit_code);
-        }
+        super::super::acct::record_current_process_exit(exit_code);
         crate::sys::ipc::signal::notify_parent_sigchld(pid);
         task::wake_parent_child_waiters(pid);
     }
     crate::sys::misc::bringup_stats::record_sys_exit();
-    super::vfork::complete_current();
-    // credential 与 Linux zombie 一样保留到 reap。即使紧接着调用
-    // exit_current，在 scheduler 真正切走前本任务仍是 current，不能提前删除。
-    task::exit_current(exit_code)
-}
-
-pub(crate) fn sys_exit_group(exit_code : isize) -> isize {
-    let exit_code = normalize_user_exit_code(exit_code);
-    exit_group_with_wait_code(exit_code)
-}
-
-pub(crate) fn exit_group_with_wait_code(exit_code : isize) -> isize {
-    let mut process_task = None;
-    if let Some(task_id) = task::current_task_id() {
-        super::wait::wake_clear_child_tid_for_task(task_id);
-        if let Some(snapshot) = task::current_process_task_snapshot() {
-            super::wait::reap_exited_member_threads_runtime_resources(snapshot.pid);
-            super::super::acct::record_current_process_exit(exit_code);
-            process_task = Some(snapshot);
-            // 在任何远端重调度前发布 Exiting；否则同组线程可能消费 IPI 后仍观察到 Running，持续运行。
-            let notifications = task::begin_current_process_exit(exit_code);
-            crate::sys::ipc::signal::deliver_parent_death_notifications(notifications);
-            if let Some(task_ids) = task::task_ids_for_process(snapshot.pid) {
-                for sibling in task_ids {
-                    if sibling != task_id {
-                        // 阻塞 syscall 可能持有栈上的 pipe/socket 租约；远程标记 Exited 会跳过 Rust 析构，
-                        // 进程已成为 zombie 后仍可能保持 pipe writer 存活。应改为中断等待；syscall 栈展开后，
-                        // trap 返回处的 ProcessState::Exiting 检查会让线程进入 exit_current_with_wait_code，
-                        // 在本地完成 clear_child_tid、robust-list、fd 和信号清理。
-                        if !task::interrupt_task(sibling) {
-                            task::request_task_reschedule(sibling);
-                        }
-                    }
-                }
-            }
-        }
-        crate::sys::ipc::robust::robust_exit_cleanup(task_id);
-        super::wait::drop_task_runtime_resources(task_id);
-    }
-    let exit_outcome = task::record_current_task_exit(exit_code);
-    crate::sys::ipc::signal::deliver_parent_death_notifications(
-        exit_outcome.parent_death_notifications.iter().copied());
-    let completed_process = exit_outcome.completed_process;
-    if let (Some(task_id), Some(process_task)) = (task::current_task_id(), process_task) {
-        crate::sys::ipc::signal::on_thread_exit(task_id,
-                                                process_task.pid
-                                                            .raw(),
-                                                completed_process.is_some());
-    }
-    if let Some(pid) = completed_process {
-        tty::detach_session_by_sid(pid.raw());
-        if tty::controlling_sid() == pid.raw() {
-            tty::detach_controlling_terminal();
-        }
-        crate::sys::ipc::signal::notify_parent_sigchld(pid);
-        task::wake_parent_child_waiters(pid);
-    }
     super::vfork::complete_current();
     task::exit_current(exit_code)
 }

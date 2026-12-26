@@ -5,9 +5,18 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use alloc::sync::Arc;
 use api_v0::*;
 
 use crate::state::{ProcessSignalState, RealDeadlineEntry, ThreadSignalState};
+
+/// 跨进程 clone 的信号继承。pending、计时器与线程 mask 永不通过此策略共享。
+#[derive(Clone, Copy, Default)]
+pub struct ForkSignalPolicy {
+    pub share_handlers : bool,
+    pub clear_handlers : bool,
+    pub clear_alt_stack : bool,
+}
 
 /// `DATA:` 全局信号注册表：按 PID 存进程共享状态，按 WaterOS task ID 存线程私有状态。
 ///
@@ -21,6 +30,17 @@ pub struct SignalRegistry {
     pub(super) threads : BTreeMap<usize, ThreadSignalState>,
     /// `ITIMER_REAL` 的 deadline 索引，避免每个 tick 扫描所有进程。
     pub(super) real_deadlines : BTreeMap<u128, Vec<RealDeadlineEntry>>,
+}
+
+/// exec 必须先分离共享表，再恢复用户安装的处理器，保留 SIG_IGN。
+fn reset_handlers(process : &mut ProcessSignalState) {
+    let mut actions = *process.actions.lock();
+    for action in &mut actions {
+        if action.has_user_handler() {
+            *action = SignalAction::default_action();
+        }
+    }
+    process.actions = Arc::new(spin::Mutex::new(actions));
 }
 
 impl SignalRegistry {
@@ -50,7 +70,8 @@ impl SignalRegistry {
                         parent_task_id : usize,
                         child_pid : usize,
                         child_task_id : usize,
-                        child_tid : usize)
+                        child_tid : usize,
+                        policy : ForkSignalPolicy)
                         -> SignalResult<()> {
         let parent_thread = *self.threads
                                  .get(&parent_task_id)
@@ -59,14 +80,23 @@ impl SignalRegistry {
                          .get(&parent_thread.pid)
                          .ok_or(SignalError::NoSuchProcess)?;
         let mut child = ProcessSignalState::new();
-        child.actions = parent.actions;
+        if policy.share_handlers {
+            child.actions = parent.actions.clone();
+        } else {
+            *child.actions.lock() = *parent.actions.lock();
+            if policy.clear_handlers {
+                reset_handlers(&mut child);
+            }
+        }
         self.processes
             .insert(child_pid, child);
         self.threads
             .insert(child_task_id, {
                 let mut child_thread =
                     ThreadSignalState::new(child_pid, child_tid, parent_thread.mask);
-                child_thread.alternate_stack = parent_thread.alternate_stack;
+                if !policy.clear_alt_stack {
+                    child_thread.alternate_stack = parent_thread.alternate_stack;
+                }
                 child_thread
             });
         Ok(())
@@ -98,11 +128,7 @@ impl SignalRegistry {
         let process = self.processes
                           .get_mut(&pid)
                           .ok_or(SignalError::NoSuchProcess)?;
-        for action in &mut process.actions {
-            if action.has_user_handler() {
-                *action = SignalAction::default_action();
-            }
-        }
+        reset_handlers(process);
         process.posix_timers
                .clear();
         process.next_posix_timer_id = 0;
@@ -229,8 +255,7 @@ impl SignalRegistry {
         let process = self.processes
                           .get_mut(&pid)
                           .ok_or(SignalError::NoSuchProcess)?;
-        let old = process.actions[sig - 1];
-        process.actions[sig - 1] = action;
+        let old = core::mem::replace(&mut process.actions.lock()[sig - 1], action);
         if action.is_ignore() {
             process.pending
                    .remove(sig);
@@ -462,7 +487,7 @@ impl SignalRegistry {
             self.processes
                 .get_mut(&thread.pid)
                 .ok_or(SignalError::NoSuchProcess)?
-                .actions[sig - 1] = SignalAction::default_action();
+                .actions.lock()[sig - 1] = SignalAction::default_action();
             self.thread_mut(task_id)?
                 .mask
                 .remove(sig);
@@ -725,7 +750,7 @@ impl SignalRegistry {
         if action.flags & SA_RESETHAND != 0 {
             self.processes
                 .get_mut(&thread.pid)?
-                .actions[sig - 1] = SignalAction::default_action();
+                .actions.lock()[sig - 1] = SignalAction::default_action();
         }
         Some(SignalEffect::Handler(PendingSignal { signal : sig,
                                                    scope,
@@ -871,6 +896,21 @@ mod tests {
     }
 
     #[test]
+    fn shared_handlers_become_private_on_exec() {
+        let mut registry = SignalRegistry::new();
+        registry.register_process(10, 100, 10);
+        let policy = super::ForkSignalPolicy { share_handlers: true, ..Default::default() };
+        registry.fork_process(100, 20, 200, 20, policy).unwrap();
+        let mut caught = SignalAction::default_action();
+        caught.handler = 0x4000;
+        registry.set_action(100, SIGUSR1, caught).unwrap();
+        assert_eq!(registry.get_action(200, SIGUSR1).unwrap(), caught);
+        registry.exec_process(200).unwrap();
+        assert_eq!(registry.get_action(200, SIGUSR1).unwrap(), SignalAction::default_action());
+        assert_eq!(registry.get_action(100, SIGUSR1).unwrap(), caught);
+    }
+
+    #[test]
     fn fork_copies_dispositions_and_mask_but_not_timer_or_pending() {
         let mut registry = registry_with_process();
         let action = SignalAction { handler : 0x2000,
@@ -890,7 +930,7 @@ mod tests {
         registry.send_process(10, SIGUSR1)
                 .unwrap();
 
-        registry.fork_process(100, 20, 200, 20)
+        registry.fork_process(100, 20, 200, 20, Default::default())
                 .unwrap();
         assert_eq!(registry.get_action(200, SIGUSR1)
                            .unwrap(),
@@ -1192,7 +1232,7 @@ mod tests {
         registry.replace_alternate_stack(100, stack)
                 .unwrap();
 
-        registry.fork_process(100, 20, 200, 20)
+        registry.fork_process(100, 20, 200, 20, Default::default())
                 .unwrap();
         assert_eq!(registry.alternate_stack(200)
                            .unwrap(),
@@ -1272,7 +1312,7 @@ mod tests {
         let mut registry = registry_with_process();
         let timer_id = registry.create_posix_timer(10, PosixTimerClock::Realtime, SIGALRM)
                                .unwrap();
-        registry.fork_process(100, 20, 200, 20)
+        registry.fork_process(100, 20, 200, 20, Default::default())
                 .unwrap();
         assert_eq!(registry.get_posix_timer(20, timer_id, 0, 0),
                    Err(SignalError::NoSuchTimer));

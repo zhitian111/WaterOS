@@ -5,6 +5,7 @@ pub(crate) mod personality;
 pub(crate) mod pidfd;
 pub(crate) mod priority;
 pub(crate) mod process;
+mod resources;
 pub(crate) mod rlimit;
 pub(crate) mod rseq;
 pub(crate) mod sched;
@@ -35,11 +36,7 @@ pub(crate) use task::{
     sys_yield, syscomp, timer_slack_for_task,
 };
 pub(crate) use unshare::sys_unshare;
-pub(crate) use wait::{
-    drop_reaped_task_runtime_resources, drop_task_runtime_resources,
-    reap_exited_member_threads_runtime_resources, signal_terminate_exit_code, sys_waitid,
-    sys_waitpid, wake_clear_child_tid_for_task,
-};
+pub(crate) use wait::{signal_terminate_exit_code, sys_waitid, sys_waitpid};
 
 #[cfg(feature = "self_test")]
 pub(crate) fn self_test() {

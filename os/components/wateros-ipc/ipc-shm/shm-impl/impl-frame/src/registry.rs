@@ -1,4 +1,4 @@
-//! SysV SHM 段、key 与 task attachment 注册表。
+//! SysV SHM 段、key 与 地址空间 attachment 注册表。
 //!
 //! `ARCH:` 本文件只维护元数据和物理页所有权；用户 VA 预留、页表映射、TLB 刷新均由调用方
 //! 在 registry 锁外完成。
@@ -16,6 +16,8 @@ use crate::state::{ShmAttachment, ShmSegment};
 /// `INVARIANT:` `key_index` 只包含未删除且非 `IPC_PRIVATE` 的段；每个 attachment 对应目标段
 /// 的一个 `nattch` 引用。所有字段必须在 global 的 `SHM_REGISTRY` 锁内修改。
 pub struct ShmRegistry {
+    // Some(n) 表示 n 次并发 fork 快照，None 表示 shmat/shmdt 正在更新映射。
+    pub(super) changes : BTreeMap<usize, Option<usize>>,
     next_id: ShmId,
     /// 下一次 `shmat` 两阶段操作使用的 reservation ID。
     next_attach_reservation_id: usize,
@@ -23,8 +25,8 @@ pub struct ShmRegistry {
     segments: BTreeMap<ShmId, ShmSegment>,
     /// 非 private SysV key 到当前段 ID 的索引。
     key_index: BTreeMap<usize, ShmId>,
-    /// task ID 到该任务的所有 SHM 映射记录。
-    attachments: BTreeMap<TaskId, Vec<ShmAttachment>>,
+    /// 地址空间句柄到 SHM 映射记录。线程、vfork 和 CLONE_VM 共享同一组记录。
+    attachments: BTreeMap<usize, Vec<ShmAttachment>>,
     /// 已经增加 `nattch`、但尚未完成 MM 映射提交的 attach reservation。
     attach_reservations: BTreeMap<usize, ShmId>,
 }
@@ -43,6 +45,7 @@ impl ShmRegistry {
     /// 创建空注册表。
     pub const fn new() -> Self {
         Self {
+            changes: BTreeMap::new(),
             next_id: 1,
             next_attach_reservation_id: 1,
             segments: BTreeMap::new(),
@@ -155,12 +158,12 @@ impl ShmRegistry {
     pub fn attach(
         &mut self,
         shmid: ShmId,
-        task_id: TaskId,
+        aspace: usize,
         base: usize,
         readonly: bool,
     ) -> ShmResult<ShmAttachInfo> {
         let (reservation, _) = self.begin_attach(shmid)?;
-        self.finish_attach(&reservation, task_id, base, readonly)
+        self.finish_attach(&reservation, aspace, base, readonly)
     }
 
     /// `FLOW:` `shmat` 的第一阶段，在 MM 映射前保留一份 `nattch`。
@@ -185,22 +188,22 @@ impl ShmRegistry {
         Ok((ShmAttachReservation { id: reservation_id, shmid }, info))
     }
 
-    /// `FLOW:` `begin_attach` 成功且 MM 映射完成后，以同一个 reservation 提交 task attachment；
+    /// `FLOW:` `begin_attach` 成功且 MM 映射完成后，以同一个 reservation 提交 地址空间 attachment；
     /// 不再增加 `nattch`。
     pub fn finish_attach(
         &mut self,
         reservation: &ShmAttachReservation,
-        task_id: TaskId,
+        aspace: usize,
         base: usize,
         readonly: bool,
     ) -> ShmResult<ShmAttachInfo> {
-        self.finish_attach_with_metadata(reservation, task_id, base, readonly, 0, 0)
+        self.finish_attach_with_metadata(reservation, aspace, base, readonly, 0, 0)
     }
 
     /// 提交映射并记录 Linux `shm_atime/shm_lpid`。
     pub fn finish_attach_with_metadata(&mut self,
                                        reservation : &ShmAttachReservation,
-                                       task_id : TaskId,
+                                       aspace : usize,
                                        base : usize,
                                        readonly : bool,
                                        operator_pid : i32,
@@ -226,7 +229,7 @@ impl ShmRegistry {
                 .clone(),
         };
         self.attachments
-            .entry(task_id)
+            .entry(aspace)
             .or_insert_with(Vec::new)
             .push(ShmAttachment {
                 shmid,
@@ -265,44 +268,44 @@ impl ShmRegistry {
         Ok(())
     }
 
-    /// 返回一个现有 task attachment 的映射快照，但不改变 `nattch`。
+    /// 返回一个现有 地址空间 attachment 的映射快照，但不改变 `nattch`。
     ///
     /// 调用方据此在 registry 锁外解除页表映射；只有成功解除后才能调用 [`Self::detach`]。
-    pub fn attachment_info(&self, task_id: TaskId, base: usize) -> ShmResult<ShmAttachInfo> {
+    pub fn attachment_info(&self, aspace: usize, base: usize) -> ShmResult<ShmAttachInfo> {
         let attach = self
             .attachments
-            .get(&task_id)
+            .get(&aspace)
             .and_then(|list| list.iter().find(|attach| attach.base == base))
             .copied()
             .ok_or(ShmError::Invalid)?;
         self.attachment_info_from_attachment(attach)
     }
 
-    /// 返回一个 task 当前所有 attachment 的快照，不改变 registry。
-    pub fn task_attachments(&self, task_id: TaskId) -> Vec<ShmAttachInfo> {
+    /// 返回一个地址空间当前所有 attachment 的快照，不改变 registry。
+    pub fn attachments_for_space(&self, aspace: usize) -> Vec<ShmAttachInfo> {
         self.attachments
-            .get(&task_id)
+            .get(&aspace)
             .into_iter()
             .flatten()
             .filter_map(|attach| self.attachment_info_from_attachment(*attach).ok())
             .collect()
     }
 
-    /// `FLOW:` `shmdt`：先删除 attachment 并递减 `nattch`，返回页信息给调用方解除页表映射。
-    pub fn detach(&mut self, task_id: TaskId, base: usize) -> ShmResult<ShmAttachInfo> {
-        self.detach_with_metadata(task_id, base, 0, 0)
+    /// `FLOW:` `shmdt`：页表解除成功后删除 attachment 并递减 `nattch`。
+    pub fn detach(&mut self, aspace: usize, base: usize) -> ShmResult<ShmAttachInfo> {
+        self.detach_with_metadata(aspace, base, 0, 0)
     }
 
     /// 解除映射并记录 Linux `shm_dtime/shm_lpid`。
     pub fn detach_with_metadata(&mut self,
-                                task_id : TaskId,
+                                aspace : usize,
                                 base : usize,
                                 operator_pid : i32,
                                 detach_time : i64)
                                 -> ShmResult<ShmAttachInfo> {
         let list = self
             .attachments
-            .get_mut(&task_id)
+            .get_mut(&aspace)
             .ok_or(ShmError::Invalid)?;
         let index = list
             .iter()
@@ -311,7 +314,7 @@ impl ShmRegistry {
         let attach = list.remove(index);
         if list.is_empty() {
             self.attachments
-                .remove(&task_id);
+                .remove(&aspace);
         }
         if let Some(segment) = self.segments.get_mut(&attach.shmid) {
             segment.last_pid = operator_pid;
@@ -377,11 +380,11 @@ impl ShmRegistry {
         Ok(())
     }
 
-    /// `FLOW:` task 退出时摘除其全部 attachment；调用方随后逐项撤销地址空间映射。
-    pub fn drop_task(&mut self, task_id: TaskId) -> Vec<ShmAttachInfo> {
+    /// 仅在地址空间最后一个使用者离开后调用。
+    pub fn drop_address_space(&mut self, aspace: usize) -> Vec<ShmAttachInfo> {
         let Some(list) = self
             .attachments
-            .remove(&task_id)
+            .remove(&aspace)
         else {
             return Vec::new();
         };
@@ -393,33 +396,26 @@ impl ShmRegistry {
             .collect()
     }
 
-    /// `FLOW:` `fork` 复制父 task 的 attachment 关系并增加每段 `nattch`；地址空间层已随
-    /// External VMA 复制共享 PTE，本方法不重复安装页表映射。
-    pub fn fork_task(&mut self, parent: TaskId, child: TaskId) {
-        let parent_attaches = self
-            .attachments
-            .get(&parent)
-            .cloned()
-            .unwrap_or_default();
-        for attach in parent_attaches {
-            let Some(segment) = self
-                .segments
-                .get_mut(&attach.shmid)
-            else {
-                continue;
-            };
-            let Some(nattch) = segment
-                .nattch
-                .checked_add(1)
-            else {
-                continue;
-            };
-            segment.nattch = nattch;
-            self.attachments
-                .entry(child)
-                .or_insert_with(Vec::new)
-                .push(attach);
+    /// 普通 fork 为每个 External VMA 复制一次引用。先检查全部增量，失败时不修改注册表。
+    pub fn fork_address_space(&mut self, parent : usize, child : usize) -> ShmResult<()> {
+        if parent == child || self.attachments.contains_key(&child) {
+            return Err(ShmError::Invalid);
         }
+        let Some(entries) = self.attachments.get(&parent) else { return Ok(()); };
+        let mut counts = BTreeMap::new();
+        for entry in entries {
+            *counts.entry(entry.shmid).or_insert(0usize) += 1;
+        }
+        for (id, count) in &counts {
+            self.segments.get(id).ok_or(ShmError::Invalid)?
+                .nattch.checked_add(*count).ok_or(ShmError::NoMem)?;
+        }
+        let entries = entries.clone();
+        for (id, count) in counts {
+            self.segments.get_mut(&id).expect("validated segment under registry lock").nattch += count;
+        }
+        self.attachments.insert(child, entries);
+        Ok(())
     }
 
     /// 线性探测分配未占用 shmid，跳过 0。

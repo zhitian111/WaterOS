@@ -38,7 +38,7 @@ RISC-V 和 LoongArch 只暴露架构无关的 `TaskTrapSnapshot`、`AddressSpace
 | 结构/所有者 | 关键字段与存储 | 生命周期、并发与不变量 |
 | --- | --- | --- |
 | `TaskControlBlock`（`impl-core/tcb.rs`） | `id/parent_id`；`TaskState`；policy、priority、nice、`vruntime`、统计；`task_cx`；`TaskInner::{Idle,Kernel,User}` 中的内核栈、用户栈、用户映像、地址空间 token 和 trap frame；`ready_cpu_id/running_cpu_id/last_cpu_id/affinity`。 | 由 scheduler registry 持有；新建为 `Ready` 但 `ready_cpu_id=None`，资源初始化完成后才发布。一个任务至多在一个 ready queue，`Running` 时不在 ready queue；`Exited` 不得再次入队。fork 建立独立 TCB/栈/现场，clone 建立独立执行流但可共享进程地址空间，exec 替换当前用户资源。 |
-| `ProcessControlBlock` / `ProcessTask`（`impl-core/process.rs`） | PID、父 PID、leader、`state`、地址空间引用、PGID/SID、rlimit/umask/caps、`exec_in_progress`；线程表记录 TID、`ProcessTaskState`、TLS、`clear_child_tid`、comm。 | `ProcessRegistry` 的 `BTreeMap<ProcessId, ...>` 加 `pid_for_task`、`task_for_thread` 三张索引表；访问经关中断后的 `MultiprocessorSafeCell`。leader/member 分别记录；所有线程退出后 PCB 变为 `Exited` 并保留为 zombie，父 wait/reap 后才删除索引，地址空间在锁外释放。 |
+| `ProcessControlBlock` / `ProcessTask`（`impl-core/process.rs`） | PID、父 PID、leader、`state`、地址空间引用、PGID/SID、rlimit/caps、`exec_in_progress`；线程表记录 TID、`ProcessTaskState`、TLS、`clear_child_tid`、comm。 | `ProcessRegistry` 的 `BTreeMap<ProcessId, ...>` 加 `pid_for_task`、`task_for_thread` 三张索引表；访问经关中断后的 `MultiprocessorSafeCell`。leader/member 分别记录；所有线程退出后 PCB 变为 `Exited` 并保留为 zombie，父 wait/reap 后才删除索引，地址空间在锁外释放。 |
 | `MultiClassScheduler` / `CPUState` | 每 CPU current/idle、online、affinity 可选任务、五类 ready queue、timer/context-switch 统计、`need_resched`；全局 `TaskRegistry`、`WaitQueues`、timekeeper CPU 和迁移/IPI 状态。 | 调度器由 `SCHEDULER_READY: AtomicBool` Release 发布、Acquire 检查；主体由 `MultiprocessorSafeCell` 保护，通常在关中断临界区访问。`CURRENT_TASK_IDS`、`CURRENT_ASPACE_PTRS`、`CURRENT_TICK` 用 Release 写/Relaxed 或 Acquire 读供条件回调和诊断读取，不能替代主体锁。 |
 | ready 队列 | FIFO/RR 按 priority 1..99 分桶；Other/Batch 按 `BTreeMap<VRunTime, VecDeque<TaskId>>`；Idle fair queue；每 CPU 另有物理 idle task。 | `pick_next_runnable` 先实时类，再 Other/Batch 最小 vruntime，最后 Idle/物理 idle。FIFO 不因普通时间片轮转；RR 到期重调度；fair 类 tick 按 nice 增加 vruntime。任务迁移须符合 affinity 且目标 CPU online。 |
 | `WaitQueues` 与等待目标 | `TaskWaitTarget::{WaitQueue,TaskExit,ChildExit,Manual}`，可选 `wake_tick`，`TaskWaitResult::{Woken,TimedOut,Interrupted}`。 | `schedule_wait` 在同一调度临界区复查 `wait_target_ready`、摘除当前任务、入阻塞/超时队列再切换，避免检查与入队之间丢唤醒。timekeeper CPU 推进全局 tick 和超时，其它 CPU 只推进本地统计/时间片；唤醒后重新选择合法 CPU。 |
@@ -91,7 +91,9 @@ flowchart TD
     ER --> EQ[保留当前调度实体，重新发布/返回用户态]
 ```
 
-fork 的 TCB 拥有独立地址空间和 trap frame，子 syscall 返回 0；clone 线程共享进程级语义
+PCB 以 `Arc<AddressSpaceOwner>` 持有映像。普通 fork 新建页表，`CLONE_VM` 和 vfork 共享原对象。
+exec 替换当前进程的引用，最后一个引用在注册表锁外释放。`AddressSpaceRef` 只提供快照。
+每个子任务有自己的 trap frame，子 syscall 返回 0。clone 线程共享进程级语义
 （包括地址空间边界），但有自己的内核栈、上下文和可选 TLS。两者都采用“创建但不入队”
 的回滚点：侧表继承失败时 `discard_unstarted_task` 和对应 registry abort 不会留下可运行
 半初始化任务。`execve_current` 通过 `exec_in_progress` 形成线程组屏障，替换当前用户映像

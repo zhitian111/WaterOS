@@ -18,7 +18,7 @@
 
 ## PCB 与索引
 
-`ProcessControlBlock` 保存 pid、parent、leader、地址空间引用、PGID/SID、线程表、rlimit、umask、caps、PDEATHSIG、subreaper、stop/continue wait 标志等。`ProcessRegistry` 同时维护：
+`address_space.rs` 管理共享页表的最后释放。`ProcessControlBlock` 保存 pid、parent、leader、地址空间引用、PGID/SID、线程表、rlimit、caps、PDEATHSIG、subreaper、stop/continue wait 标志等。`ProcessRegistry` 同时维护：
 
 ```text
 processes: PID -> PCB

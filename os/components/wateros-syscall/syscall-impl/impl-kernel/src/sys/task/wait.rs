@@ -1,5 +1,4 @@
-//! 等待子进程系统调用与退出清理辅助：`waitpid`、`waitid`、退出资源释放。
-//! 本模块代码由AI完成
+//! 等待子进程状态变化并写回 waitpid 或 waitid 结果。
 use alloc::vec::Vec;
 
 use api_v0::ErrNo;
@@ -9,10 +8,10 @@ use task::ProcessId;
 
 use crate::sys::task::rlimit::RLIMIT_CORE;
 use crate::sys::time::timer::{
-    account_child_cpu, child_cpu_from_exited, ticks_to_timeval, write_child_rusage,
+    account_child_cpu, child_cpu_from_exited, write_child_rusage,
     write_zero_rusage, ChildCpuTicks,
 };
-use crate::user_copy::{copy_from_user_struct, copy_to_user_struct, copy_to_user_struct_in_aspace};
+use crate::user_copy::copy_to_user_struct;
 
 /// 等待目标类型：任意子进程、指定进程组、或特定进程。
 #[derive(Clone, Copy)]
@@ -69,51 +68,6 @@ impl UserSigInfo {
     }
 }
 
-/// 写 0 到 `clear_child_tid` 并 futex 唤醒 join 等待者；写失败仍唤醒。
-pub(crate) fn wake_clear_child_tid_for_task(task_id : task::TaskId) -> usize {
-    use core::sync::atomic::fence;
-
-    let Some(clear_child_tid) = task::task_clear_child_tid(task_id) else {
-        return 0;
-    };
-    let addr = clear_child_tid.user_addr();
-    if addr == 0 {
-        return 0;
-    }
-    let Some(task_snapshot) = task::process_task_snapshot(task_id) else {
-        return 0;
-    };
-    let tid_raw = task_snapshot.tid
-                               .raw();
-    let Some(user_aspace) =
-        task::process_snapshot(task_snapshot.pid).and_then(|process| process.address_space)
-                                                 .map(|aspace| aspace.user_aspace_ptr())
-    else {
-        return 0;
-    };
-    // Linux 的 clear_child_tid 语义是退出时执行一次 put_user(0)，随后 futex
-    // wake；这里不需要比较交换。普通用户写还能正确处理延迟映射和 COW 页，
-    // 避免原子 CAS 访问失败后 tid 值残留，导致 pthread_join 永久等待。
-    let clear_result = copy_to_user_struct_in_aspace(user_aspace, addr, &0u32);
-    fence(core::sync::atomic::Ordering::SeqCst);
-    let woken = super::super::futex::wake_user_addr(user_aspace, addr);
-    log::trace!("[pthread-debug] clear_child_tid task_id={} tid={} addr={:#x} write_ok={} \
-                 woken={}",
-                task_id,
-                tid_raw,
-                addr,
-                clear_result.is_ok(),
-                woken,);
-    if let Err(err) = clear_result {
-        log::warn!("[exit] clear_child_tid write failed task_id={} tid={} addr={:#x}: {:?}",
-                   task_id,
-                   tid_raw,
-                   addr,
-                   err,);
-    }
-    woken
-}
-
 /// 信号终止进程的 wait(2) 编码：负值表示被信号杀死，低 7 位为信号号，bit7 为 core dump。
 pub(crate) fn signal_terminate_exit_code(signal : usize, task_id : usize) -> isize {
     let mut status = (signal & 0x7F) as isize;
@@ -151,62 +105,6 @@ fn write_wait_status(status_ptr : usize, status : i32) -> Result<(), ErrNo> {
         return Ok(());
     }
     copy_to_user_struct(status_ptr, &status)
-}
-
-fn drop_exited_task_resources(exited : &task::ExitedTask) {
-    let aspace = exited.trap_frame
-                       .as_ref()
-                       .map(|frame| frame.user_aspace_ptr())
-                       .unwrap_or(0);
-    drop_task_runtime_resources_with_aspace(exited.id, aspace);
-    // 凭证作为 zombie 状态的一部分保留到 reap；这里做最终幂等清理。
-    cred::drop_task_cred(exited.id);
-}
-
-pub(crate) fn drop_task_runtime_resources(task_id : task::TaskId) {
-    let aspace = if task::current_task_id() == Some(task_id) {
-        task::current_task_user_aspace_ptr()
-    } else {
-        0
-    };
-    drop_task_runtime_resources_with_aspace(task_id, aspace);
-}
-
-pub(crate) fn drop_task_runtime_resources_with_aspace(task_id : task::TaskId, aspace : usize) {
-    super::task::drop_timer_slack(task_id);
-    crate::sys::ipc::sysv_sem::task_exit(task_id);
-    ipc::futex::cancel_task_wait(task_id);
-    super::super::shm::drop_task_attachments(task_id, aspace);
-    vfs::cwd::drop_task_cwd(task_id);
-    vfs::mount_ns::drop_task_mount_ns(task_id);
-    let terminal_ids = vfs::fd::drop_task_fd_table(task_id);
-    for terminal_id in terminal_ids {
-        for event in tty::take_control_events(terminal_id) {
-            crate::sys::ipc::signal::send_kernel_signal_to_process_group(
-                task::ProcessId::from_raw(event.process_group), event.signal);
-        }
-    }
-    // 不在这里删除凭证。这个函数也由“当前线程正在退出”的路径调用，
-    // 后续退出收尾（信号、vfork、记账）仍可能查询 current credentials。
-    // 凭证由 reap/rollback 路径回收。
-}
-
-pub(crate) fn reap_exited_member_threads_runtime_resources(pid : task::ProcessId) {
-    let aspace = task::process_snapshot(pid).and_then(|process| process.address_space)
-                                            .map(|address_space| address_space.user_aspace_ptr())
-                                            .unwrap_or(0);
-    let reaped = task::reap_exited_member_threads(pid);
-    crate::sys::misc::bringup_stats::record_reap_member_threads(reaped.len());
-    for exited in reaped {
-        drop_reaped_task_runtime_resources(exited.id, aspace);
-    }
-}
-
-pub(crate) fn drop_reaped_task_runtime_resources(task_id : task::TaskId, aspace : usize) {
-    crate::sys::ipc::robust::drop_robust_state(task_id);
-    crate::sys::ipc::signal::drop_thread_state(task_id);
-    drop_task_runtime_resources_with_aspace(task_id, aspace);
-    cred::drop_task_cred(task_id);
 }
 
 // ── 子进程等待辅助 ─────────────────────────────────────────────
@@ -324,7 +222,7 @@ fn finish_wait_process_result(parent_pid : task::ProcessId,
     }
     account_child_cpu(parent_pid, child_cpu);
     for exited in &exited_tasks {
-        drop_exited_task_resources(exited);
+        super::resources::reap(exited.id);
     }
     UserRet::from_success(pid.raw())
 }
@@ -350,7 +248,7 @@ fn finish_waitid_process_result(parent_pid : task::ProcessId,
     }
     account_child_cpu(parent_pid, child_cpu);
     for exited in &exited_tasks {
-        drop_exited_task_resources(exited);
+        super::resources::reap(exited.id);
     }
     UserRet::from_success(0)
 }

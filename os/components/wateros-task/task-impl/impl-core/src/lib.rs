@@ -25,7 +25,9 @@ use base::sync::MultiprocessorSafeCell;
 use base_config::task::MAX_CPUS;
 use spin::Mutex;
 
+mod address_space;
 mod process;
+pub use address_space::{AddressSpaceOwner, register_address_space_cleanup};
 mod tcb;
 
 pub use api_v0::TaskBootstrap;
@@ -62,8 +64,9 @@ pub fn init_process_registry() {
         }
         PROCESS_REGISTRY_READY.store(true, Ordering::Release);
     }
-    registry_cell().exclusive_access()
-                   .clear();
+    let old = core::mem::replace(&mut *registry_cell().exclusive_access(), ProcessRegistry::new());
+    // 地址空间的释放可以进入 MM 和 IPC，必须在注册表锁外进行。
+    drop(old);
     for cache in PROCESS_IO_CACHE.iter() {
         cache.lock().take();
     }
@@ -391,16 +394,6 @@ pub fn set_process_rlimit(pid : ProcessId,
                           limit : api_v0::ResourceLimit)
                           -> ProcessResult<()> {
     with_process_registry(|registry| registry.set_process_rlimit(pid, resource, limit))
-}
-
-/// 读取进程 umask。
-pub fn get_process_umask(pid : ProcessId) -> Option<u32> {
-    with_process_registry(|registry| registry.get_process_umask(pid))
-}
-
-/// 设置进程 umask。
-pub fn set_process_umask(pid : ProcessId, mask : u32) -> ProcessResult<()> {
-    with_process_registry(|registry| registry.set_process_umask(pid, mask))
 }
 
 /// 读取进程 parent-death-signal。

@@ -583,17 +583,6 @@ pub(crate) fn abort_clone_thread_signal(child_task_id : usize) {
     ipc::signal::drop_thread(child_task_id);
 }
 
-pub(crate) fn on_fork(parent_task_id : usize,
-                      child_pid : usize,
-                      child_task_id : usize,
-                      child_tid : usize)
-                      -> Result<(), SignalError> {
-    ipc::signal::fork_process(parent_task_id,
-                              child_pid,
-                              child_task_id,
-                              child_tid)
-}
-
 pub(crate) fn on_clone_thread(parent_task_id : usize,
                               child_task_id : usize,
                               child_tid : usize)

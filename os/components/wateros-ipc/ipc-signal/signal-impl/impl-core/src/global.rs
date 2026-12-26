@@ -54,13 +54,14 @@ pub fn ensure_process<I>(pid : usize,
 pub fn fork_process(parent_task_id : usize,
                     child_pid : usize,
                     child_task_id : usize,
-                    child_tid : usize)
+                    child_tid : usize,
+                    policy : crate::ForkSignalPolicy)
                     -> SignalResult<()> {
     with_registry(|registry| {
         registry.fork_process(parent_task_id,
                               child_pid,
                               child_task_id,
-                              child_tid)
+                              child_tid, policy)
     })
 }
 

@@ -14,7 +14,7 @@ use api_v0::{
     ResourceLimit, SeccompWhitlist, SecompMode, TaskClearTid, TaskExitCode, TaskId, ThreadId,
 };
 
-use crate::process;
+use crate::{address_space::AddressSpaceOwner, process};
 
 #[derive(Clone, Debug)]
 struct ProcessTask {
@@ -117,7 +117,7 @@ pub struct ProcessControlBlock {
     pid : ProcessId,
     leader_task_id : TaskId,
     parent_pid : Option<ProcessId>,
-    address_space : Option<AddressSpaceRef>,
+    address_space : Option<Arc<AddressSpaceOwner>>,
     rlimits : BTreeMap<usize, ResourceLimit>,
     /// 进程组 id；fork 继承，由 `setpgid` 更新。
     pgid : ProcessId,
@@ -146,8 +146,6 @@ pub struct ProcessControlBlock {
     stop_wait_pending : bool,
     //SIGCONT 等待通知标记。
     continued_wait_pending : bool,
-    /// 文件创建权限掩码（umask）；fork 时继承。
-    umask : u32,
     /// 父进程死亡时发送给本进程的信号（`prctl PR_SET_PDEATHSIG`）；0 表示未设置。
     parent_death_signal : i32,
     /// Linux 将 PDEATHSIG 绑定到创建线程；线程成为孤儿后，收养它的 subreaper/init
@@ -173,14 +171,6 @@ impl RetiredProcess {
                            .keys()
                            .copied()
                            .collect();
-        if let Some(aspace) = self.process
-                                  .address_space
-        {
-            let ptr = aspace.user_aspace_ptr();
-            if ptr != 0 {
-                mm_api::user_aspace_lifecycle::drop_user_aspace_on_task_exit(ptr);
-            }
-        }
         (snapshot, task_ids)
     }
 }
@@ -190,7 +180,7 @@ impl ProcessControlBlock {
         ProcessSnapshot { pid : self.pid,
                           leader_task_id : self.leader_task_id,
                           parent_pid : self.parent_pid,
-                          address_space : self.address_space,
+                          address_space : self.address_space.as_ref().map(|slot| slot.snapshot()),
                           task_count : self.tasks.len(),
                           state : self.state,
                           pgid : self.pgid,
@@ -371,7 +361,7 @@ impl ProcessRegistry {
         let process = ProcessControlBlock { pid,
                                             leader_task_id : task_id,
                                             parent_pid,
-                                            address_space,
+                                            address_space : address_space.map(AddressSpaceOwner::new),
                                             rlimits : BTreeMap::new(),
                                             pgid : pid,
                                             tasks : map,
@@ -389,7 +379,6 @@ impl ProcessRegistry {
                                             keep_caps : false,
                                             stop_wait_pending : false,
                                             continued_wait_pending : false,
-                                            umask : 0o022,
                                             seccomp_mode : None,
                                             seccomp_whitelist : SeccompWhitlist { len : 0,
                                                                                   syscall:
@@ -435,12 +424,16 @@ impl ProcessRegistry {
         {
             return Err(ProcessError::ProcessNotFound);
         }
+        // 共享页表只增加强引用。只有 token 与句柄都相同才是同一地址空间。
+        let shared = match (&parent.address_space, address_space) {
+            (Some(owner), Some(view)) if owner.snapshot() == view => Some(owner.clone()),
+            _ => None,
+        };
         let parent_rlimits = parent.rlimits
                                    .clone();
         let parent_pgid = parent.pgid;
         let parent_sid = parent.sid;
         let parent_dumpable = parent.dumpable;
-        let parent_umask = parent.umask;
         let parent_caps = parent.caps;
         let parent_keep_caps = parent.keep_caps;
         let parent_comm = parent.tasks
@@ -449,13 +442,15 @@ impl ProcessRegistry {
                                 .comm;
         let child_pid = self.create_process_for_task(child_task_id,
                                                      Some(child_parent_pid),
-                                                     address_space)?;
+                                                     address_space.filter(|_| shared.is_none()))?;
         if let Some(process) = self.process_mut(child_pid) {
+            if shared.is_some() {
+                process.address_space = shared;
+            }
             process.rlimits = parent_rlimits;
             process.pgid = parent_pgid;
             process.sid = parent_sid;
             process.dumpable = parent_dumpable;
-            process.umask = parent_umask;
             process.caps = parent_caps;
             process.keep_caps = parent_keep_caps;
             process.parent_death_source = Some(ParentDeathSource::Task(source_task_id));
@@ -466,19 +461,6 @@ impl ProcessRegistry {
             }
         }
         Ok(child_pid)
-    }
-
-    pub fn get_process_umask(&self, pid : ProcessId) -> Option<u32> {
-        self.processes
-            .get(&pid)
-            .map(|process| process.umask)
-    }
-
-    pub fn set_process_umask(&mut self, pid : ProcessId, mask : u32) -> ProcessResult<()> {
-        let process = self.process_mut(pid)
-                          .ok_or(ProcessError::ProcessNotFound)?;
-        process.umask = mask;
-        Ok(())
     }
 
     pub fn get_parent_death_signal(&self, pid : ProcessId) -> Option<i32> {
@@ -882,16 +864,11 @@ impl ProcessRegistry {
                           .get(&task_id)?;
         task.clear_child_tid
     }
-    // 获取指定进程的地址空间，返回 Option<AddressSpaceRef>
-    pub fn update_process_address_space(&mut self,
-                                        pid : ProcessId,
-                                        address_space : Option<AddressSpaceRef>)
-                                        -> ProcessResult<()> {
-        let process = self.processes
-                          .get_mut(&pid)
-                          .ok_or(ProcessError::ProcessNotFound)?;
-        process.address_space = address_space;
-        Ok(())
+    /// 采用新映像的页表。调用者必须在退出注册表临界区后释放旧引用。
+    pub fn replace_address_space(&mut self, pid : ProcessId, view : AddressSpaceRef)
+                                -> ProcessResult<Option<Arc<AddressSpaceOwner>>> {
+        let process = self.processes.get_mut(&pid).ok_or(ProcessError::ProcessNotFound)?;
+        Ok(process.address_space.replace(AddressSpaceOwner::new(view)))
     }
 
     pub fn process_snapshot(&self, pid : ProcessId) -> Option<ProcessSnapshot> {

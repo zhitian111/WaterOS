@@ -1,6 +1,5 @@
 //! SysV 共享内存 syscall 子集（`shmget` / `shmctl` / `shmat` / `shmdt`）。
 
-//! 本模块代码由AI完成
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
@@ -88,7 +87,6 @@ const _ : () = assert!(core::mem::size_of::<Shmid64Ds>() == 112);
 const _ : () = assert!(core::mem::size_of::<Shminfo64>() == 72);
 const _ : () = assert!(core::mem::size_of::<ShmInfo>() == 48);
 
-// 本方法代码由AI完成
 pub(crate) fn sys_shmget(args : SyscallArgs) -> UserRet {
     let key = args.arg(0);
     let size = args.arg(1);
@@ -112,7 +110,6 @@ pub(crate) fn sys_shmget(args : SyscallArgs) -> UserRet {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_shmctl(args : SyscallArgs) -> UserRet {
     let shmid = args.arg(0);
     let cmd = args.arg(1) & !IPC_64;
@@ -275,10 +272,13 @@ fn segment_snapshot(segment : &ipc::shm::ShmSegmentInfo) -> Shmid64Ds {
     }
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_shmat(args : SyscallArgs) -> UserRet {
+    task::register_address_space_cleanup(release_attachments);
     let Some(handle) = current_user_aspace_handle() else {
         return UserRet::from_error(ErrNo::EFAULT);
+    };
+    let Some(_mapping) = ipc::shm::MappingGuard::change(handle) else {
+        return UserRet::from_error(ErrNo::EAGAIN);
     };
     let shmid = args.arg(0);
     let shmaddr = args.arg(1);
@@ -328,7 +328,7 @@ pub(crate) fn sys_shmat(args : SyscallArgs) -> UserRet {
 
     match ipc::shm::registry().lock()
                               .finish_attach_with_metadata(&reservation,
-                                                           task_id(),
+                                                           handle,
                                                            base,
                                                            readonly,
                                                            process_id(),
@@ -371,16 +371,18 @@ fn may_attach_segment(segment : &ipc::shm::ShmSegmentInfo,
     permission & required == required
 }
 
-// 本方法代码由AI完成
 pub(crate) fn sys_shmdt(args : SyscallArgs) -> UserRet {
     let Some(handle) = current_user_aspace_handle() else {
         return UserRet::from_error(ErrNo::EFAULT);
+    };
+    let Some(_mapping) = ipc::shm::MappingGuard::change(handle) else {
+        return UserRet::from_error(ErrNo::EAGAIN);
     };
     let base = args.arg(0);
     // 先在锁内复制 attachment，再释放锁解除页表映射。attachment 仍保留在 registry 中，
     // 因而并发 IPC_RMID 不会在 unmap 前回收共享帧。
     let info = match ipc::shm::registry().lock()
-                                         .attachment_info(task_id(), base)
+                                         .attachment_info(handle, base)
     {
         Ok(info) => info,
         Err(error) => return UserRet::from_error(shm_error_to_errno(error)),
@@ -389,39 +391,22 @@ pub(crate) fn sys_shmdt(args : SyscallArgs) -> UserRet {
         return UserRet::from_error(error);
     }
     match ipc::shm::registry().lock()
-                              .detach_with_metadata(task_id(),
+                              .detach_with_metadata(handle,
                                                     base,
                                                     process_id(),
                                                     now_seconds()) {
         Ok(_) => UserRet::from_success(0),
-        // 同一 task 不会同时在两个 CPU 上执行 syscall；此处失败意味着 registry 已被违规修改。
         Err(error) => UserRet::from_error(shm_error_to_errno(error)),
     }
 }
 
-pub(crate) fn drop_task_attachments(task_id : task::TaskId, aspace_handle : usize) {
-    if aspace_handle == 0 {
-        let _ = ipc::shm::registry().lock().drop_task(task_id);
-        return;
-    }
-    let attached = ipc::shm::registry().lock().task_attachments(task_id);
-    for info in &attached {
-        if unmap_shared_range(aspace_handle, info).is_ok() {
-            // 仅在地址空间不再引用帧后递减 nattch，避免把仍映射的页交还 allocator。
-            let _ = ipc::shm::registry().lock().detach(task_id, info.base);
-        }
-    }
+/// 仅在最后一个持有该地址空间的进程释放映像时注销共享映射。
+fn release_attachments(handle : usize) {
+    ipc::shm::registry().lock().drop_address_space(handle);
 }
 
-pub(crate) fn fork_task_attachments(parent : task::TaskId,
-                                    child : task::TaskId,
-                                    _child_aspace_handle : usize)
-                                    -> Result<(), ErrNo> {
-    // 地址空间 fork 已按 External VMA 原样复制 PTE，且不会增减普通 frame 引用；
-    // 此处只复制 SHM registry 的 attachment 关系和 nattch。
-    ipc::shm::registry().lock()
-                        .fork_task(parent, child);
-    Ok(())
+pub(crate) fn fork_attachments(parent : usize, child : usize) -> Result<(), ErrNo> {
+    ipc::shm::registry().lock().fork_address_space(parent, child).map_err(shm_error_to_errno)
 }
 
 fn map_attach_pages(handle : usize,
@@ -484,7 +469,6 @@ fn unmap_shared_range(handle : usize, info : &ShmAttachInfo) -> Result<(), ErrNo
     }).map_err(mm_err_to_errno)
 }
 
-// 本方法代码由AI完成
 fn shm_error_to_errno(error : ShmError) -> ErrNo {
     match error {
         ShmError::Invalid => ErrNo::EINVAL,
@@ -493,8 +477,4 @@ fn shm_error_to_errno(error : ShmError) -> ErrNo {
         ShmError::NoMem => ErrNo::ENOMEM,
         ShmError::NoSys => ErrNo::ENOSYS,
     }
-}
-
-fn task_id() -> task::TaskId {
-    task::current_task_id().expect("shm syscall requires a current task")
 }

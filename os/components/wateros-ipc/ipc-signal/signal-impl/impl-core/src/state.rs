@@ -94,7 +94,7 @@ impl PosixTimerState {
 /// 这一份状态。
 #[derive(Clone, Debug)]
 pub(super) struct ProcessSignalState {
-    pub(super) actions : [SignalAction; NSIG],
+    pub(super) actions : alloc::sync::Arc<spin::Mutex<[SignalAction; NSIG]>>,
     pub(super) pending : SignalSet,
     pub(super) real : IntervalTimerState,
     pub(super) virtual_timer : IntervalTimerState,
@@ -107,7 +107,7 @@ pub(super) struct ProcessSignalState {
 
 impl ProcessSignalState {
     pub(super) fn new() -> Self {
-        Self { actions : [SignalAction::default_action(); NSIG],
+        Self { actions : alloc::sync::Arc::new(spin::Mutex::new([SignalAction::default_action(); NSIG])),
                pending : SignalSet::empty(),
                real : IntervalTimerState::default(),
                virtual_timer : IntervalTimerState::default(),
@@ -118,7 +118,7 @@ impl ProcessSignalState {
                total_cpu_ns : 0 }
     }
 
-    pub(super) fn action(&self, sig : usize) -> SignalAction { self.actions[sig - 1] }
+    pub(super) fn action(&self, sig : usize) -> SignalAction { self.actions.lock()[sig - 1] }
 
     pub(super) fn timer(&self, which : usize) -> SignalResult<&IntervalTimerState> {
         match which {

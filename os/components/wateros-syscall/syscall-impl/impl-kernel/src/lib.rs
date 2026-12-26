@@ -126,12 +126,6 @@ pub fn terminate_current_thread(exit_code : isize) -> ! {
     unreachable!("exit_current_with_wait_code must not return")
 }
 
-/// 透明转发至 `sys::drop_reaped_task_runtime_resources`。
-#[inline]
-pub fn drop_reaped_task_runtime_resources(task_id : usize, aspace : usize) {
-    sys::drop_reaped_task_runtime_resources(task_id, aspace);
-}
-
 /// 透明转发至 `sys::record_user_page_fault_handled`。
 #[inline]
 pub fn record_user_page_fault_handled() { sys::record_user_page_fault_handled(); }

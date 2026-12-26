@@ -104,7 +104,7 @@ pub const WAITPID : usize = 260; // wait4
 pub const WAITID : usize = 95;
 pub const KILL : usize = 129;
 pub const EXEC : usize = 221; // execve
-pub const UNSHARE : usize = 272;
+pub const UNSHARE : usize = 97;
 pub const SETNS : usize = 268;
 
 // 调度与时间

@@ -11,6 +11,7 @@ SMP 下子任务提前运行。
 | 文件 | 作用 |
 | --- | --- |
 | `clone.rs` / `vfork.rs` | fork、clone、clone3、vfork 创建和失败回滚。 |
+| `resources.rs` | 创建事务、继承、失败回滚、执行时清理、线程退出和回收。 |
 | `execve.rs` | ELF 替换、线程组收敛、CLOEXEC 和地址空间切换。 |
 | `task.rs` / `wait.rs` | exit、wait4/waitid、资源回收与 SIGCHLD。 |
 | `process.rs` | PID/TID、进程组、会话和 set_tid_address。 |
@@ -30,44 +31,22 @@ SMP 下子任务提前运行。
 
 ## 生命周期与锁
 
-```text
-clone/fork
-  -> 创建未入队 TCB/PCB
-  -> 初始化 signal、cred、fd、cwd、mount namespace、SHM 等侧表
-  -> start_* 发布 Ready，必要时定向 IPI
+`clone.rs::create_child` 先创建尚未入队的调度实体。`resources::PendingChild` 从此处接管失败回滚。
+成功继承资源、写入 TID、安装可选 pidfd 并更新 cgroup 后，只有 `publish` 可以让子任务入队。
+vfork 父任务在发布后等待子任务 exec 或退出。
 
-exit
-  -> 记录 PCB/TCB 退出状态并唤醒 wait/pidfd 观察者
-  -> 锁外释放 fd、signal、futex、SHM、MM 等资源
-  -> 父进程 wait 后 reap PCB 与调度实体
-```
+| 标志 | 共享范围 |
+| --- | --- |
+| `CLONE_VM` | 进程持有同一个地址空间对象，SysV SHM 映射只计一次 |
+| `CLONE_FILES` | 共享描述符表。普通 fork 只共享打开文件对象 |
+| `CLONE_FS` | 共享根目录、cwd、umask。执行路径、argv、env 和 auxv 保持独立快照 |
+| `CLONE_NEWNS` | 新建挂载命名空间，与 `CLONE_FS` 互斥 |
+| `CLONE_SIGHAND` | 跨进程共享处理器，需同时指定 `CLONE_VM` |
+| `CLONE_SYSVSEM` | 共享 SEM_UNDO 列表，最后一个成员离开时回放 |
+| `CLONE_THREAD` | 同一进程中的线程，要求共享 VM 和处理器。TLS、信号 mask、clear_child_tid 由线程持有 |
 
-scheduler lock、process registry lock 与任何 VFS/MM/IPC 锁不能嵌套到调度或用户
-复制。失败路径必须撤销已建立的每个侧表，不能留下“存在但永远不入队”的子任务。
-
-### fork 创建事务的实际顺序
-
-`clone.rs::do_fork` 的关键设计是：子 task 在所有外围资源准备完成前不进入 scheduler Ready 队列。
-
-```mermaid
-sequenceDiagram
-    participant S as sys_clone/clone3
-    participant MM
-    participant T as task core
-    participant Side as signal/VFS/cred/SHM
-    participant Sch as scheduler
-    S->>MM: fork_user_aspace 或取得 vfork 共享空间
-    S->>T: fork_current_parented，创建未发布 child
-    S->>S: 写 parent_tid/child_tid，设置 clear_child_tid
-    S->>Side: signal -> timer slack -> cwd/fd/mount -> cred -> SHM
-    S->>S: 可选安装 pidfd/写入用户指针
-    S->>Sch: start_fork_child
-    Note over S,Side: 任一步失败由 abort_initialized_fork 逆序清理
-```
-
-`CLONE_FILES` 共享 fd 表，否则复制 descriptor 表但继续共享打开文件描述；`CLONE_FS` 决定 cwd/root
-共享；`CLONE_NEWNS` 与 `CLONE_FS` 互斥。新增 side table 必须同时加入成功继承和
-`abort_initialized_fork` 回滚。
+`unshare` 使用两架构的 generic64 编号 97，可分离 FILES、FS、NEWNS 和 SYSVSEM。
+分离挂载命名空间时同时复制文件系统上下文。exec 自动分离文件描述符表和信号处理器表。
 
 ### wait4/waitid 的事件语义
 
@@ -86,13 +65,10 @@ sequenceDiagram
 
 ### exit 与 reap 的资源边界
 
-task core 先发布线程/进程退出状态，使 wait 和 pidfd 能观察 zombie；syscall 组合层随后在锁外调用
-`drop_task_runtime_resources_with_aspace`，依次清 timer slack、SEM_UNDO、futex wait、SHM attachment、
-cwd/mount namespace、fd、epoll 和 UNIX socket。robust futex、signal thread state 与 credential 在
-reap/回滚路径完成幂等清理。
-
-凭证刻意保留到 reap，因为当前线程退出后续的信号/vfork/记账仍可能查询它。新增资源时先决定它应在
-exit 立即释放，还是作为 zombie 可观察状态保留到 reap，不能在两处无条件重复释放。
+线程在自己的退出路径上处理 clear_child_tid、robust futex 和运行期绑定。组退出请求其他线程解除等待，
+使它们有机会释放栈上的 I/O 租约。最后一个线程统一释放进程记录锁、处理控制终端、记账并通知父进程。
+凭证保留到 reap。wait 只执行最终清理，回收时不会再次按旧地址空间句柄解除共享映射。
+exec 终止的同组线程由 `resources::exec` 统一收尾。
 
 ## 增加 task syscall 的落点
 

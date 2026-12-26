@@ -1,9 +1,9 @@
 # ipc-shm
 
-[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../readme.md)
+[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../README.md)
 
 `ipc-shm` 实现 WaterOS 当前支持范围内的 SysV 共享内存。它管理段 ID、SysV key、物理帧和
-task attachment 元数据，但不解析 syscall ABI，也不直接修改用户页表。
+地址空间 attachment 元数据，但不解析 syscall ABI，也不直接修改用户页表。
 
 ## 模块分层
 
@@ -30,7 +30,7 @@ task attachment 元数据，但不解析 syscall ABI，也不直接修改用户�
 - 当前支持 `shmget`、`shmat`、`shmdt` 和 `shmctl(IPC_RMID)` 的核心语义。
 - SHM registry 拥有共享段的物理页。MM 只建立或删除 PTE，不能把这些页交给普通 frame
   allocator 回收。
-- attachment 使用 WaterOS `TaskId` 标识拥有映射的任务，不使用 Linux PID/TID 替代。
+- attachment 按地址空间句柄登记。线程与 `CLONE_VM` 子进程访问同一组记录。
 - `shmat` 使用 reservation 分成“锁内登记”和“锁外映射”两阶段，避免持 SHM 锁进入 MM。
 - `IPC_RMID` 只删除 key 可见性并标记段；已有映射继续使用，直到最后一个 attachment 消失。
 - SHM registry 锁不覆盖 address-space/MM 锁，也不能跨越用户复制、调度、等待或 TLB IPI。
@@ -55,20 +55,21 @@ sys_shmget(key, size, flags)
 
 ```text
 sys_shmat(shmid, address, flags)
-  -> ShmRegistry::begin_attach(task_id, shmid, ...)
+  -> ShmRegistry::begin_attach(shmid)
   -> 锁内增加 nattch，创建唯一 reservation，并复制物理页快照
   -> 释放 SHM registry 锁
   -> MM 选择/预留用户 VA 并映射共享页
-  -> 成功：finish_attach(token, base)
+  -> 成功：finish_attach(token, aspace, base, readonly)
   -> 失败：cancel_attach_reservation(token)
 ```
 
 解除映射和删除：
 
 ```text
-shmdt / task exit
-  -> registry 取得 ShmAttachInfo 并删除 attachment
-  -> 锁外由 MM 解除用户页表映射
+shmdt
+  -> 在 registry 内取得快照，在锁外解除映射，成功后扣减 nattch
+exec 或回收时最后一个地址空间引用消失
+  -> drop_address_space 扣减全部剩余引用，再由 MM 销毁页表
 
 IPC_RMID
   -> 删除 key_index 并标记 segment removed
@@ -92,13 +93,14 @@ IPC_RMID
 
 attachment 和 reservation 状态位于 `state.rs`，两阶段操作位于 `registry.rs`。
 
-- attachment 记录 task、ShmId、用户映射基址、长度和映射属性。
+- attachment 记录地址空间、ShmId、用户映射基址、长度和映射属性。
 - `begin_attach` 先增加 nattch 并返回唯一 token，使并发 `IPC_RMID` 无法在 MM 映射期间提前
   释放物理页。
-- `finish_attach` 只能消费匹配 token，并把已完成映射登记到 task attachment 表。
+- `finish_attach` 只能消费匹配 token，并把已完成映射登记到 地址空间 attachment 表。
 - `cancel_attach_reservation` 撤销失败映射的临时 nattch，并在满足删除条件时回收段。
-- `detach`、`drop_task` 和任务退出清理会移除 attachment 并返回 MM 解除映射需要的快照。
-- fork 可以复制父任务的 attachment 登记；若子页表映射失败，调用方必须执行对应回滚。
+- 普通 fork 在复制页表与增加 `nattch` 之间持有 `MappingGuard::snapshot`。多个快照可以共存。
+- `shmat` 和 `shmdt` 通过 `MappingGuard::change` 独占该地址空间的映射变更，竞争失败返回 `EAGAIN`。
+- 最后一个映像所有者离开时，task 组件在注册表锁外调用 `drop_address_space`。
 
 每个成功的 `begin_attach` 都必须进入 finish 或 cancel，不能遗漏 token，也不能重复消费。
 
@@ -109,9 +111,9 @@ attachment 和 reservation 状态位于 `state.rs`，两阶段操作位于 `regi
 
 - `segments` 是 `ShmId -> segment` 主表。
 - `key_index` 将未删除的非-private SysV key 映射到 ShmId。
-- `attachments` 按 task 维护现有用户映射。
+- `attachments` 按地址空间维护现有用户映射。
 - reservation 表协调锁内元数据与锁外 MM 映射的提交/回滚。
-- 提供 create/get、remove、begin/finish/cancel attach、detach、task cleanup 和 fork 复制操作。
+- 提供 create/get、remove、begin/finish/cancel attach、detach、地址空间清理 和 fork 复制操作。
 - 所有跨 MM 的调用都先生成独立快照并释放 registry 锁。
 
 ## SHM聚合层实现功能
@@ -123,7 +125,7 @@ attachment 和 reservation 状态位于 `state.rs`，两阶段操作位于 `regi
 - 调用方可以在 registry 锁内完成短小元数据操作，但必须在访问 MM、用户地址或调度器之前
   释放该锁。
 
-排查共享内存泄漏时，应对照任务退出是否调用 attachment cleanup，以及每个 begin-attach 是否
+排查共享内存泄漏时，应对照最后一份地址空间引用释放时是否清理 attachment，以及每个 begin-attach 是否
 有唯一的 finish/cancel；排查页表错误时则检查 MM 映射和 TLB 路径，不应让 SHM registry
 回收仍被映射的设备页或共享页。
 

@@ -25,12 +25,6 @@ pub(super) fn wait_for_completion(child: TaskId, wait: WaitQueue) {
     let _ = wait.try_release_empty();
 }
 
-/// 判断当前任务是否仍在使用 vfork 父任务的地址空间。
-pub(super) fn current_is_child() -> bool {
-    task::current_task_id()
-        .is_some_and(|task_id| VFORK_CHILDREN.lock().contains_key(&task_id))
-}
-
 /// 当前子任务完成 exec 或退出后，解除登记并唤醒被挂起的父任务。
 pub(super) fn complete_current() -> bool {
     let Some(task_id) = task::current_task_id() else {

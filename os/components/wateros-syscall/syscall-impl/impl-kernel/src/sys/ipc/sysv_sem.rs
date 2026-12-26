@@ -2,7 +2,7 @@
 //!
 //! 一次 `semop` 的整组操作在同一把短锁内先模拟、后提交，因此不会留下
 //! 部分更新。阻塞时释放 registry 锁并按 tick 休眠；`IPC_RMID` 后等待者返回
-//! `EIDRM`。`SEM_UNDO` 以 task 为生命周期单位，在任务资源清理时回放。
+//! `EIDRM`。`SEM_UNDO` 由 CLONE_SYSVSEM 共享，最后一个成员退出或分离时回放。
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -116,7 +116,9 @@ struct SemaphoreRegistry {
     next_id : i32,
     by_id : BTreeMap<i32, SemaphoreSet>,
     by_key : BTreeMap<i32, i32>,
-    // 应在 task 退出时加回 semval 的调整量。
+    // 组 ID 独立于任务编号，创建者可以先退出。
+    next_group : usize,
+    groups : BTreeMap<usize, usize>,
     undo : BTreeMap<(usize, i32, u16), i32>,
 }
 
@@ -125,7 +127,17 @@ impl SemaphoreRegistry {
         Self { next_id : 1,
                by_id : BTreeMap::new(),
                by_key : BTreeMap::new(),
+               next_group : 1,
+               groups : BTreeMap::new(),
                undo : BTreeMap::new() }
+    }
+
+    fn group(&mut self, task : usize) -> usize {
+        *self.groups.entry(task).or_insert_with(|| {
+            let group = self.next_group;
+            self.next_group = group.checked_add(1).expect("SEM_UNDO group id exhausted");
+            group
+        })
     }
 
     fn alloc_id(&mut self) -> Result<i32, ErrNo> {
@@ -423,6 +435,7 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
             } else {
                 // SEM_UNDO 也是事务的一部分：先聚合同一 semnum 的调整并验证，
                 // 所有检查通过后才修改 semval 和 undo registry。
+                let group = registry.group(task_id);
                 let mut undo_delta = [0i32; SEMMSL];
                 for operation in &operations {
                     if operation.flags & SEM_UNDO != 0 && operation.op != 0 {
@@ -442,7 +455,7 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
                         continue;
                     }
                     let current = registry.undo
-                                          .get(&(task_id, id, number as u16))
+                                          .get(&(group, id, number as u16))
                                           .copied()
                                           .unwrap_or(0);
                     match current.checked_add(delta) {
@@ -467,7 +480,7 @@ fn do_semop(args : SyscallArgs, timed : bool) -> UserRet {
                     if delta == 0 {
                         continue;
                     }
-                    let key = (task_id, id, number as u16);
+                    let key = (group, id, number as u16);
                     let next = registry.undo
                                        .get(&key)
                                        .copied()
@@ -795,8 +808,15 @@ fn set_snapshot(set : &SemaphoreSet) -> Semid64Ds {
                 ..Semid64Ds::default() }
 }
 
-/// 任务退出时回放 `SEM_UNDO`。不存在的/已删除的集合被自然忽略。
-pub(crate) fn task_exit(task_id : usize) {
+/// 未发布子任务在首次 semop 之前继承该列表，包括父任务此前积累的调整。
+pub(crate) fn share_undo(parent : usize, child : usize) {
+    let mut registry = SEMAPHORES.lock();
+    let group = registry.group(parent);
+    registry.groups.insert(child, group);
+}
+
+/// 退出和 unshare 都解除一次绑定。最后的成员离开时才回放调整。
+pub(crate) fn release_undo(task_id : usize) {
     let pid = task::process_task_snapshot(task_id).map(|snapshot| {
                                                       snapshot.pid
                                                               .raw()
@@ -806,9 +826,11 @@ pub(crate) fn task_exit(task_id : usize) {
                                                   .unwrap_or(0);
     let timestamp = now_seconds();
     let mut registry = SEMAPHORES.lock();
+    let Some(group) = registry.groups.remove(&task_id) else { return; };
+    if registry.groups.values().any(|other| *other == group) { return; }
     let undo = core::mem::take(&mut registry.undo);
     for ((owner, semid, number), adjustment) in undo {
-        if owner != task_id {
+        if owner != group {
             registry.undo
                     .insert((owner, semid, number), adjustment);
             continue;

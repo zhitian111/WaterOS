@@ -7,7 +7,7 @@ use crate::{
     ProcessTaskRole, TaskClearTid, TaskExitCode, TaskId, UserImageInfo, UserStack,
 };
 
-pub use impl_core::ParentDeathNotification;
+pub use impl_core::{ParentDeathNotification, register_address_space_cleanup};
 
 pub struct TaskExitOutcome {
     /// 若本次退出使整个进程完成，记录已完成的进程 ID。
@@ -38,7 +38,8 @@ pub fn fork_current(child_stack : usize,
     fork_current_parented(child_stack, new_aspace_ptr, new_satp, false)
 }
 
-/// fork 子进程；`clone_parent` 为真时，新进程与调用进程成为兄弟。
+/// 创建未发布的子进程。传入调用进程自己的地址空间时共享其强引用，
+/// 否则仅在成功时接管新页表。clone_parent 为真时子进程与调用进程成为兄弟。
 pub fn fork_current_parented(child_stack : usize,
                              new_aspace_ptr : usize,
                              new_satp : usize,
@@ -65,48 +66,6 @@ pub fn fork_current_parented(child_stack : usize,
                                                       parent_task.task_id,
                                                       child_id,
                                                       address_space)
-    });
-    if registered.is_err() {
-        scheduler::discard_unstarted_task(child_id);
-        return None;
-    }
-    Some(child_id)
-}
-
-/// 创建临时共享父进程地址空间的 vfork 子进程。
-/// 子进程不持有该地址空间的所有权；在子进程 exec 或退出前，地址空间始终由父进程所有。
-pub fn vfork_current(child_stack : usize,
-                     shared_aspace_ptr : usize,
-                     shared_satp : usize)
-                     -> Option<TaskId> {
-    vfork_current_parented(child_stack, shared_aspace_ptr, shared_satp, false)
-}
-
-/// vfork 版本的 `CLONE_PARENT` 语义；地址空间仍从当前调用者共享。
-pub fn vfork_current_parented(child_stack : usize,
-                              shared_aspace_ptr : usize,
-                              shared_satp : usize,
-                              clone_parent : bool)
-                              -> Option<TaskId> {
-    let parent_task = crate::process::current_process_task_snapshot()?;
-    let parent_pid = parent_task.pid;
-    let parent_process = crate::process::process_snapshot(parent_pid)?;
-    let child_parent_pid = if clone_parent {
-        parent_process.parent_pid?
-    } else {
-        parent_pid
-    };
-    let child_parent_leader = crate::process::process_snapshot(child_parent_pid)?.leader_task_id;
-    let child_id = scheduler::create_fork_child(child_stack,
-                                                shared_aspace_ptr,
-                                                shared_satp,
-                                                child_parent_leader)?;
-    let registered = active_impl::with_process_registry(|registry| {
-        registry.create_process_like_fork_with_parent(parent_pid,
-                                                      child_parent_pid,
-                                                      parent_task.task_id,
-                                                      child_id,
-                                                      None)
     });
     if registered.is_err() {
         scheduler::discard_unstarted_task(child_id);
@@ -171,7 +130,8 @@ pub fn execve_current(entry_pc : usize,
                       user_aspace_ptr : usize,
                       image_info : UserImageInfo,
                       stack_info : UserStack) {
-    let current_pid = crate::process::current_process_task_snapshot().map(|task| task.pid);
+    let current_pid = crate::process::current_process_task_snapshot()
+        .expect("exec commit requires a registered process").pid;
     scheduler::execve_current(entry_pc,
                               sp,
                               argc,
@@ -181,17 +141,12 @@ pub fn execve_current(entry_pc : usize,
                               user_aspace_ptr,
                               image_info,
                               stack_info);
-    if let Some(pid) = current_pid {
-        active_impl::with_process_registry(|registry| {
-            let _ = registry.update_process_address_space(
-                pid,
-                Some(AddressSpaceRef::new(
-                    AddressSpaceHandle::from_raw(satp),
-                    user_aspace_ptr,
-                )),
-            );
-        });
-    }
+    let old = active_impl::with_process_registry(|registry| {
+        registry.replace_address_space(current_pid, AddressSpaceRef::new(
+            AddressSpaceHandle::from_raw(satp), user_aspace_ptr))
+    }).expect("exec process cannot disappear before commit");
+    // 切换完成后才交还旧引用；共享此映像的其他进程仍持有自己的引用。
+    drop(old);
 }
 
 /// 标记当前任务退出；若本次操作使整个进程完成退出，则返回该进程 PID。

@@ -96,6 +96,8 @@ impl CloneFlags {
     pub const CLONE_PARENT : Self = Self(0x0000_8000);
     pub const CLONE_THREAD : Self = Self(0x0001_0000);
     pub const CLONE_TASK_GROUP : Self = Self::CLONE_THREAD;
+    /// 共享 SysV 信号量的 SEM_UNDO 调整列表。
+    pub const CLONE_SYSVSEM : Self = Self(0x0004_0000);
     pub const CLONE_SETTLS : Self = Self(0x0008_0000);
     pub const CLONE_PARENT_SETTID : Self = Self(0x0010_0000);
     pub const CLONE_CHILD_CLEARTID : Self = Self(0x0020_0000);
@@ -127,7 +129,7 @@ impl BitOrAssign for CloneFlags {
     fn bitor_assign(&mut self, rhs : Self) { self.0 |= rhs.0; }
 }
 
-/// 用户地址空间共享资源引用。
+/// 用户地址空间快照。它不延长映射寿命，实际所有权由进程注册表保存。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AddressSpaceRef {
     // 架构相关硬件 token（RISC-V satp / LoongArch PGDL+ASID）

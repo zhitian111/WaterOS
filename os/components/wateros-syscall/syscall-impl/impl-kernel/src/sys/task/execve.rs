@@ -119,32 +119,8 @@ fn do_execve(path_ptr : usize, argv_ptr : usize, envp_ptr : usize) -> Result<(),
 
     let (argc, argv_ptr, envp_ptr) = initial_entry_args(new_sp, final_argv_refs.len());
 
-    crate::sys::ipc::signal::on_exec(current_signal_task, &killed_threads);
-
-    let old_aspace = task::current_task_user_aspace_ptr();
-    let vfork_child = super::vfork::current_is_child();
-    let current_tid = task::current_task_id().expect("execve requires a current task");
-    super::super::shm::drop_task_attachments(current_tid, old_aspace);
-    for exited in &killed_threads {
-        super::wait::drop_task_runtime_resources_with_aspace(exited.id, old_aspace);
-        cred::drop_task_cred(exited.id);
-    }
-    if !vfork_child {
-        mm::kernel_mm::drop_user_aspace(old_aspace);
-    }
-
-    // 越过不可回退点：后续操作不可传播错误，否则进程将处于无地址空间的死亡状态。
-    // 只能 log 警告后继续，确保 execve 最终一定成功。
-    match vfs::fd::close_cloexec_fds_for_current_task() {
-        Ok(terminal_ids) => {
-            crate::sys::fs::close::dispatch_terminal_events(&terminal_ids);
-        }
-        Err(e) => {
-            log::warn!("[execve] close_cloexec_fds failed (continuing): {:?}",
-                       e);
-        }
-    }
-
+    let current_tid = current_signal_task;
+    super::resources::exec(current_tid, &killed_threads);
     // S_ISUID/S_ISGID：exec 时把有效 uid/gid 换成文件属主（su/sudo/mount 等
     // setuid-root 程序依赖）。Linux 同步更新 saved；WaterOS 简化模型只动
     // effective/saved（real 保持不变）。
@@ -200,9 +176,7 @@ fn do_execve(path_ptr : usize, argv_ptr : usize, envp_ptr : usize) -> Result<(),
                          new_elf.user_aspace_ptr,
                          image_info,
                          stack_info);
-    if vfork_child {
-        super::vfork::complete_current();
-    }
+    super::vfork::complete_current();
 
     Ok(())
 }

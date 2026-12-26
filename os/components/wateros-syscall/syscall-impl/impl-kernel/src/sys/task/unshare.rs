@@ -1,27 +1,30 @@
-//! `unshare(2)`：创建新挂载命名空间（`CLONE_NEWNS`）。
-//! 本模块代码由AI完成
+//! 分离调用线程的文件描述符、文件系统上下文和挂载命名空间。
 
-use api_v0::ErrNo;
-use api_v0::SyscallArgs;
-use api_v0::UserRet;
+use api_v0::{ErrNo, SyscallArgs, UserRet};
+use task::CloneFlags;
 
-const CLONE_NEWNS : usize = 0x0002_0000;
-
-// 本方法代码由AI完成
 pub(crate) fn sys_unshare(args : SyscallArgs) -> UserRet {
-    let flags = args.arg(0);
-    if flags == 0 {
-        return UserRet::from_success(0);
-    }
-    if flags != CLONE_NEWNS {
-        log::warn!("[syscall] unshare(nr=272) unsupported flags={:#x}",
-                   flags);
+    let flags = CloneFlags::from_bits(args.arg(0));
+    let supported = CloneFlags::CLONE_FS | CloneFlags::CLONE_FILES | CloneFlags::CLONE_NEWNS | CloneFlags::CLONE_SYSVSEM;
+    if flags.bits() & !supported.bits() != 0 {
         return UserRet::from_error(ErrNo::EINVAL);
     }
-    let task_id = match task::current_task_id() {
-        Some(id) => id,
-        None => return UserRet::from_error(ErrNo::ESRCH),
+    let Some(id) = task::current_task_id() else {
+        return UserRet::from_error(ErrNo::ESRCH);
     };
-    vfs::mount_ns::unshare_mount_ns(task_id);
+    if flags.contains(CloneFlags::CLONE_FILES) {
+        if let Err(error) = vfs::fd::unshare_fd_table() {
+            return UserRet::from_error(crate::vfs_util::vfs_error_to_errno(error));
+        }
+    }
+    if flags.contains(CloneFlags::CLONE_FS) || flags.contains(CloneFlags::CLONE_NEWNS) {
+        vfs::cwd::copy_cwd_from_parent(id, id);
+    }
+    if flags.contains(CloneFlags::CLONE_NEWNS) {
+        vfs::mount_ns::unshare_mount_ns(id);
+    }
+    if flags.contains(CloneFlags::CLONE_SYSVSEM) {
+        crate::sys::ipc::sysv_sem::release_undo(id);
+    }
     UserRet::from_success(0)
 }

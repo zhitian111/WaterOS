@@ -74,7 +74,8 @@ trap signal 路径通过 `deliver_pending_signal(frame, restart)` 决定是否�
 
 `dispatch_syscall_from_trap` 只对非负结果计 `/proc/<pid>/io`：read family 计读，write family 计写，sendfile/splice/copy_file_range 同时计两侧。partial 正返回按实际字节计；错误不计。统计发生在 handler 返回后，设计上不再持 VFS/设备锁，避免 task-accounting 锁反转。
 
-fork/clone/exec/exit 涉及 syscall 层拥有的 signal、robust futex、fd、timer、IPC 等状态。task 被 wait reap 后还要调用 `drop_reaped_task_runtime_resources(task_id, aspace)`。新增 per-task syscall 状态必须接入 fork copy/share、exec reset、thread exit、group exit、reap 五条生命周期，不能只在成功创建处插入全局表。
+生命周期入口在 [sys/task/resources.rs](src/sys/task/resources.rs)。新增状态须说明继承、失败回滚、
+exec、退出和回收规则。[任务系统调用手册](src/sys/task/README.md) 说明各阶段的责任。
 
 ## 新 syscall 修改模板
 

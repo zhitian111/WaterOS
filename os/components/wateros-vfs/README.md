@@ -40,7 +40,7 @@ ext4/inode 的磁盘实现（由 `wateros-fs`）、块设备传输（由 `watero
 | 状态 | 关键字段/存储 | 并发与生命周期不变量 |
 | --- | --- | --- |
 | `PerTaskFdRegistry` | `TaskId -> Vec<Option<SharedIoHandle>>`，另有 close-on-exec/path-only 标志表 | registry 内锁/可变借用保护槽位；`SharedIoHandle` 以 `Arc<Mutex<OpenFileDescription>>` 共享，`close_once` 保证幂等；任务创建时建立，close/exec 时释放对应槽位 |
-| `PerTaskCwdRegistry` | 任务到 cwd、进程 root、`CLONE_FS` 共享关系的表（`cwd.rs`） | fork 复制或按 `CLONE_FS` 共享；解析不得越过虚拟 root，任务退出时清理 |
+| `PerTaskCwdRegistry` | 任务到 cwd、root、umask 的绑定和执行映像快照（`cwd.rs`） | `CLONE_FS` 只共享目录、root 与掩码。执行路径与参数按写时复制分离，任务退出时清理 |
 | `MountNamespace`/`MountEntry` | 根挂载及辅助挂载的前缀、`mount_id`、`fstype`、传播属性；全局 registry 由 `MultiprocessorSafeCell` 发布 | `resolve_route` 按最长前缀选择 Root/AuxRw/AuxRo/Pseudo 路由；挂载 ID 单调分配，命名空间按任务引用，卸载后不再接受新路由 |
 | `StableNodeLease`/detached 状态 | `(mount_id,node_id)` 到稳定 inode 的弱引用表；unlink 后句柄可持有 detached 数据 | 打开句柄持有 lease；最后一个引用释放时回收未发布 tmpfile/缓存元数据，内容版本原子递增 |
 | `GlobalFilePageCache` | `GLOBAL_CACHE: Mutex<Option<Arc<_>>>`；`FileCacheKey{mount_gen,stable,path}`、帧池、LRU、每文件脏页版本 | `files -> FileEntryInner -> state -> FS` 锁顺序；I/O 在 `state` 锁外执行；脏页版本匹配才标记 clean；挂载代次切换原地清空并复用帧池 |

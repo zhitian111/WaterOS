@@ -7,7 +7,6 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use api_v0::{
@@ -19,8 +18,8 @@ use impl_fd_session::{PerTaskCwdRegistry, PATH_MAX};
 
 use crate::root;
 
-static mut CWD_REGISTRY: MaybeUninit<MultiprocessorSafeCell<PerTaskCwdRegistry>> = MaybeUninit::uninit();
-static CWD_REGISTRY_READY: AtomicUsize = AtomicUsize::new(0);
+static CWD_REGISTRY: MultiprocessorSafeCell<PerTaskCwdRegistry> =
+    MultiprocessorSafeCell::new(PerTaskCwdRegistry::new());
 static OPEN_RESOLVER_REGISTERED: AtomicUsize = AtomicUsize::new(0);
 
 fn ensure_open_path_resolver_registered() {
@@ -33,14 +32,20 @@ fn ensure_open_path_resolver_registered() {
 
 /// 全局 per-task cwd 注册表。
 pub fn registry() -> &'static MultiprocessorSafeCell<PerTaskCwdRegistry> {
-    if CWD_REGISTRY_READY.load(Ordering::Acquire) == 0 {
-        unsafe {
-            CWD_REGISTRY.write(MultiprocessorSafeCell::new(PerTaskCwdRegistry::new()));
-        }
-        CWD_REGISTRY_READY.store(1, Ordering::Release);
-        ensure_open_path_resolver_registered();
-    }
-    unsafe { &*CWD_REGISTRY.as_ptr() }
+    ensure_open_path_resolver_registered();
+    &CWD_REGISTRY
+}
+
+/// 读取当前文件系统上下文的创建掩码。
+pub fn current_umask() -> VfsResult<u32> {
+    let task = crate::fd::current_task_id()?;
+    Ok(registry().exclusive_access().umask(task))
+}
+
+/// 在同一临界区读出旧值并写入新掩码，CLONE_FS 共享者立即可见。
+pub fn replace_umask(mask: u32) -> VfsResult<u32> {
+    let task = crate::fd::current_task_id()?;
+    Ok(registry().exclusive_access().replace_umask(task, mask))
 }
 
 /// 新用户/内核任务分配 id 后初始化 cwd 为 `/`。
@@ -412,10 +417,15 @@ pub fn self_test() {
     assert_eq!(reg.get_cwd(b), "/");
     *reg.get_cwd_mut(a) = String::from("/glibc/basic");
     let c: task::TaskId = 22;
-    reg.share_cwd_from_parent(c, a);
+
     assert_eq!(reg.get_cwd(c), "/glibc/basic");
     reg.set_exe_path(a, "/glibc/basic/read");
     reg.set_argv(a, vec![String::from("read"), String::from("arg1")]);
+    reg.share_cwd_from_parent(c, a);
+    reg.replace_umask(c, 0o077);
+    assert_eq!(reg.umask(a), 0o077);
+    assert_eq!(reg.umask(b), 0o022);
+    reg.set_exe_path(a, "/bin/other");
     assert_eq!(reg.get_exe_path(c), Some("/glibc/basic/read"));
     assert_eq!(
         reg.get_argv(c).map(|v| v.to_vec()),
@@ -426,8 +436,12 @@ pub fn self_test() {
         reg.get_argv(b).map(|v| v.to_vec()),
         Some(vec![String::from("read"), String::from("arg1")])
     );
+    reg.drop_task(a);
+    reg.init_task_cwd(a);
+    assert_eq!(reg.umask(a), 0o022);
+    assert_eq!(reg.get_cwd(c), "/glibc/basic");
     reg.drop_task(c);
-    assert_eq!(reg.get_cwd(a), "/glibc/basic");
+    reg.drop_task(b);
     reg.drop_task(a);
     assert_eq!(reg.get_cwd(a), "/");
 

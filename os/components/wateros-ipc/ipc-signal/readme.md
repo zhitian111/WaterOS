@@ -1,6 +1,6 @@
 # ipc-signal
 
-[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../readme.md)
+[项目首页](../../../../README.md) · [内核工程](../../../README.md) · [wateros-ipc](../README.md)
 
 `ipc-signal` 维护 Linux 风格的进程级和线程级信号状态。它负责 disposition、mask、pending、
 备用信号栈和 timer 状态机，但不直接调度任务，也不读写用户态 signal frame。
@@ -27,7 +27,9 @@
 
 ## 实现说明
 
-- 进程共享 disposition、process pending、interval/POSIX timer 和 CPU timer 统计。
+- 同一进程的线程共享 disposition、process pending、interval/POSIX timer 和 CPU timer 统计。
+- `ForkSignalPolicy` 单独控制跨进程处理器共享、清除处理器和备用栈。`CLONE_SIGHAND` 仅共享处理器表，
+  exec 先分离再重置用户处理器。处理器表的锁始终位于 signal registry 锁内。
 - 每个线程独立保存 blocked mask、thread pending、临时等待 mask、sigwait 集合和备用信号栈。
 - 普通信号使用 64 位 `SignalSet` 保存 pending，同一种普通信号最多保留一个 pending 位，不累计
   重复投递次数。

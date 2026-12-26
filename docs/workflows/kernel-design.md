@@ -16,3 +16,5 @@ python3 scripts/testing/kernel_design_smoke.py --arch la --case fd --smp 2
 
 在用例目录放置独立的 `.c` 文件即可增加检查。用 `--case` 选择一个文件名去掉扩展名后的用例，可重复传入。
 不指定时按文件名运行所有用例。`fd` 覆盖文件别名、Unix socket、epoll 和执行时关闭。
+
+`lifecycle` 验证失败回滚、线程创建和 join、私有 fork、共享 VM 和信号处理器、unshare、SysV SHM 和 SEM_UNDO。

@@ -171,19 +171,14 @@ pub(crate) fn sys_setrlimit(args : SyscallArgs) -> UserRet {
 /// `umask(mask)` — 设置文件创建权限掩码并返回旧值。
 pub(crate) fn sys_umask(args : SyscallArgs) -> UserRet {
     let new_mask = (args.arg(0) & 0o777) as u32;
-    let Some(pid) = task::current_process_task_snapshot().map(|s| s.pid) else {
-        return UserRet::from_error(ErrNo::ESRCH);
-    };
-    let old_mask = task::process_umask(pid).unwrap_or(0o022);
-    let _ = task::set_process_umask(pid, new_mask);
-    UserRet::from_success(old_mask as usize)
+    match vfs::cwd::replace_umask(new_mask) {
+        Ok(old) => UserRet::from_success(old as usize),
+        Err(_) => UserRet::from_error(ErrNo::ESRCH),
+    }
 }
 
-/// 读取当前进程的 umask（文件创建时用于过滤权限位）。
-pub(crate) fn current_umask() -> u32 {
-    task::current_process_task_snapshot().and_then(|s| task::process_umask(s.pid))
-                                         .unwrap_or(0o022)
-}
+/// 文件创建时使用调用线程的文件系统上下文。
+pub(crate) fn current_umask() -> u32 { vfs::cwd::current_umask().unwrap_or(0o022) }
 
 /// `prlimit64(pid, resource, new_limit, old_limit)` — 查询/设置指定进程资源限制。
 pub(crate) fn sys_prlimit64(args : SyscallArgs) -> UserRet {

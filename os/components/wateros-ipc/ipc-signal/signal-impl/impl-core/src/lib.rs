@@ -18,3 +18,4 @@ mod state;
 mod timer;
 
 pub use global::*;
+pub use registry::ForkSignalPolicy;

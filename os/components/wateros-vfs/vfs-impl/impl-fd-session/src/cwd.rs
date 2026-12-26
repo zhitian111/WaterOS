@@ -1,227 +1,225 @@
-//! 以 [`task::TaskId`] 为 key 的 per-task 工作目录字符串。
-//! 本模块代码由AI完成
+//! CLONE_FS 共享 cwd、根目录和 umask。进程映像是独立的写时复制快照。
+//! 调用者在 VFS 注册表锁内完成操作，文件系统上下文编号不依赖任务编号。
 
-extern crate alloc;
+use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 
-use alloc::collections::BTreeMap;
-use alloc::string::{String, ToString};
-use alloc::vec::Vec;
+pub const PATH_MAX : usize = 256;
 
-/// 与 syscall 路径拷贝上限一致。
-pub const PATH_MAX: usize = 256;
+#[derive(Clone)]
+struct FsContext {
+    cwd : String,
+    root : String,
+    umask : u32,
+}
 
-/// 全局 per-task cwd 表。
-// 本结构代码由AI完成
+impl Default for FsContext {
+    fn default() -> Self {
+        Self { cwd : String::from("/"),
+               root : String::from("/"),
+               umask : 0o022 }
+    }
+}
+
+#[derive(Clone, Default)]
+struct ExecInfo {
+    path : Option<String>,
+    argv : Option<Vec<String>>,
+    env : Option<Vec<String>>,
+    auxv : Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ContextId(usize);
+
+struct Binding {
+    fs : ContextId,
+    image : Arc<ExecInfo>,
+}
+
 pub struct PerTaskCwdRegistry {
-    cwd_tables: BTreeMap<task::TaskId, String>,
-    root_tables: BTreeMap<task::TaskId, String>,
-    exe_paths: BTreeMap<task::TaskId, String>,
-    argv_vectors: BTreeMap<task::TaskId, Vec<String>>,
-    env_vectors: BTreeMap<task::TaskId, Vec<String>>,
-    auxv_vectors: BTreeMap<task::TaskId, Vec<u8>>,
-    owners: BTreeMap<task::TaskId, task::TaskId>,
-    ref_counts: BTreeMap<task::TaskId, usize>,
+    tasks : BTreeMap<task::TaskId, Binding>,
+    contexts : BTreeMap<ContextId, (usize, FsContext)>,
+    next : usize,
 }
 
 impl PerTaskCwdRegistry {
     pub const fn new() -> Self {
-        Self {
-            cwd_tables: BTreeMap::new(),
-            root_tables: BTreeMap::new(),
-            exe_paths: BTreeMap::new(),
-            argv_vectors: BTreeMap::new(),
-            env_vectors: BTreeMap::new(),
-            auxv_vectors: BTreeMap::new(),
-            owners: BTreeMap::new(),
-            ref_counts: BTreeMap::new(),
+        Self { tasks : BTreeMap::new(),
+               contexts : BTreeMap::new(),
+               next : 0 }
+    }
+
+    fn create(&mut self, fs : FsContext) -> ContextId {
+        let id = ContextId(self.next);
+        self.next = self.next
+                        .checked_add(1)
+                        .expect("filesystem context id exhausted");
+        self.contexts
+            .insert(id, (1, fs));
+        id
+    }
+
+    fn binding(&mut self, task : task::TaskId) -> &mut Binding {
+        if !self.tasks
+                .contains_key(&task)
+        {
+            self.init_task_cwd(task);
         }
+        self.tasks
+            .get_mut(&task)
+            .expect("task binding just initialized")
     }
 
-// 本方法代码由AI完成
-    fn ensure_owner(&mut self, task_id: task::TaskId) -> task::TaskId {
-        self.owners.entry(task_id).or_insert(task_id);
-        self.ref_counts.entry(task_id).or_insert(1);
-        self.effective_owner(task_id)
+    fn context(&self, task : task::TaskId) -> Option<&FsContext> {
+        let id = self.tasks
+                     .get(&task)?
+                     .fs;
+        Some(&self.contexts[&id].1)
     }
 
-// 本方法代码由AI完成
-    fn effective_owner(&self, task_id: task::TaskId) -> task::TaskId {
-        self.owners
-            .get(&task_id)
-            .copied()
-            .unwrap_or(task_id)
+    fn context_mut(&mut self, task : task::TaskId) -> &mut FsContext {
+        let id = self.binding(task)
+                     .fs;
+        &mut self.contexts
+                 .get_mut(&id)
+                 .expect("bound filesystem context")
+                 .1
     }
 
-// 本方法代码由AI完成
-    fn release_owner(&mut self, task_id: task::TaskId) -> Option<task::TaskId> {
-        let owner = self.owners.remove(&task_id)?;
-        if let Some(count) = self.ref_counts.get_mut(&owner) {
-            *count = count.saturating_sub(1);
+    pub fn init_task_cwd(&mut self, task : task::TaskId) {
+        self.drop_task(task);
+        let fs = self.create(FsContext::default());
+        self.tasks
+            .insert(task, Binding { fs,
+                                    image : Arc::default() });
+    }
+
+    pub fn ensure_task_cwd(&mut self, task : task::TaskId) { self.binding(task); }
+
+    pub fn get_cwd(&self, task : task::TaskId) -> &str {
+        self.context(task)
+            .map_or("/", |ctx| ctx.cwd.as_str())
+    }
+
+    pub fn get_cwd_mut(&mut self, task : task::TaskId) -> &mut String {
+        &mut self.context_mut(task)
+                 .cwd
+    }
+
+    pub fn get_root(&self, task : task::TaskId) -> &str {
+        self.context(task)
+            .map_or("/", |ctx| ctx.root.as_str())
+    }
+
+    pub fn set_root(&mut self, task : task::TaskId, root : String) {
+        self.context_mut(task)
+            .root = root;
+    }
+
+    pub fn umask(&self, task : task::TaskId) -> u32 {
+        self.context(task)
+            .map_or(0o022, |ctx| ctx.umask)
+    }
+
+    pub fn replace_umask(&mut self, task : task::TaskId, mask : u32) -> u32 {
+        core::mem::replace(&mut self.context_mut(task)
+                                    .umask,
+                           mask & 0o777)
+    }
+
+    pub fn drop_task(&mut self, task : task::TaskId) {
+        if let Some(binding) = self.tasks
+                                   .remove(&task)
+        {
+            let (count, _) = self.contexts
+                                 .get_mut(&binding.fs)
+                                 .expect("bound filesystem context");
+            *count -= 1;
             if *count == 0 {
-                self.ref_counts.remove(&owner);
+                self.contexts
+                    .remove(&binding.fs);
             }
         }
-        Some(owner)
     }
 
-    /// 初始化任务 cwd 为 `/`（spawn / fork 路径）。
-// 本方法代码由AI完成
-    pub fn init_task_cwd(&mut self, task_id: task::TaskId) {
-        let owner = self.ensure_owner(task_id);
-        self.cwd_tables.insert(owner, String::from("/"));
-        self.root_tables.insert(owner, String::from("/"));
+    /// child 与 parent 相同时用于 unshare，先取得完整快照再解除旧绑定。
+    pub fn copy_cwd_from_parent(&mut self, child : task::TaskId, parent : task::TaskId) {
+        let image = self.binding(parent)
+                        .image
+                        .clone();
+        let snapshot = self.context_mut(parent)
+                           .clone();
+        self.drop_task(child);
+        let fs = self.create(snapshot);
+        self.tasks
+            .insert(child, Binding { fs, image });
     }
 
-    /// 读取任务 cwd 字符串；未初始化时回退 `/`。
-// 本方法代码由AI完成
-    pub fn get_cwd(&self, task_id: task::TaskId) -> &str {
-        let owner = self.effective_owner(task_id);
-        self.cwd_tables
-            .get(&owner)
-            .map(String::as_str)
-            .unwrap_or("/")
-    }
-
-    /// 惰性初始化 cwd 槽位（首次访问前调用）。
-// 本方法代码由AI完成
-    pub fn ensure_task_cwd(&mut self, task_id: task::TaskId) {
-        let owner = self.ensure_owner(task_id);
-        self.cwd_tables.entry(owner).or_insert_with(|| String::from("/"));
-    }
-
-// 本方法代码由AI完成
-    pub fn get_cwd_mut(&mut self, task_id: task::TaskId) -> &mut String {
-        self.ensure_task_cwd(task_id);
-        let owner = self.effective_owner(task_id);
-        self.cwd_tables.get_mut(&owner).expect("init_task_cwd")
-    }
-
-    pub fn get_root(&self, task_id: task::TaskId) -> &str {
-        let owner = self.effective_owner(task_id);
-        self.root_tables.get(&owner).map(String::as_str).unwrap_or("/")
-    }
-
-    pub fn set_root(&mut self, task_id: task::TaskId, root: String) {
-        let owner = self.ensure_owner(task_id);
-        self.root_tables.insert(owner, root);
-    }
-
-    /// 任务退出或 unshare 后释放 cwd / exe / argv / env 槽位。
-// 本方法代码由AI完成
-    pub fn drop_task(&mut self, task_id: task::TaskId) {
-        let Some(owner) = self.release_owner(task_id) else {
+    pub fn share_cwd_from_parent(&mut self, child : task::TaskId, parent : task::TaskId) {
+        if child == parent {
             return;
-        };
-        if self.ref_counts.get(&owner).copied().unwrap_or(0) == 0 {
-            self.cwd_tables.remove(&owner);
-            self.root_tables.remove(&owner);
-            self.exe_paths.remove(&owner);
-            self.argv_vectors.remove(&owner);
-            self.env_vectors.remove(&owner);
-            self.auxv_vectors.remove(&owner);
         }
-        if task_id != owner {
-            self.cwd_tables.remove(&task_id);
-            self.root_tables.remove(&task_id);
-            self.exe_paths.remove(&task_id);
-            self.argv_vectors.remove(&task_id);
-            self.env_vectors.remove(&task_id);
-            self.auxv_vectors.remove(&task_id);
-        }
+        self.drop_task(child);
+        let source = self.binding(parent);
+        let binding = Binding { fs : source.fs,
+                                image : source.image.clone() };
+        self.contexts
+            .get_mut(&binding.fs)
+            .expect("parent filesystem context")
+            .0 += 1;
+        self.tasks
+            .insert(child, binding);
     }
 
-// 本方法代码由AI完成
-    pub fn copy_cwd_from_parent(&mut self, child: task::TaskId, parent: task::TaskId) {
-        let parent_cwd = self.get_cwd(parent).to_string();
-        let parent_root = self.get_root(parent).to_string();
-        let parent_exe = self.get_exe_path(parent).map(ToString::to_string);
-        let parent_argv = self.get_argv(parent).map(|v| v.to_vec());
-        let parent_env = self.get_env(parent).map(|v| v.to_vec());
-        let parent_auxv = self.get_auxv(parent).map(|v| v.to_vec());
-        if self.owners.contains_key(&child) {
-            self.drop_task(child);
-        }
-        let child_owner = self.ensure_owner(child);
-        if parent_cwd.len() >= PATH_MAX {
-            self.cwd_tables.insert(child_owner, String::from("/"));
-        } else {
-            self.cwd_tables.insert(child_owner, parent_cwd);
-        }
-        self.root_tables.insert(child_owner, parent_root);
-        if let Some(exe) = parent_exe {
-            self.exe_paths.insert(child_owner, exe);
-        }
-        if let Some(argv) = parent_argv {
-            self.argv_vectors.insert(child_owner, argv);
-        }
-        if let Some(env) = parent_env {
-            self.env_vectors.insert(child_owner, env);
-        }
-        if let Some(auxv) = parent_auxv {
-            self.auxv_vectors.insert(child_owner, auxv);
-        }
+    pub fn set_exe_path(&mut self, task : task::TaskId, path : &str) {
+        Arc::make_mut(&mut self.binding(task)
+                               .image).path = Some(String::from(path));
     }
 
-// 本方法代码由AI完成
-    pub fn share_cwd_from_parent(&mut self, child: task::TaskId, parent: task::TaskId) {
-        self.ensure_task_cwd(parent);
-        if self.owners.contains_key(&child) {
-            self.drop_task(child);
-        }
-        let owner = self.effective_owner(parent);
-        self.owners.insert(child, owner);
-        let count = self.ref_counts.entry(owner).or_insert(0);
-        *count = count.saturating_add(1);
+    pub fn get_exe_path(&self, task : task::TaskId) -> Option<&str> {
+        self.tasks
+            .get(&task)?
+            .image
+            .path
+            .as_deref()
     }
 
-// 本方法代码由AI完成
-    pub fn set_exe_path(&mut self, task_id: task::TaskId, exe_path: &str) {
-        let owner = self.ensure_owner(task_id);
-        self.exe_paths.insert(owner, String::from(exe_path));
+    pub fn set_argv(&mut self, task : task::TaskId, argv : Vec<String>) {
+        Arc::make_mut(&mut self.binding(task)
+                               .image).argv = Some(argv);
     }
 
-// 本方法代码由AI完成
-    pub fn get_exe_path(&self, task_id: task::TaskId) -> Option<&str> {
-        let owner = self.effective_owner(task_id);
-        self.exe_paths
-            .get(&owner)
-            .map(String::as_str)
+    pub fn get_argv(&self, task : task::TaskId) -> Option<&[String]> {
+        self.tasks
+            .get(&task)?
+            .image
+            .argv
+            .as_deref()
     }
 
-// 本方法代码由AI完成
-    pub fn set_argv(&mut self, task_id: task::TaskId, argv: Vec<String>) {
-        let owner = self.ensure_owner(task_id);
-        self.argv_vectors.insert(owner, argv);
+    pub fn set_env(&mut self, task : task::TaskId, env : Vec<String>) {
+        Arc::make_mut(&mut self.binding(task)
+                               .image).env = Some(env);
     }
 
-// 本方法代码由AI完成
-    pub fn get_argv(&self, task_id: task::TaskId) -> Option<&[String]> {
-        let owner = self.effective_owner(task_id);
-        self.argv_vectors
-            .get(&owner)
-            .map(Vec::as_slice)
+    pub fn get_env(&self, task : task::TaskId) -> Option<&[String]> {
+        self.tasks
+            .get(&task)?
+            .image
+            .env
+            .as_deref()
     }
 
-    /// 保存 exec 时的环境向量；同一线程组共享该槽位。
-    pub fn set_env(&mut self, task_id: task::TaskId, env: Vec<String>) {
-        let owner = self.ensure_owner(task_id);
-        self.env_vectors.insert(owner, env);
+    pub fn set_auxv(&mut self, task : task::TaskId, auxv : Vec<u8>) {
+        Arc::make_mut(&mut self.binding(task)
+                               .image).auxv = Some(auxv);
     }
 
-    /// 读取最近一次成功 exec/spawn 时的环境向量。
-    pub fn get_env(&self, task_id: task::TaskId) -> Option<&[String]> {
-        let owner = self.effective_owner(task_id);
-        self.env_vectors.get(&owner).map(Vec::as_slice)
+    pub fn get_auxv(&self, task : task::TaskId) -> Option<&[u8]> {
+        self.tasks
+            .get(&task)?
+            .image
+            .auxv
+            .as_deref()
     }
-
-    pub fn set_auxv(&mut self, task_id: task::TaskId, auxv: Vec<u8>) {
-        let owner = self.ensure_owner(task_id);
-        self.auxv_vectors.insert(owner, auxv);
-    }
-
-    pub fn get_auxv(&self, task_id: task::TaskId) -> Option<&[u8]> {
-        let owner = self.effective_owner(task_id);
-        self.auxv_vectors.get(&owner).map(Vec::as_slice)
-    }
-
 }
