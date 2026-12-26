@@ -1,4 +1,4 @@
-//! 运行时的 trap访问接口与任务入口
+//! 首次进入任务时发布延迟迁移，并衔接平台 trap 现场与 TCB。
 use crate::active_impl::TaskBootstrap;
 use crate::scheduler;
 use crate::scheduler::TaskTrapFrame;
@@ -75,9 +75,9 @@ pub extern "C" fn __wateros_task_runtime_enter_current_user_task() -> ! {
     }
 }
 
-/// Idle任务入口：仅启用全局中断并循环等待中断。
+/// idle 任务启用全局中断，在每次等待中断前运行已注册的有界维护函数。
 ///
-/// 延迟迁移发布由共用入口 `__wateros_task_runtime_entry` 完成（idle 也经该入口进入）。
+/// 切栈后的退出和延迟激活由共用入口 `__wateros_task_runtime_entry` 完成（idle 也经该入口进入）。
 #[unsafe(no_mangle)]
 pub extern "C" fn __wateros_idle_task_runtime_main(_arg : usize) -> ! {
     let _ = arch::interrupt::enable_global_interrupt();
@@ -87,7 +87,7 @@ pub extern "C" fn __wateros_idle_task_runtime_main(_arg : usize) -> ! {
     }
 }
 
-/// 内核任务入口（idle 任务也经由此入口）：先发布被延迟的跨核迁移任务，再执行任务体。
+/// 内核任务入口（idle 任务也经由此入口）：先提交旧任务的退出或延迟激活，再执行任务体。
 ///
 /// 首次运行的 kernel/idle 任务经 `__switch` 直接进入此处（不会回到 `switch_and_unlock`），
 /// 所以必须在此完成 `enqueue_deferred_task()` 的延迟发布。

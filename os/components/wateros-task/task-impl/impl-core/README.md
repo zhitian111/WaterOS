@@ -4,6 +4,17 @@
 
 `impl-core` 落实两个核心所有者：`TaskControlBlock` 持有单条执行流的栈、上下文、trap frame 和调度属性；`ProcessRegistry` 持有 PID/TID、线程组、父子关系和 wait 可见状态。调度器拥有 TCB registry，进程 registry 单独全局保存 PCB；跨两者的事务由上层 `wateros-task` 编排。
 
+## 从修改目标定位代码
+
+| 修改目标 | 起点 | 必须保持的约束 |
+| --- | --- | --- |
+| 增减成员、查询身份 | [process.rs](src/process.rs) | PCB 成员与 TaskId、TID 两个反查索引同时更新。 |
+| 创建、失败回滚、exec | [creation.rs](src/process/creation.rs) | 未入队才能回滚。exec 清理时拒绝新成员加入。 |
+| 发布退出、提前回收成员 | [exit.rs](src/process/exit.rs) | 只在第一次报告退出时累计线程用量。远端线程尚未退出时保留整个进程。 |
+| 进程组、会话、托孤 | [relations.rs](src/process/relations.rs) | 父死亡通知跟随创建线程，托孤后改为跟随收养进程。 |
+| 查询和消费子进程事件 | [wait.rs](src/process/wait.rs) | 查看快照不保留消费权。消费退出事件时重新检查父子关系。 |
+| 验证上述路径 | [tests.rs](src/process/tests.rs) | 从 `os/` 执行 `python3 scripts/testing/host_tests.py --case process`。 |
+
 ## TCB 数据与生命周期
 
 `TaskControlBlock` 的 `TaskInner` 分为 Idle、Kernel、User。Idle 也必须持有 `KernelResources`，否则初始上下文中的 SP/bootstrap 指针会在构造后悬空。User 持有独立内核栈、架构 trap frame 和 `UserTask` 映像描述。
@@ -26,7 +37,16 @@ pid_for_task: TaskId -> PID
 task_for_thread: TID -> TaskId
 ```
 
-任何创建、退出或 reap 都必须三表一致。非 leader 线程退出先进入 `exited_member_task_ids`，便于精确回收 TCB；整个进程退出后 PCB 作为 zombie 留给父进程 wait。`RetiredProcess::cleanup` 在 registry 锁外销毁地址空间，避免 MM 写回/释放链路重入 task 锁。
+创建 leader 与同组成员共用 `insert_task_indexes`。撤销 clone、exec 清理和提前回收已退出成员
+都走 `remove_member`，直接使用 PCB 中的 TID 删除反查记录。整个 PCB 摘除时也逐一清理两张反查表。
+
+非 leader 线程退出后先登记到 `exited_member_task_ids`。提前回收时按调度器锁、进程表锁的顺序
+获取两把锁，用调度器提供的只读谓词检查 TCB。尚未切完内核栈的成员仍留在队列里，下次继续检查。
+整个进程退出后 PCB 作为 zombie
+留给父进程 wait，只有 `detach_waited_child` 可消费。它在锁内合并子树 CPU 用量，并返回持有 PCB 的
+`RetiredProcess`。`into_task_ids` 在锁外取出剩余 TCB 编号并释放 PCB。未发布的 fork 子进程
+回滚时直接在锁外丢弃 `RetiredProcess`，不会给父进程记账。最后一个地址空间强引用释放时
+才进入 [MM 与 IPC 清理](src/address_space.rs)。
 
 `exec_in_progress` 阻止 exec 清理线程组时注册新 member。进程 I/O 计数使用 PCB 内 `Arc<ProcessIoCounters>`，fork 新建、线程共享；每 CPU cache 只减少热路径 registry 查找，不能成为计数所有者。
 

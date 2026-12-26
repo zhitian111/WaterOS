@@ -2,7 +2,7 @@
 
 [调度器总览](../../readme.md) · [Task API](../../../task-api/api-v0/README.md)
 
-本 crate 不只是 trait 声明，还提供 `TaskRegistry`、`CPUState`、FIFO/RR/CFS 队列和 `WaitQueues` 的基础实现。multi-class 层负责把这些容器组成原子调度事务。
+本 crate 提供 `TaskRegistry`、`CPUState`、FIFO/RR/CFS 队列和 `WaitQueues` 的基础实现。multi-class 层负责把这些容器组成原子调度事务。
 
 ## 主要结构
 
@@ -17,7 +17,7 @@
 
 一个普通任务只能在以下位置之一：某 CPU ready queue、某 CPU current、一个 wait/sleep 容器、exited queue，或“已创建但尚未发布”。从一种容器转移到另一种时必须在全局 scheduler 锁内完成摘除、TCB 状态更新和重新入队。
 
-`CPUState.current_snapshot` 是 TCB 的运行期 cache：tick 可就地推进 vruntime/统计，切出前必须同步回 registry。它不能成为第二份永久真相。被强制迁移的当前任务先记入 `deferred_ready_after_switch`，要等 `__switch` 已保存旧上下文后再发布到其它 CPU。
+`CPUState.current_snapshot` 是 TCB 的运行期 cache：tick 可就地推进 vruntime/统计，切出前必须同步回 registry。它不能成为第二份永久真相。被强制迁移的当前任务及切出途中被唤醒的任务都先记入 `deferred_ready_after_switch`，要等 `__switch` 已保存旧上下文后再发布到其它 CPU。退出任务也必须在切栈后才能标记 Exited。
 
 ## 等待与超时
 
@@ -35,6 +35,10 @@
 ```
 
 复查条件与入等待队列必须组成无丢唤醒协议。`try_release_wait_queue` 仅在无 waiter 时成功，并清除名字/timeout；ID 可复用，因此外部对象销毁后不能继续保存旧 ID。只有 timekeeper CPU 推进 `current_tick`，否则 SMP 数量会改变超时速度。
+
+`TaskExit(id)` 只用于已经登记的任务。调度器在锁内复查时，已退出和已经回收的目标都视为就绪。
+这是因为当前启动周期的 TaskId 单调分配，另一个等待者可能已在登记前完成回收。若未来改为复用
+TaskId，需要同时引入代次校验。`ChildExit` 由进程表条件决定，不能用单个 leader 的退出替代。
 
 futex requeue 等需要同时维护 scheduler wait queue 与外部 waiter 元数据；只返回 changed 数不足以同步两边，因此实现层使用真实 `woken`/`moved` TaskId 列表。
 

@@ -1,7 +1,7 @@
 //! 调度、等待、唤醒与当前任务查询接口。
 
 use crate::{
-    active_impl, scheduler, ExitedTask, ProcessState, TaskId, TaskSnapshot, TaskState, TaskTick,
+    scheduler, TaskId, TaskSnapshot, TaskState, TaskTick,
     TaskWaitResult, TaskWaitTarget,
 };
 
@@ -43,8 +43,6 @@ pub fn wait_for_task_exit(task_id : TaskId) -> TaskWaitResult {
     wait_on(TaskWaitTarget::TaskExit(task_id))
 }
 
-/// 返回“等待指定任务退出”的通用等待句柄。
-
 /// 让当前任务等待指定任务退出，并带一个超时。
 pub fn wait_for_task_exit_for_ticks(task_id : TaskId, timeout_ticks : TaskTick) -> TaskWaitResult {
     wait_on_for_ticks(TaskWaitTarget::TaskExit(task_id),
@@ -66,25 +64,6 @@ pub fn wake_one_in_wait_queue_deferred(queue: crate::WaitQueueId) -> Option<Task
 
 /// 以 `Interrupted` 结果将指定任务从等待与超时队列中同时移除。
 pub fn interrupt_task(task_id : TaskId) -> bool { scheduler::interrupt_task(task_id) }
-
-/// 回收指定已退出任务的信息。
-pub fn reap_exited_task(task_id : TaskId) -> Option<ExitedTask> {
-    let leader_pid = active_impl::process_task_snapshot(task_id).and_then(|process_task| {
-                         let process = active_impl::process_snapshot(process_task.pid)?;
-                         if process.leader_task_id != task_id {
-                             return None;
-                         }
-                         if !matches!(process.state, ProcessState::Exited(_)) {
-                             return None;
-                         }
-                         Some(process_task.pid)
-                     });
-    let exited = scheduler::reap_exited_task(task_id)?;
-    if let Some(pid) = leader_pid {
-        let _ = active_impl::reap_process(pid);
-    }
-    Some(exited)
-}
 
 /// 返回当前正在运行任务的任务号。
 pub fn current_task_id() -> Option<TaskId> { scheduler::current_task_id() }

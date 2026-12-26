@@ -156,18 +156,36 @@ impl MultiClassScheduler {
         {
             return true;
         }
-        if self.cpu_states
+        if self.switching_cpu(task_id).is_some() || self.cpu_states
                .iter()
                .any(|cpu| cpu.current_task_id() == Some(task_id))
         {
             return false;
         }
         self.dequeue_from_all_cpus(task_id);
-        self.wait_queues
-            .kill_task(task_id);
-        self.registry
-            .mark_exited(task_id, exit_code);
+        // 被强制结束的 leader 自己可能正等待 ChildExit(task_id)。须先解除
+        // 它的等待，否则 complete_exit 会把将被回收的任务重新放回 ready 队列。
+        self.wait_queues.wake_task(task_id);
+        self.complete_exit(task_id, exit_code);
         true
+    }
+
+    /// 由切栈后的 CPU 或确认任务离线的 kill 调用。摘除退出任务会删除以其 ID
+    /// 为键的等待队列，因此必须先取出等待者。整个提交由调度器锁串行化。
+    pub(super) fn complete_exit(&mut self, task_id : TaskId, exit_code : TaskExitCode) {
+        let parent = self.registry.task_snapshot(task_id).parent_id;
+        let waiters = self.wait_queues.wake_all_waiters_for_task_exit(task_id);
+        // 线程组 leader 退出时，同组线程可能仍在其 ChildExit 队列等待。
+        self.wake_child_exit_waiters(task_id);
+        self.wait_queues.enqueue_exited_task(task_id);
+        self.registry.mark_exited(task_id, exit_code);
+        for waiter in waiters {
+            self.registry.finish_wait(waiter, TaskWaitResult::Woken);
+            self.activate_ready_task(waiter, ReadyPlacement::LastCpu);
+        }
+        if let Some(parent) = parent {
+            self.wake_child_exit_waiters(parent);
+        }
     }
 
     pub fn discard_unstarted_task(&mut self, task_id : TaskId) {
@@ -181,16 +199,5 @@ impl MultiClassScheduler {
     pub fn reap_exited_task(&mut self, task_id : TaskId) -> Option<ExitedTask> {
         self.wait_queues
             .reap_exited_task(&mut self.registry, task_id)
-    }
-
-    pub fn reap_one_exited_task(&mut self) -> Option<ExitedTask> {
-        self.wait_queues
-            .reap_one_exited_task(&mut self.registry)
-    }
-
-    pub fn reap_one_exited_child(&mut self, parent_id : TaskId) -> Option<ExitedTask> {
-        let task_id = self.registry
-                          .find_exited_child(parent_id)?;
-        self.reap_exited_task(task_id)
     }
 }

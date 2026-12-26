@@ -30,6 +30,122 @@ static void reap(pid_t child) {
     CHECK(waitpid(child, &status, WNOHANG) == -1 && errno == ECHILD);
 }
 
+static void pin_cpu(pid_t pid, uint64_t mask) {
+    CHECK(syscall(SYS_sched_setaffinity, pid, sizeof mask, &mask) == 0);
+    if (!pid) {
+        unsigned cpu;
+        CHECK(syscall(SYS_getcpu, &cpu, NULL, NULL) == 0);
+        CHECK(cpu < 64 && (UINT64_C(1) << cpu) == mask);
+    }
+}
+
+static void set_fifo(int priority) {
+    struct sched_param param = { .sched_priority = priority };
+    CHECK(syscall(SYS_sched_setscheduler, 0, SCHED_FIFO, &param) == 0);
+}
+
+/* On the driver's CPU, a FIFO child finishes switching out before its
+ * SCHED_OTHER parent can resume. WNOWAIT leaves the event available. */
+static pid_t leave_zombie(uint64_t cpu, int status) {
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        pin_cpu(0, cpu);
+        set_fifo(1);
+        _exit(status);
+    }
+    siginfo_t info = {0};
+    CHECK(syscall(SYS_waitid, P_PID, child, &info, WEXITED | WNOWAIT, NULL) == 0);
+    CHECK(info.si_pid == child && info.si_status == status);
+    return child;
+}
+
+static void check_no_event(pid_t child) {
+    siginfo_t info;
+    memset(&info, 0x5a, sizeof(info));
+    CHECK(syscall(SYS_waitid, P_PID, child, &info, WEXITED | WNOHANG, NULL) == 0);
+    CHECK(info.si_pid == 0 && info.si_signo == 0);
+    CHECK(syscall(SYS_waitid, P_PID, child, (void *)4096, WEXITED | WNOHANG, NULL) == -1
+          && errno == EFAULT);
+}
+
+/* A blocked task saves its kernel stack on A, resumes on B while the outgoing
+ * task must migrate to A, then immediately asks to leave B itself. Using A's
+ * stale CPU id on resume would leave B's deferred migration slot occupied. */
+static void check_migration(void) {
+    uint64_t allowed = 0;
+    CHECK(syscall(SYS_sched_getaffinity, 0, sizeof allowed, &allowed) > 0 && allowed);
+    uint64_t a = allowed & -allowed;
+    uint64_t other = allowed & ~a;
+    if (!other) {
+        puts("[lifecycle] migration skipped (one available CPU)");
+        return;
+    }
+    uint64_t b = other & -other;
+
+    /* Keep FIFO policy and affinity changes local to these two processes. */
+    pid_t driver = fork();
+    CHECK(driver >= 0);
+    if (driver) {
+        reap(driver);
+        puts("[lifecycle] cross-CPU switch passed");
+        return;
+    }
+    pin_cpu(0, a);
+    int ready[2], resume[2];
+    CHECK(pipe(ready) == 0 && pipe(resume) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    char byte;
+    if (!child) {
+        close(ready[0]);
+        close(resume[1]);
+        pin_cpu(0, a);
+        /* Outrank the driver on A until we block in read. */
+        set_fifo(1);
+        CHECK(write(ready[1], "r", 1) == 1);
+        CHECK(read(resume[0], &byte, 1) == 1 && byte == 'g');
+        unsigned cpu;
+        CHECK(syscall(SYS_getcpu, &cpu, NULL, NULL) == 0);
+        CHECK(cpu < 64 && (UINT64_C(1) << cpu) == b);
+        pin_cpu(0, a);
+        _exit(0);
+    }
+    close(ready[1]);
+    close(resume[0]);
+    CHECK(read(ready[0], &byte, 1) == 1 && byte == 'r');
+    check_no_event(child);
+    pid_t later = leave_zombie(a, 27);
+    pid_t last = leave_zombie(a, 28);
+    CHECK(child < later && later < last);
+    /* Queue the child on B without preempting the driver until it leaves B. */
+    set_fifo(2);
+    pin_cpu(0, b);
+    pin_cpu(child, b);
+    CHECK(write(resume[1], "g", 1) == 1);
+    pin_cpu(0, a);
+    /* On A, the higher-priority driver wakes as soon as the PCB publishes
+     * exit. WNOWAIT can observe it. The TCB is still live, so WNOHANG must
+     * not spin or consume it. Blocking wait must let the child finish. */
+    siginfo_t info = {0};
+    CHECK(syscall(SYS_waitid, P_PID, child, &info, WEXITED | WNOWAIT, NULL) == 0);
+    CHECK(info.si_pid == child && info.si_status == 0);
+    CHECK(waitpid(child, NULL, WNOHANG) == 0);
+    check_no_event(child);
+    /* The first matching PCB is pending. Both later children are already
+     * reapable, including when selecting by the driver's process group. */
+    CHECK(syscall(SYS_waitid, P_ALL, 0, &info, WEXITED | WNOWAIT, NULL) == 0);
+    CHECK(info.si_pid == child && info.si_status == 0);
+    int status;
+    CHECK(waitpid(-1, &status, WNOHANG) == later);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 27);
+    CHECK(syscall(SYS_waitid, P_PGID, 0, &info, WEXITED | WNOHANG, NULL) == 0);
+    CHECK(info.si_pid == last && info.si_status == 28);
+    CHECK(waitpid(-1, NULL, WNOHANG) == 0);
+    reap(child);
+    _exit(0);
+}
+
 static int shared(void *arg) {
     if (arg) CHECK(unshare(CLONE_FILES | CLONE_FS) == 0);
     CHECK(close(descriptor) == 0);
@@ -228,9 +344,73 @@ static void check_undo(void) {
     CHECK(semctl(id, 0, IPC_RMID) == 0);
 }
 
+/* Both wait APIs may select the same zombie. Only one waiter may consume it. */
+struct race_waiter {
+    int notify;
+    pid_t child;
+    int waitid;
+    int consumed;
+};
+
+static void *race_wait(void *arg) {
+    struct race_waiter *waiter = arg;
+    CHECK(write(waiter->notify, "w", 1) == 1);
+    if (waiter->waitid) {
+        siginfo_t info = {0};
+        if (waitid(P_PID, waiter->child, &info, WEXITED) == 0) {
+            CHECK(info.si_pid == waiter->child && info.si_status == 14);
+            waiter->consumed = 1;
+            return NULL;
+        }
+    } else {
+        int status = 0;
+        if (waitpid(waiter->child, &status, 0) == waiter->child) {
+            CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 14);
+            waiter->consumed = 1;
+            return NULL;
+        }
+    }
+    CHECK(errno == ECHILD);
+    return NULL;
+}
+
+static void check_concurrent_wait(void) {
+    int ready[2], release[2];
+    CHECK(pipe(ready) == 0 && pipe(release) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    char byte;
+    if (!child) {
+        close(release[1]);
+        CHECK(read(release[0], &byte, 1) == 1);
+        _exit(14);
+    }
+    close(release[0]);
+    pthread_t threads[2];
+    struct race_waiter waiters[2] = {{ ready[1], child, 0, 0 }, { ready[1], child, 1, 0 }};
+    for (int i = 0; i < 2; ++i)
+        CHECK(pthread_create(&threads[i], NULL, race_wait, &waiters[i]) == 0);
+    for (int i = 0; i < 2; ++i)
+        CHECK(read(ready[0], &byte, 1) == 1);
+    CHECK(write(release[1], "g", 1) == 1);
+    for (int i = 0; i < 2; ++i)
+        CHECK(pthread_join(threads[i], NULL) == 0);
+    CHECK(waiters[0].consumed + waiters[1].consumed == 1);
+    close(release[1]);
+    close(ready[0]);
+    close(ready[1]);
+}
+
 int main(void) {
+    check_migration();
+    check_concurrent_wait();
     int id = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
     CHECK(id >= 0);
+    {
+        struct shmid_ds info;
+        CHECK(shmat(id, (void *)1, 0) == (void *)-1 && errno == EINVAL);
+        CHECK(shmctl(id, IPC_STAT, &info) == 0 && info.shm_nattch == 0);
+    }
     segment = shmat(id, NULL, 0);
     CHECK(segment != (void *)-1);
     *segment = 10;

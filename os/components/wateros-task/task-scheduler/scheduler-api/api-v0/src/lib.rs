@@ -1,8 +1,5 @@
-//! 调度器侧 **trait 与调度原因** 抽象：描述实现必须提供的操作集合，与
-//! `task_api` 中的任务类型配合使用。
-//!
-//! 具体轮转、优先级等算法在 `scheduler-impl` 中实现本模块的
-//! [`Scheduler`]；**不** 定义单任务内存表示（见 `wateros-task-impl-core`）。
+//! 调度器使用的 TaskRegistry、CPUState、等待队列和切换原因。
+//! 跨容器的状态迁移和 IPI 派发由多类调度器在同一次调度决策中协调。
 
 #![no_std]
 

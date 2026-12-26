@@ -27,7 +27,16 @@ unsafe extern "C" {
     static kernel_heap_end: u8;
 }
 
+/// CPU cache 已指向下个任务，但 __switch 仍可能访问旧 TCB 和内核栈。
+/// 在新栈上取走此项前，远端不能激活、迁移或回收这个 TaskId。
+#[derive(Clone, Copy)]
+struct SwitchingOut {
+    task_id : TaskId,
+    exit_code : Option<TaskExitCode>,
+}
+
 pub(super) struct MultiClassScheduler {
+    switching_out : [Option<SwitchingOut>; MAX_CPUS],
     pub registry : TaskRegistry,
     pub wait_queues : WaitQueues,
     pub cpu_states : Box<[CPUState]>,
@@ -58,7 +67,8 @@ impl MultiClassScheduler {
         for raw in 0..MAX_CPUS {
             cpu_states.push(CPUState::new(CpuId::from_raw(raw)));
         }
-        Self { registry : TaskRegistry::new(),
+        Self { switching_out : [None; MAX_CPUS],
+               registry : TaskRegistry::new(),
                wait_queues : WaitQueues::new(),
                cpu_states : cpu_states.into_boxed_slice(),
                next_placement_cpu : 0,
@@ -69,6 +79,7 @@ impl MultiClassScheduler {
 
     pub(super) fn init(&mut self, boot_cpu : CpuId) {
         self.registry.init();
+        self.switching_out.fill(None);
         self.wait_queues
             .init();
         self.next_placement_cpu = 0;
@@ -217,16 +228,18 @@ impl MultiClassScheduler {
         }
         let queue_target = self.pick_queue(reason);
         self.enqueue_task(queue_target, current_task_id, cpu_id);
-        // 当前任务的状态转换可能唤醒其它任务（最典型是 Exit 唤醒父 runner）。
-        // 必须在转换之后取 next；提前 pick 会错误地选 idle，并令 CPU cache 与
-        // 实际将要恢复的任务脱节。本地无任务可跑时顺势尝试从其它核偷取。
+        // 普通让出可能再次选中自己。退出任务的唤醒必须等到切栈后，
+        // 因此此处可能先选中 idle，再由完成退出时产生的请求抢占它。
         let next_task_id = self.cpu_states[cpu_id.raw()].pick_next_runnable();
         let snap = self.registry
                        .task_snapshot(next_task_id);
         // Phase 8: 决定是否 __switch
-        let is_exit = matches!(reason, ScheduleReason::Exit(_));
+        let exit_code = match reason {
+            ScheduleReason::Exit(code) => Some(code),
+            _ => None,
+        };
         if next_task_id == current_task_id {
-            if is_exit {
+            if exit_code.is_some() {
                 panic!("[scheduler] exited task {} remained runnable on CPU {}",
                        current_task_id,
                        cpu_id.raw());
@@ -234,6 +247,7 @@ impl MultiClassScheduler {
             self.set_current_task(&snap, cpu_id);
             return None;
         }
+        self.begin_switch(cpu_id, current_task_id, exit_code);
         self.set_current_task(&snap, cpu_id);
         let next_ptr = snap.task_cx as *const TaskContext;
         Some(self.switch_pair(current_ptr,
@@ -359,6 +373,7 @@ impl MultiClassScheduler {
         let next_task_id = self.cpu_states[cpu_id.raw()].pick_next_runnable();
         let snap = self.registry
                        .task_snapshot(next_task_id);
+        self.begin_switch(cpu_id, current_task_id, None);
         self.set_current_task(&snap, cpu_id);
         let next_ptr = snap.task_cx as *const TaskContext;
         Some(self.switch_pair(current_ptr,

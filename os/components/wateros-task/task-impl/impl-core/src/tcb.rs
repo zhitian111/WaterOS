@@ -1,7 +1,5 @@
-//! 任务控制块（**`TaskControlBlock`**）与任务类型专属资源：把 `task_api`
-//! 中的规格落到具体栈、trap 帧与地址空间句柄上。
-//!
-//! 调度器只通过 `task_api` 抽象操作本模块类型。
+//! 调度器通过 TaskRegistry 独占管理 TCB，记录内核栈、trap 现场和调度状态。
+//! 用户地址空间的强引用归进程表，TCB 只保存执行所需的句柄。
 
 use syscall_api::UserRet;
 use alloc::boxed::Box;
@@ -599,7 +597,7 @@ impl TaskControlBlock {
     #[inline]
     pub fn mark_exited(&mut self, exit_code : TaskExitCode) {
         if let TaskInner::User(u) = &mut self.inner {
-            // 用户页表由进程 registry 在 reap_process 时统一释放；线程 exit
+            // 用户页表由进程表在最后一个地址空间所有者释放时销毁；线程 exit
             // 时仅丢弃 TCB 内句柄，避免 CLONE_VM 共享 aspace 被提前 destroy。
             u.user = u.user
                       .without_user_aspace();

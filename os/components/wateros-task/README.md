@@ -28,8 +28,8 @@ RISC-V 和 LoongArch 只暴露架构无关的 `TaskTrapSnapshot`、`AddressSpace
 | --- | --- | --- |
 | 聚合入口与生命周期 | `src/lib.rs`, `src/spawn.rs`, `src/lifecycle.rs`, `src/process.rs` | 初始化两个全局状态，编排创建、fork/clone/exec、等待、退出和回收。 |
 | 任务公共契约 | `task-api/api-v0/src/{task,process,snapshot,wait}.rs` | `TaskState`、进程状态、快照、等待目标和结果等跨实现类型。 |
-| TCB 与进程 registry | `task-impl/impl-core/src/{tcb,process}.rs` | 任务专属栈/上下文/用户现场，以及 PCB、线程表和 PID/TID 反向索引。 |
-| 调度 facade | `task-scheduler/src/lib.rs` | 发布调度器状态、锁、当前任务原子快照及对聚合层的操作入口。 |
+| TCB 与进程表 | [Task Core 实现手册](task-impl/impl-core/README.md) | `tcb.rs` 保存任务现场，`process.rs` 管理 PCB 和反向索引，`process/` 下按创建、退出、亲缘关系和 wait 分工。 |
+| 调度器入口 | [多类调度器实现手册](task-scheduler/scheduler-impl/impl-multi-class/README.md) | `lib.rs` 管理锁、CPU 镜像和通知。切换、等待、TCB 生命周期和控制操作各有独立入口。 |
 | 多类策略与队列 | `task-scheduler/scheduler-impl/impl-multi-class/src/scheduler/{cpu,policy,runqueue,tasks,wait}.rs` | CPUState、FIFO/RR/CFS/Batch/Idle 队列、状态迁移和等待唤醒。 |
 | 运行时/上下文边界 | `src/runtime.rs`, `src/trap.rs` | 首次切入内核/idle/用户任务，保存和恢复 trap frame，调用 arch 恢复例程。 |
 
@@ -69,7 +69,7 @@ sequenceDiagram
 
 `TaskControlBlock::new_user_task` 分配独立内核栈并准备用户入口上下文；`spawn.rs` 先完成
 TCB 和 PCB 登记，调用方随后建立其它侧表，最后才调用 `start_user_task` 发布。首次进入
-`runtime.rs` 时先发布延迟迁移任务，再从 TCB 恢复 trap frame 和地址空间 token；返回用户态
+`runtime.rs` 时先提交上一任务的退出或延迟激活，再从 TCB 恢复 trap frame 和地址空间 token；返回用户态
 的寄存器布局由 arch 实现决定，任务层不直接解释 RISC-V/LoongArch 寄存器。
 
 ### fork、clone 与 exec
@@ -104,30 +104,48 @@ exec 替换当前进程的引用，最后一个引用在注册表锁外释放。
 ```mermaid
 sequenceDiagram
     participant K as 当前任务
-    participant S as scheduler::schedule_wait
+    participant S as 调度器
     participant W as WaitQueues/timekeeper
     participant P as ProcessRegistry
-    K->>S: wait_current(target[, timeout])
-    S->>S: 原子复查 target_ready，摘除当前任务
+    K->>S: wait_current_while 或带超时的变体
+    S->>S: 锁内复查条件与等待目标
     S->>W: 加入 Blocking/Sleeping 与超时索引
     S-->>K: __switch 到下一个 runnable/idle
     W->>S: wake_one/all 或 timeout tick
     S->>S: Blocking/Sleeping -> Ready，按 affinity 重新入队
-    K->>S: exit_current(code)
-    S->>P: mark_task_exited / exit_group 状态更新
-    P-->>S: 唤醒 ChildExit/TaskExit 等父等待者
-    K->>P: wait 查询 Exited 子进程
-    P->>S: reap_exited_task(s)
-    S-->>P: 取出 ExitedTask 并释放 TCB
-    P-->>K: 返回退出状态，随后删除 PCB/索引
+    K->>P: mark_task_exited 记录退出和 CPU 用量
+    K->>S: exit_current 记录旧任务，切换到新栈
+    S->>S: finish_switch 标记 TCB 退出并唤醒等待者
+    participant F as 父进程 wait
+    F->>P: 查询退出事件，WNOWAIT 到此返回
+    F->>S: 确认所属 TCB 均已退出
+    F->>P: detach_waited_child 复查亲缘关系、摘除 PCB 与索引、记账
+    P-->>F: 锁外释放 PCB，返回需要回收的 TaskId
+    F->>S: 按 TaskId 回收 TCB
+    S-->>F: 返回 ExitedTask，交给 syscall 层清理外部资源
 ```
 
 `ScheduleReason::Block/Sleep/Exit` 决定当前任务进入阻塞、睡眠或退出容器；`schedule` 在
 状态转换后才 pick next，避免退出任务仍被选中。`wake_task`、wait queue wake-one/all 和
 timekeeper 超时只把可唤醒任务重新放入 ready queue；`TaskWaitResult::Interrupted` 表示
 信号或异步事件打断，具体信号投递由 IPC/signal 组件完成。进程层先把非 leader 线程放入
-`exited_member_task_ids`，全组退出后保留 zombie 供 `wait*`，`reap_exited_task` 完成 TCB
-释放后，PCB registry 才能安全删除记录。
+`exited_member_task_ids`，允许提前回收这些成员。全组退出后保留 zombie，
+由 [`reap_waited_child(parent, pid)`](src/process.rs) 消费退出事件。
+用户进程的正式回收必须提供父进程 PID。未发布子任务的回滚和 exec 清理旧成员走
+[`lifecycle.rs`](src/lifecycle.rs)，不会消费子进程退出事件。
+
+退出有两个可见时点。进程表先公布退出状态并唤醒 `ChildExit` 等待者，最后一个线程可能
+仍在执行退出清理。此时 `WNOWAIT` 可以读快照。[wait4 和 waitid](../wateros-syscall/syscall-impl/impl-kernel/src/sys/task/wait.rs)
+普通消费遇到 `ChildReapError::Pending(task_id)` 时按 PID 游标继续检查其它匹配子进程，
+再查请求的停止和继续事件。没有可报告的事件时，`WNOHANG` 返回零，
+`waitid` 同时清空用户态 siginfo，写入失败返回 `EFAULT`。阻塞调用等待指定的 `TaskExit`。
+直接 yield 可能反复选中优先级更高的 FIFO 父任务，导致子线程始终没有机会完成退出。
+
+源 CPU 切换到新栈后，调度器在同一临界区发布 TCB 退出并唤醒所有 `TaskExit` 等待者。
+这时才允许回收保存旧上下文及内核栈的 TCB。唤醒后重新选择子进程。
+如果其它线程已消费事件，`Gone` 要求重新匹配原来的 PID 或进程组条件，无符合条件的子进程
+才返回 `ECHILD`。等待被信号打断且目标仍未退出时返回 `EINTR`，若目标已经退出则优先处理结果。
+只有成功摘除 PCB 的线程能完成记账和外部清理，之后才写用户态结果。
 
 ## 机制与正确性
 
@@ -141,14 +159,14 @@ timekeeper 超时只把可唤醒任务重新放入 ready queue；`TaskWaitResult
   回滚使用“未发布对象”降低锁交叉和半初始化风险。
 - **上下文边界。** `__switch` 只交换 arch `TaskContext`；用户 trap frame 由 TCB 保存，
   `runtime.rs` 将其交给 `__wateros_arch_restore_user_task`。内核任务/idle 通过同一运行时入口，
-  idle 只开中断并 `wait_for_interrupt`。
+  idle 开中断后在每次 `wait_for_interrupt` 前执行已注册的有界维护工作。
 - **SMP 与迁移。** 每 CPU 维护 current/idle 和本地队列；新任务选择 online 且满足 affinity
   的较空 CPU，唤醒优先 `last_cpu_id`。远端入队只设置目标 CPU 的 `need_resched` 并发送定向
   IPI；IPI 触发重调度检查，不推进全局时间。timekeeper CPU 独占 wait timeout 的推进。
 - **子进程 CPU 记账。** 调度器提供线程运行 tick。[进程控制块](task-impl/impl-core/src/process.rs)
   记录首次退出的线程用量和已回收的子树用量。线程共享该状态，fork 清零，exec 保留。
   `WNOWAIT` 只能观察退出快照。普通 wait 在进程表锁内再次核对父子关系、摘除僵尸并向父进程
-  累加一次。提前清理线程不会丢失用量，内核主动清理也不替父进程记账。释放资源及写用户结果均在锁外。
+  累加一次。提前清理线程不会丢失用量。释放资源及写用户结果均在锁外。
 - **失败和清理。** registry 操作返回 `ProcessResult`/`Option` 区分不存在、参数错误和正常
   缺省；fork/clone 在发布前失败可撤销。退出时写入退出码、统计和可选 `clear_child_tid`，
   父等待者由任务层唤醒，但用户地址写回、信号、凭证、文件和地址空间具体清理由相应组件
@@ -157,8 +175,8 @@ timekeeper 超时只把可唤醒任务重新放入 ready queue；`TaskWaitResult
 ## 初始化、配置与可观测性
 
 `wateros_task::init` 先调用 `scheduler::init` 建立 `TaskRegistry`、CPUState 和每 CPU idle
-任务，再调用 `init_process_registry`；任何 registry 查询在对应 `*_READY` 的 Acquire 检查
-前都不可使用。`run_first_task` 进入第一批 runnable 任务。容量和 CPU 数来自
+任务，再调用 `init_process_registry`。BSP 先通过 `SCHEDULER_READY` 发布调度器，
+再通过 `BootOnceCell` 发布进程表，之后其它 CPU 才能查询。`run_first_task` 进入第一批 runnable 任务。容量和 CPU 数来自
 `wateros-base/base-config` 的 `MAX_CPUS` 等编译期配置，逻辑 tick 是 `u64`；真实 CPU online
 状态和 affinity 是运行时状态。平台差异隐藏在 `wateros-platform-arch` 的上下文/陷阱实现和
 地址空间 token 中，任务 API 不假定某一 ISA。
@@ -166,7 +184,7 @@ timekeeper 超时只把可唤醒任务重新放入 ready queue；`TaskWaitResult
 调度器公开 `task_snapshot`、`cpu_snapshot`、`online_cpu_mask`、`current_task_snapshot`，
 可供 dashboard/GDB 与 `stall-debug` 观察当前任务、队列长度、tick、context switch、
 `need_resched`、policy/vruntime 和等待目标。启用 `self_test` 时，`wateros-task::self_test`
-只确认调度器和 boot CPU 已建立，不创建或切换用户任务（`src/lib.rs`）。
+确认 boot CPU 在线，验证零超时和条件为假的等待均不切走当前任务（`src/lib.rs`）。
 
 ## 限制与后续边界
 
@@ -183,6 +201,13 @@ timekeeper 超时只把可唤醒任务重新放入 ready queue；`TaskWaitResult
 
 ## 验证入口
 
-从 `os/` 目录执行 `cargo check -p wateros-task` 检查聚合 crate 及其 path 依赖；使用目标
-架构配置时按仓库约定执行 `make rv_check` 或 `make la_check`，运行时再用对应的 QEMU
-workload 验证真实 trap、SMP 和 wait/reap 链路。
+从 `os/` 运行以下检查。宿主测试覆盖进程表，真实的调度切换和等待由双架构 QEMU 回归验证。
+
+```sh
+python3 scripts/testing/host_tests.py --case process
+python3 scripts/testing/kernel_design_smoke.py --arch rv --smp 2 --case lifecycle
+python3 scripts/testing/kernel_design_smoke.py --arch la --smp 2 --case lifecycle
+```
+
+迁移用例从当前 affinity 中选取两个可用 CPU。只有一个可用 CPU 时会提示跳过迁移，
+其它生命周期检查继续执行。时序与断言见[调度器手册](task-scheduler/scheduler-impl/impl-multi-class/README.md)。

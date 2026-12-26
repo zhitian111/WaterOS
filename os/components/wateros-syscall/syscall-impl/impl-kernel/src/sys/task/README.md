@@ -57,6 +57,9 @@ vfork 父任务在发布后等待子任务 exec 或退出。
 退出事件会 reap zombie 并累计 child rusage；`WUNTRACED` 返回尚未消费的停止事件，`WCONTINUED`
 返回继续事件，二者只消费事件标志而不回收进程。status 分别使用 Linux 的退出高 8 位、
 `(stopsig << 8) | 0x7f` 和 `0xffff` 编码。`WNOHANG` 在有匹配子进程但没有匹配事件时返回 0。
+`select_child_event` 由 wait4 和 waitid 共用。一个 PCB 已退出但最后的 TCB 尚未切栈时，继续寻找其它可报告事件。
+没有可报告事件时，阻塞调用等待具体线程完成退出，高优先级等待者不会反复抢回 CPU。
+`waitid` 的非阻塞空结果会清空 siginfo，避免调用者把旧 PID 当成新事件。
 
 `waitid` 额外支持 `P_PIDFD`、`WNOWAIT` 和 `siginfo_t` 结果。`WNOWAIT` 对退出、停止和继续事件都只读取
 状态：退出进程仍保留为 zombie，CPU 时间不计入父进程，后续 `waitid`/`wait4` 可以再次观察并完成回收。

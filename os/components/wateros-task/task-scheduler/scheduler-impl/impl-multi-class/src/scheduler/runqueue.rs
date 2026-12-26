@@ -1,8 +1,6 @@
-// 就绪队列：放置/入队/出队与重调度记账。
+//! 就绪队列的 CPU 放置、入队、出队与重调度记账。
 use super::*;
 impl MultiClassScheduler {
-    /// TCB_SYNC: sync_current_to_registry → Registry 写回
-    ///
     /// 这里只回写当前 CPU cache；目标 runqueue 的 vruntime 归一化只能在
     /// `enqueue_ready_on_cpu` 中按目标 CPU 的 baseline 完成。
     pub(super) fn sync_current_to_registry(&mut self, cpu_id : CpuId) {
@@ -69,48 +67,56 @@ impl MultiClassScheduler {
                 self.wait_queues
                     .enqueue_sleep_task(current_task_id, wake_tick);
             }
-            QueueTarget::Exited(exit_code) => {
-                let waiters = self.wait_queues
-                                  .wake_all_waiters_for_task_exit(current_task_id);
-                // 唤醒所有等待当前任务退出的 waiters
-                for waiter_id in &waiters {
-                    self.registry
-                        .finish_wait(*waiter_id, TaskWaitResult::Woken);
-                    self.activate_ready_task(*waiter_id, ReadyPlacement::LastCpu);
-                }
-                // 唤醒等待当前任务的父任务
-                if let Some(parent_id) = self.registry
-                                             .task_snapshot(current_task_id)
-                                             .parent_id
-                {
-                    let child_waiters = self.wait_queues
-                                            .wake_child_exit_waiters(parent_id);
-                    for waiter_id in &child_waiters {
-                        self.registry
-                            .finish_wait(*waiter_id, TaskWaitResult::Woken);
-                        self.activate_ready_task(*waiter_id, ReadyPlacement::LastCpu);
-                    }
-                }
-                self.wait_queues
-                    .enqueue_exited_task(current_task_id);
-                self.registry
-                    .mark_exited(current_task_id, exit_code);
-            }
+            // 退出也要等到 __switch 不再写旧 TCB 的上下文后才能提交。
+            QueueTarget::Exited(_) => {}
         }
     }
-    /// 源 CPU 已通过 `__switch` 保存完离开任务的上下文后，才把它发布到
-    /// affinity 允许的 runqueue（由 `switch_and_unlock` 与首次任务入口在切走后调用）。
-    pub(crate) fn enqueue_deferred_task(&mut self, cpu_id : CpuId) {
-        let Some(task_id) = self.cpu_states[cpu_id.raw()].take_deferred_ready() else {
+
+    pub(super) fn begin_switch(&mut self, cpu_id : CpuId, task_id : TaskId, exit_code : Option<TaskExitCode>) {
+        let slot = &mut self.switching_out[cpu_id.raw()];
+        assert!(slot.is_none(), "previous context switch did not complete");
+        *slot = Some(SwitchingOut { task_id, exit_code });
+    }
+
+    /// 只有切入新栈的 CPU 能清除此记录。切出 idle 或启动栈时没有可回收的旧任务。
+    pub(crate) fn finish_switch(&mut self, cpu_id : CpuId) {
+        let Some(outgoing) = self.switching_out[cpu_id.raw()].take() else {
             return;
         };
-        self.activate_ready_task(task_id, ReadyPlacement::LeastLoaded);
+        if let Some(code) = outgoing.exit_code {
+            self.complete_exit(outgoing.task_id, code);
+        } else if let Some(task_id) = self.cpu_states[cpu_id.raw()].take_deferred_ready() {
+            assert_eq!(task_id, outgoing.task_id);
+            self.activate_ready_task(task_id, ReadyPlacement::LeastLoaded);
+        }
     }
+
+    pub(super) fn switching_cpu(&self, task_id : TaskId) -> Option<CpuId> {
+        self.switching_out.iter()
+            .position(|item| item.is_some_and(|outgoing| outgoing.task_id == task_id))
+            .map(CpuId::from_raw)
+    }
+
+    /// 远端在旧栈保存期间已经取走等待项，或改了旧任务的 affinity / policy。
+    /// 保留等待结果和 TCB 属性，等源 CPU 保存完寄存器再按最新约束入队。
+    pub(super) fn defer_ready(&mut self, task_id : TaskId, cpu_id : CpuId) {
+        let cpu = &mut self.cpu_states[cpu_id.raw()];
+        cpu.dequeue(task_id);
+        match cpu.deferred_ready_after_switch {
+            Some(id) => assert_eq!(id, task_id),
+            None => cpu.set_deferred_ready(task_id),
+        }
+    }
+
     /// 激活非当前任务：选核、入 ready queue，并按统一 CPU 抢占规则请求调度。
     pub(crate) fn activate_ready_task(&mut self,
                                       task_id : TaskId,
                                       placement : ReadyPlacement)
                                       -> CpuId {
+        if let Some(source) = self.switching_cpu(task_id) {
+            self.defer_ready(task_id, source);
+            return source;
+        }
         let target = self.pick_ready_cpu(task_id, placement);
         self.enqueue_ready_on_cpu(task_id, target);
         let policy = self.registry
@@ -193,14 +199,25 @@ impl MultiClassScheduler {
         pending
     }
 
+    /// 当前 CPU 刚完成一次调度判断，已覆盖本轮本地请求。只向其它 CPU 发送 IPI，
+    /// 避免在保存旧任务的内核栈之前递归切换。timer 需单独补查延迟 IPI，不能用此入口。
+    pub(crate) fn take_remote_reschedules(&mut self, cpu_id : CpuId) -> CpuMask {
+        let mut targets = self.take_pending_reschedule_cpus();
+        if targets.contains(cpu_id) {
+            targets.remove(cpu_id);
+            assert!(self.take_need_resched(cpu_id));
+        }
+        targets
+    }
+
     /// 消费当前 CPU 的重调度请求；SSIP 没有请求位时不应触发调度。
     pub(crate) fn take_need_resched(&mut self, cpu_id : CpuId) -> bool {
         let need_resched = self.cpu_states[cpu_id.raw()].need_resched;
         self.cpu_states[cpu_id.raw()].need_resched = false;
         need_resched
     }
-    /// TCB_SYNC: mark_ready → Registry,vruntime 归一化 → Registry
-    /// TCB → 目标 CPU ready queue 的唯一入口。
+
+    /// 将任务按目标 CPU 的基准归一化 vruntime，再更新 TCB 和唯一的就绪队列归属。
     /// 只修改 TCB 与 runqueue，不产生 reschedule/IPI 请求。
     pub(super) fn enqueue_ready_on_cpu(&mut self, task_id : TaskId, cpu_id : CpuId) {
         assert!(Some(task_id) != self.cpu_states[cpu_id.raw()].idle_task_id,

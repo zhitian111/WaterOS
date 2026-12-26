@@ -1,3 +1,5 @@
+//! 任务与进程的聚合入口。跨进程表、调度器和外部资源的操作由生命周期接口协调。
+
 #![no_std]
 
 extern crate alloc;
@@ -28,9 +30,6 @@ pub use cpu::*;
 pub(crate) use impl_core as active_impl;
 pub use scheduler::CpuSnapshot;
 
-// ============================================================================
-// 与主函数的接口
-// ============================================================================
 /// 初始化任务系统和底层调度器状态。
 pub fn init() {
     scheduler::init();
@@ -38,13 +37,21 @@ pub fn init() {
 }
 
 #[cfg(feature = "self_test")]
-/// 任务组件内核态自检；只验证调度器已建立，不创建或切换用户任务。
+/// 验证调度器就绪及无需切换任务的等待分支。
 pub fn self_test() {
     log::info!("[task] self_test begin");
     active_impl::self_test();
     let mask = online_cpu_mask();
     assert!(mask.bits() != 0,
             "at least the boot CPU must be online");
+    // 此时还没有可阻塞的用户任务。零超时不应执行条件闭包，条件已满足时不应入队。
+    let before = current_task_id();
+    let result = wait_on_while_for_ticks(TaskWaitTarget::Manual, 0, || {
+        panic!("zero timeout must not evaluate the wait condition")
+    });
+    assert_eq!(result, TaskWaitResult::TimedOut);
+    assert_eq!(wait_on_while(TaskWaitTarget::Manual, || false), TaskWaitResult::Woken);
+    assert_eq!(current_task_id(), before);
     let idle_ticks = total_idle_ticks();
     log::info!("[task] self_test observed idle_ticks={}",
                idle_ticks);

@@ -20,7 +20,11 @@
 
 | 文件                        | 内容                                                                 |
 | ----------------------------- | ---------------------------------------------------------------------- |
-| `src/lib.rs`                | 全局 scheduler 容器、锁外 IPI 派发和 yield/block/sleep/exit 等入口。 |
+| `src/lib.rs`                | 全局 scheduler 容器、锁、原子镜像和锁外 IPI 派发。 |
+| `src/dispatch.rs`           | 首次运行、yield、tick、block、sleep、exit、切栈后发布迁移。 |
+| `src/lifecycle.rs`          | 创建、发布、替换、撤销和按编号回收 TCB。 |
+| `src/wait.rs`               | 持锁复查等待条件，协调超时、唤醒和等待队列迁移。 |
+| `src/control.rs`            | 快照、trap 访问、CPU 管理、调度策略和亲和性。 |
 | `src/scheduler.rs`          | `MultiClassScheduler`、首次运行、普通调度和上下文切换准备。          |
 | `src/scheduler/cpu.rs`      | CPU online、timekeeper、负载统计、快照和重调度请求。                 |
 | `src/scheduler/tasks.rs`    | task 创建、发布、查询、exec 和 affinity。                            |
@@ -84,7 +88,7 @@ tick / yield / block / sleep / exit / reschedule
   -> 准备地址空间和 TaskContext 切换
   -> 释放 scheduler 锁
   -> __switch(current_context, next_context)
-  -> 旧任务以后恢复时释放中断 guard，并处理延迟发布的迁移任务
+  -> 新栈上完成旧任务的退出或延迟激活，再恢复中断状态
 ```
 
 调度锁会在 `__switch` 前释放，但中断 guard 有意跨越实际上下文切换：这样可以避免调度器已将
@@ -115,11 +119,12 @@ wake_one() / wake_all()
 - 维护 `ready_cpu_id`、`running_cpu_id` 和 `last_cpu_id`，供队列归属检查、唤醒放置和诊断使用。
 - 保存 policy、priority、nice、I/O priority、vruntime、运行统计、等待结果和 TaskContext。
 - 提供稳定的 `TaskSnapshot`，避免 dashboard 和诊断代码直接长期借用 TCB。
-- 任务退出后先保留 Exited TCB 供 wait/reap 观察，确认回收时再从 registry 移除。
+- 任务退出后保留 Exited TCB。由任务层根据进程表给出的 TaskId 精确回收，调度器不代替父进程选择 zombie。
 
-新建但尚未发布的任务可以是 `Ready + ready_cpu_id=None`；一旦正式发布，Ready 任务必须恰好
-位于一个 CPU 的一个就绪队列中。Running 任务必须已经出队，且其 `running_cpu_id` 与对应
-CPU 的 current task 一致。
+新建但尚未发布的任务可以是 `Ready + ready_cpu_id=None`。稳定运行时，已发布的 Ready 任务
+只在一个 CPU 的就绪队列中。普通 Running 任务已经出队，且 `running_cpu_id` 与 CPU 的 current
+一致。上下文切换期间，旧任务由每核的 `switching_out` 保护。此时旧任务可能仍显示为 Running，
+或已经从等待队列摘除、尚未发布到目标核。不能仅凭 current 改变就迁移或回收旧任务。
 
 ## CPUState与就绪队列实现功能
 

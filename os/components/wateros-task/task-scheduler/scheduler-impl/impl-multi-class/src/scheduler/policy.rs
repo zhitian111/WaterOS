@@ -7,6 +7,10 @@ impl MultiClassScheduler {
                                      priority : Priority,
                                      cpu_id : CpuId)
                                      -> Result<bool, SchedError> {
+        let switching = self.switching_cpu(task_id);
+        if switching.is_some_and(|cpu| self.switching_out[cpu.raw()].is_some_and(|task| task.exit_code.is_some())) {
+            return Err(SchedError::NoSuchTask);
+        }
         let old_snap = self.registry
                            .task_snapshot(task_id);
         match old_snap.state {
@@ -15,7 +19,9 @@ impl MultiClassScheduler {
             TaskState::Running => {
                 let running_cpu = old_snap.running_cpu_id
                                           .expect("running task must have a CPU owner");
-                self.sync_current_to_registry(running_cpu);
+                if switching.is_none() {
+                    self.sync_current_to_registry(running_cpu);
+                }
             }
             TaskState::Ready => {}
             TaskState::Blocking(_) | TaskState::Sleeping { .. } => {}
@@ -31,6 +37,14 @@ impl MultiClassScheduler {
         {
             return Err(SchedError::NoSuchTask);
         }
+        // 切出中的 Running 已回写旧 cache，CPU 上的 current 现在属于 next。
+        // Ready 也不能直接改派到远端；等切栈后再按新策略入队。
+        if let Some(source) = switching {
+            if matches!(old_snap.state, TaskState::Ready | TaskState::Running) {
+                self.defer_ready(task_id, source);
+            }
+            return Ok(false);
+        }
         let new_snap = self.registry
                            .task_snapshot(task_id);
 
@@ -38,8 +52,10 @@ impl MultiClassScheduler {
         // runqueue；Running 保持运行态，只刷新所属 CPU cache。
         let reschedule_local = match old_snap.state {
             TaskState::Ready => {
-                let target_cpu = old_snap.ready_cpu_id
-                                         .unwrap_or(cpu_id);
+                let Some(target_cpu) = old_snap.ready_cpu_id else {
+                    // fork/clone 尚未完成资源初始化，必须由创建者显式发布。
+                    return Ok(false);
+                };
                 self.enqueue_ready_on_cpu(task_id, target_cpu);
                 if !self.cpu_states[target_cpu.raw()]
                        .cpu_should_reschedule(RescheduleCause::Ready(new_snap.policy))
@@ -139,7 +155,10 @@ impl MultiClassScheduler {
         if let Some(running_cpu) = self.registry
                                        .running_cpu_id(task_id)
         {
-            self.cpu_states[running_cpu.raw()].set_current_nice(nice);
+            let cpu = &mut self.cpu_states[running_cpu.raw()];
+            if cpu.current_task_id() == Some(task_id) {
+                cpu.set_current_nice(nice);
+            }
         }
         self.registry
             .set_nice(task_id, nice)

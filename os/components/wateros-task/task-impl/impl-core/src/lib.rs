@@ -1,27 +1,21 @@
-//! 任务 **实现内核**：每个任务的控制块与任务类型专属资源，供调度器实现与 arch
-//! 入口共同使用。
+//! 任务控制块与进程表。
 //!
-//! - **本 crate**：[`TaskControlBlock`] 持有任务通用元数据与 [`TaskInner`]
-//!   （区分 Idle / Kernel / User），内核栈与用户栈由对应的任务类型管理。
-//! - **`wateros-task-scheduler`**：**组装并驱动** 多个 TCB——创建任务时调用本
-//!   crate 类型完成初始化，在 `schedule`/`wait`
-//!   等路径上更新状态并触发上下文切换。
+//! 调度器持有 TaskControlBlock，负责执行现场、内核栈和 CPU 归属。
+//! 本 crate 独立持有 ProcessRegistry，记录进程关系、线程组和共享地址空间。
+//! 上层通过生命周期接口协调这两套状态。
 
 #![no_std]
-#![allow(static_mut_refs)]
 
 extern crate alloc;
 
 use alloc::{sync::Arc, vec::Vec};
-use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use api_v0::{
     ProcessId, ProcessResult, ProcessSnapshot, ProcessTaskSnapshot,
     TaskClearTid, TaskId, ThreadId,
 };
 use arch::interrupt::ArchInterruptState;
-use base::sync::MultiprocessorSafeCell;
+use base::sync::{BootOnceCell, MultiprocessorSafeCell};
 use base_config::task::MAX_CPUS;
 use spin::Mutex;
 
@@ -43,30 +37,24 @@ pub fn self_test() {
     log::info!("[task/impl-core] self_test complete");
 }
 
-static mut PROCESS_REGISTRY : MaybeUninit<MultiprocessorSafeCell<ProcessRegistry>> =
-    MaybeUninit::uninit();
-static PROCESS_REGISTRY_READY : AtomicBool = AtomicBool::new(false);
+static PROCESS_REGISTRY : BootOnceCell<MultiprocessorSafeCell<ProcessRegistry>> = BootOnceCell::new();
 static PROCESS_IO_CACHE : [Mutex<Option<(TaskId, Arc<ProcessIoCounters>)>>; MAX_CPUS] =
     [const { Mutex::new(None) }; MAX_CPUS];
 
 fn registry_cell() -> &'static MultiprocessorSafeCell<ProcessRegistry> {
-    assert!(PROCESS_REGISTRY_READY.load(Ordering::Acquire),
-            "process registry not initialized");
-    unsafe { &*PROCESS_REGISTRY.as_ptr() }
+    PROCESS_REGISTRY.get().expect("process registry not initialized")
 }
 
-/// 初始化进程 registry（幂等）；随后清空全部进程槽位。
-/// 初始化进程 registry（幂等，会清空已有记录）。
+/// BSP 启动时初始化进程表。再次调用会重置所有记录，必须在用户任务发布前完成。
 pub fn init_process_registry() {
-    if !PROCESS_REGISTRY_READY.load(Ordering::Acquire) {
-        unsafe {
-            PROCESS_REGISTRY.write(MultiprocessorSafeCell::new(ProcessRegistry::new()));
-        }
-        PROCESS_REGISTRY_READY.store(true, Ordering::Release);
+    if let Some(cell) = PROCESS_REGISTRY.get() {
+        let old = core::mem::replace(&mut *cell.exclusive_access(), ProcessRegistry::new());
+        // 地址空间的释放可以进入 MM 和 IPC，必须在注册表锁外进行。
+        drop(old);
+    } else {
+        PROCESS_REGISTRY.init(MultiprocessorSafeCell::new(ProcessRegistry::new()))
+                        .expect("concurrent process registry boot");
     }
-    let old = core::mem::replace(&mut *registry_cell().exclusive_access(), ProcessRegistry::new());
-    // 地址空间的释放可以进入 MM 和 IPC，必须在注册表锁外进行。
-    drop(old);
     for cache in PROCESS_IO_CACHE.iter() {
         cache.lock().take();
     }
@@ -131,7 +119,8 @@ impl Drop for ProcessRegistryInterruptGuard {
     }
 }
 
-/// 在关中断临界区内访问进程 registry。
+/// 关闭本地中断后独占进程表。闭包不得递归访问进程表、获取调度器锁或调度。
+/// 将待释放的 PCB 或地址空间所有者作为返回值带出，避免在锁内进入 MM 或 IPC。
 pub fn with_process_registry<R>(f : impl FnOnce(&mut ProcessRegistry) -> R) -> R {
     let _guard = ProcessRegistryInterruptGuard::new();
     let cpu = arch::cpu::current_cpu_id().raw();
@@ -193,25 +182,13 @@ pub fn task_ids_for_process(pid : ProcessId) -> Option<Vec<TaskId>> {
 }
 
 /// 取出已退出的非 leader 线程 task id 列表。
-pub fn take_exited_member_tasks(pid : ProcessId) -> Option<Vec<TaskId>> {
-    with_process_registry(|registry| registry.take_exited_member_tasks(pid))
+pub fn take_exited_member_tasks(pid : ProcessId, can_reap : &dyn Fn(TaskId) -> bool) -> Option<Vec<TaskId>> {
+    with_process_registry(|registry| registry.take_exited_member_tasks(pid, can_reap))
 }
 
 /// 按用户态 tid 反查内部 task id。
 pub fn task_id_for_thread(tid : ThreadId) -> Option<TaskId> {
     with_process_registry(|registry| registry.task_id_for_thread(tid))
-}
-
-/// 查找父进程下一个已退出子进程。
-pub fn find_exited_child_process(parent_pid : ProcessId) -> Option<ProcessSnapshot> {
-    with_process_registry(|registry| registry.find_exited_child_process(parent_pid))
-}
-
-/// 在指定进程组内查找已退出子进程。
-pub fn find_exited_child_process_in_pgid(parent_pid : ProcessId,
-                                         pgid : ProcessId)
-                                         -> Option<ProcessSnapshot> {
-    with_process_registry(|registry| registry.find_exited_child_process_in_pgid(parent_pid, pgid))
 }
 
 /// 查找父进程下一个可 wait 的 stopped 子进程。
@@ -324,11 +301,6 @@ pub fn all_process_pids() -> Vec<ProcessId> {
     with_process_registry(|registry| registry.all_process_pids())
 }
 
-/// 列出尚未 reap 的已退出进程 pid。
-pub fn collect_exited_process_pids() -> Vec<ProcessId> {
-    with_process_registry(|registry| registry.collect_exited_process_pids())
-}
-
 /// 更新任务的 clear-child-tid 地址。
 pub fn set_task_clear_child_tid(task_id : TaskId,
                                 clear_child_tid : Option<TaskClearTid>)
@@ -341,30 +313,18 @@ pub fn task_clear_child_tid(task_id : TaskId) -> Option<TaskClearTid> {
     with_process_registry(|registry| registry.task_clear_child_tid(task_id))
 }
 
-/// 回收已退出进程并返回其快照。
-pub fn reap_process(pid : ProcessId) -> Option<ProcessSnapshot> {
-    let retired = with_process_registry(|registry| registry.detach_exited_process(pid))?;
-    Some(retired.cleanup().0)
-}
-
-/// 回收已退出进程并返回关联 task id 列表。
-pub fn reap_process_with_tasks(pid : ProcessId) -> Option<(ProcessSnapshot, Vec<TaskId>)> {
-    let retired = with_process_registry(|registry| registry.detach_exited_process(pid))?;
-    Some(retired.cleanup())
-}
-
 /// 父进程消费退出事件时一次性合并 CPU 用量并取得待回收任务。进程资源在锁外释放。
 pub fn reap_waited_child_with_tasks(parent : ProcessId, pid : ProcessId) -> Option<(usize, Vec<TaskId>)> {
     let (retired, ticks) =
         with_process_registry(|registry| registry.detach_waited_child(parent, pid))?;
-    Some((ticks, retired.cleanup().1))
+    Some((ticks, retired.into_task_ids()))
 }
 
 /// fork 失败时撤销子进程 registry 记录。
 pub fn abort_forked_process(child_task_id : TaskId) -> ProcessResult<ProcessId> {
     let (pid, retired) =
         with_process_registry(|registry| registry.detach_aborted_fork(child_task_id))?;
-    let _ = retired.cleanup();
+    drop(retired);
     Ok(pid)
 }
 

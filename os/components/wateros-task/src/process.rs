@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::{
     active_impl, scheduler, ExitedTask, ProcessId, ProcessResult, ProcessSnapshot,
-    ProcessState, ProcessTaskSnapshot, ResourceLimit, TaskClearTid, TaskId, TaskState,
+    ProcessTaskSnapshot, ResourceLimit, TaskClearTid, TaskId, TaskState,
     TaskWaitTarget, ThreadId,
 };
 
@@ -19,7 +19,7 @@ pub fn current_strict_syscalls() -> Option<bool> {
     active_impl::strict_syscalls_for_task(crate::schedule::current_task_id()?)
 }
 
-/// 查询进程语义快照；第一阶段仅供内部 bring-up / 后续 syscall 迁移使用。
+/// 查询进程快照。快照不持有地址空间引用，也不保留 wait 消费权。
 pub fn process_snapshot(pid : ProcessId) -> Option<ProcessSnapshot> {
     active_impl::process_snapshot(pid)
 }
@@ -49,8 +49,8 @@ pub fn task_ids_for_process(pid : ProcessId) -> Option<Vec<TaskId>> {
 
 /// 回收指定进程中已经退出的非 leader 线程。
 pub fn reap_exited_member_threads(pid : ProcessId) -> Vec<ExitedTask> {
-    scheduler::reap_exited_tasks_atomic(|| {
-        active_impl::take_exited_member_tasks(pid).unwrap_or_default()
+    scheduler::reap_exited_tasks_atomic(|can_reap| {
+        active_impl::take_exited_member_tasks(pid, can_reap).unwrap_or_default()
     })
 }
 
@@ -159,16 +159,13 @@ pub fn collect_child_pids(pid : ProcessId) -> Vec<ProcessId> {
     active_impl::collect_child_pids(pid)
 }
 
-/// 查找当前进程下一个已退出子进程。
-pub fn find_exited_child_process(parent_pid : ProcessId) -> Option<ProcessSnapshot> {
-    active_impl::find_exited_child_process(parent_pid)
-}
-
-/// 查找当前进程在指定进程组内下一个已退出子进程。
-pub fn find_exited_child_process_in_pgid(parent_pid : ProcessId,
-                                         pgid : ProcessId)
-                                         -> Option<ProcessSnapshot> {
-    active_impl::find_exited_child_process_in_pgid(parent_pid, pgid)
+/// 查询 PID 严格大于 after 的下一个退出事件。pgid 为空时匹配所有进程组。
+/// 只返回 PCB 快照，TCB 是否已经完成切换由 reap_waited_child 在锁外复查。
+pub fn next_exited_child(parent : ProcessId,
+                         pgid : Option<ProcessId>,
+                         after : Option<ProcessId>)
+                         -> Option<ProcessSnapshot> {
+    active_impl::with_process_registry(|registry| registry.next_exited_child(parent, pgid, after))
 }
 
 /// 查找父进程下一个 stopped 子进程。
@@ -291,88 +288,6 @@ pub fn has_child_process(parent_pid : ProcessId) -> bool {
     active_impl::has_child_process(parent_pid)
 }
 
-/// bring-up 脚本结束后清理统计。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProcessPurgeStats {
-    /// 被强制 kill 的用户任务数。
-    pub killed_tasks : usize,
-    /// 被 reap 的已退出进程数。
-    pub reaped_processes : usize,
-}
-
-/// 强制结束并回收 registry 中全部用户进程（含 basic 测试遗留的 Running 孤儿）。
-pub fn purge_all_user_processes() -> (ProcessPurgeStats, Vec<ExitedTask>) {
-    let mut stats = ProcessPurgeStats::default();
-    let mut reaped_tasks = Vec::new();
-    for _ in 0..256 {
-        let pids = active_impl::all_process_pids();
-        if pids.is_empty() {
-            break;
-        }
-        let mut progress = false;
-        for pid in &pids {
-            let Some(snapshot) = active_impl::process_snapshot(*pid) else {
-                continue;
-            };
-            if matches!(snapshot.state, ProcessState::Exited(_)) {
-                continue;
-            }
-            let Some(task_ids) = active_impl::task_ids_for_process(*pid) else {
-                continue;
-            };
-            for task_id in task_ids {
-                if crate::lifecycle::kill_task(task_id, -1) {
-                    stats.killed_tasks = stats.killed_tasks
-                                              .saturating_add(1);
-                    progress = true;
-                }
-            }
-        }
-        for pid in active_impl::collect_exited_process_pids() {
-            if let Some(exited) = reap_exited_process(pid) {
-                stats.reaped_processes = stats.reaped_processes
-                                              .saturating_add(1);
-                reaped_tasks.extend(exited);
-                progress = true;
-            }
-        }
-        if active_impl::all_process_pids().is_empty() {
-            break;
-        }
-        if !progress {
-            break;
-        }
-    }
-    (stats, reaped_tasks)
-}
-
-/// 列出 registry 中所有已退出、尚未 reap 的进程 id。
-pub fn collect_exited_process_pids() -> Vec<ProcessId> {
-    active_impl::collect_exited_process_pids()
-}
-
-/// 回收 registry 中所有已退出进程（含 basic 测试遗留、父进程已 reap 的僵尸子进程）。
-pub fn reap_all_exited_processes() -> usize {
-    let mut total = 0usize;
-    loop {
-        let pids = active_impl::collect_exited_process_pids();
-        if pids.is_empty() {
-            break;
-        }
-        let mut progress = false;
-        for pid in pids {
-            if reap_exited_process(pid).is_some() {
-                total = total.saturating_add(1);
-                progress = true;
-            }
-        }
-        if !progress {
-            break;
-        }
-    }
-    total
-}
-
 /// 当前进程通过 wait 已消费的子树 CPU 用量，单位为调度 tick。
 pub fn current_waited_child_ticks() -> Option<usize> {
     let (pid, _) = current_process_identity()?;
@@ -384,39 +299,38 @@ pub fn exited_child_ticks(parent : ProcessId, pid : ProcessId) -> Option<usize> 
     active_impl::with_process_registry(|registry| registry.exited_child_ticks(parent, pid))
 }
 
+/// 父进程观察到 PCB 退出后，本次回收尚未成功的原因。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChildReapError {
+    /// 进程表快照已失效。另一等待者可能抢先消费了该子进程，需重新选择目标。
+    Gone,
+    /// 线程已发布进程退出事件，但调度器还在使用其 TCB。阻塞等待应睡在该任务上。
+    Pending(TaskId),
+}
+
 /// 父进程 wait 的消费入口。仅成功摘除时向父进程合并用量，返回子树 tick 和退出任务。
-pub fn reap_waited_child(parent : ProcessId, pid : ProcessId) -> Option<(usize, Vec<ExitedTask>)> {
-    reap_exited_process_inner(pid, Some(parent))
-}
-
-/// 内核清理已退出进程，不产生用户 wait 记账。
-pub fn reap_exited_process(pid : ProcessId) -> Option<Vec<ExitedTask>> {
-    reap_exited_process_inner(pid, None).map(|(_, tasks)| tasks)
-}
-
-fn reap_exited_process_inner(pid : ProcessId,
-                             waiter : Option<ProcessId>)
-                             -> Option<(usize, Vec<ExitedTask>)> {
-    let task_ids = active_impl::task_ids_for_process(pid)?;
-    if task_ids.iter()
-               .any(|task_id| {
-                   !matches!(scheduler::task_state(*task_id),
-                             Some(TaskState::Exited(_)))
-               })
-    {
-        return None;
+///
+/// 先在进程表锁外确认各 TCB 已退出，避免远端 CPU 仍在使用进程资源。再由进程表
+/// 在同一临界区复查父子关系和退出状态。调用方按实际回收的任务清理外部资源。
+pub fn reap_waited_child(parent : ProcessId, pid : ProcessId)
+                         -> Result<(usize, Vec<ExitedTask>), ChildReapError> {
+    let task_ids = active_impl::task_ids_for_process(pid).ok_or(ChildReapError::Gone)?;
+    for task_id in task_ids {
+        match scheduler::task_state(task_id) {
+            Some(TaskState::Exited(_)) => {}
+            Some(_) => return Err(ChildReapError::Pending(task_id)),
+            None => return Err(ChildReapError::Gone),
+        }
     }
-    let (ticks, task_ids) = match waiter {
-        Some(parent) => active_impl::reap_waited_child_with_tasks(parent, pid)?,
-        None => (0, active_impl::reap_process_with_tasks(pid)?.1),
-    };
+    let (ticks, task_ids) = active_impl::reap_waited_child_with_tasks(parent, pid)
+        .ok_or(ChildReapError::Gone)?;
     let mut exited = Vec::new();
     for task_id in task_ids {
         if let Some(task) = scheduler::reap_exited_task(task_id) {
             exited.push(task);
         }
     }
-    Some((ticks, exited))
+    Ok((ticks, exited))
 }
 
 /// 更新当前/指定任务的 clear-child-tid 地址。

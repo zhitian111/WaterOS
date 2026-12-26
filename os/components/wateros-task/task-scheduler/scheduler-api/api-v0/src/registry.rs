@@ -1,5 +1,5 @@
-//! **任务注册表**：可复用槽位 + generation 编码的 `TaskId` → `TaskControlBlock`
-//! 表、当前运行任务指针，以及首次切换用的引导上下文。
+//! TaskRegistry 按单调分配的 TaskId 索引堆上的 TCB。移动 BTreeMap 节点不会
+//! 改变上下文地址，回收 TCB 则会立即令该地址失效。当前任务归属由 CPUState 记录。
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -18,7 +18,7 @@ unsafe extern "C" {
     safe fn __wateros_idle_task_runtime_main(arg : usize) -> !;
 }
 
-/// 各调度器实现共享的 TCB 表与「当前任务」元数据。
+/// 调度器拥有的任务表与下一可分配的 TaskId。
 pub struct TaskRegistry {
     tasks : BTreeMap<TaskId, Box<TaskControlBlock>>,
     next_id : TaskId,
@@ -31,7 +31,7 @@ impl TaskRegistry {
                next_id : 0 }
     }
 
-    /// 重置并插入 idle 任务。
+    /// 清空表并重置编号。调用方随后为每个 CPU 单独创建 idle 任务。
     pub fn init(&mut self) {
         self.tasks.clear();
         self.next_id = 0;
@@ -311,9 +311,11 @@ impl TaskRegistry {
         match target {
             TaskWaitTarget::WaitQueue(_) => false,
             TaskWaitTarget::TaskExit(task_id) => {
+                // 另一等待者可能已在本线程准备睡眠期间摘除了 TCB。TaskId 在本次
+                // 启动期间不复用，缺失的任务不会再发出退出通知，必须直接返回。
                 self.tasks
                     .get(&task_id)
-                    .is_some_and(|b| matches!(b.state(), TaskState::Exited(_)))
+                    .is_none_or(|b| matches!(b.state(), TaskState::Exited(_)))
             }
             // waitpid/waitid 等待的是整个子进程，而不是其中某一个任务。
             // 多线程子进程的 leader 先退出时，任务表已经可见 Exited，但进程表

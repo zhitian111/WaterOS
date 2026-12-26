@@ -12,8 +12,7 @@ const VRUNTIME_SCALE : u64 = 1 << 20;
 pub type SwitchPair =
     (*mut arch::task::ActiveArchTaskContext, *const arch::task::ActiveArchTaskContext);
 
-/// 一次调度决策的触发来源；由 `RoundRobinScheduler::schedule`
-/// 等解释为就绪/阻塞/睡眠队列目标。
+/// 调度决策的触发原因。多类调度器据此决定当前任务的去向并选择下一个任务。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleReason {
     /// 第一次切入任务系统（当前实现中主要由 `prepare_first_switch` 路径覆盖）。

@@ -8,7 +8,11 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/lib.rs` | 全局初始化/锁、当前任务原子快照、锁外 IPI、公开 schedule/wait/wake 入口。 |
+| [lib.rs](src/lib.rs) | 初始化、锁、当前任务原子镜像、就绪队列更新和锁外 IPI。 |
+| [dispatch.rs](src/dispatch.rs) | 调度入口、上下文切换、切换后提交退出或延迟激活。 |
+| [lifecycle.rs](src/lifecycle.rs) | TCB 创建、发布、回滚、exec 和按指定编号回收。 |
+| [wait.rs](src/wait.rs) | 条件等待、超时、唤醒和 requeue 的公共入口。 |
+| [control.rs](src/control.rs) | CPU、任务和 trap 现场查询，策略与亲和性变更。 |
 | `src/scheduler.rs` | `MultiClassScheduler`、首次/普通切换和目标上下文校验。 |
 | `scheduler/runqueue.rs` | 选核、入队/出队、pick 和可选任务迁移。 |
 | `scheduler/policy.rs` | policy/priority/nice/ioprio/affinity 修改与抢占。 |
@@ -30,16 +34,42 @@ timer/yield/block/exit/reschedule
   -> 释放 scheduler 锁
   -> 向远端发送 IPI
   -> __switch(current, next)
-  -> 切换完成后发布 deferred ready 任务
+  -> 新栈中 finish_switch 提交退出或延迟激活
 ```
 
 绝不能在上下文尚未保存时把运行中任务放入其它 CPU 队列，否则两个 CPU 可同时使用同一内核栈。`CURRENT_TASK_IDS`、`CURRENT_ASPACE_PTRS`、`CURRENT_TICK` 是供锁内 condition/诊断避免递归加锁的原子镜像，不允许用它们直接修改 scheduler 状态。
 
+普通切换和等待切换在锁内通过 `begin_switch` 记录正在离开本核的任务。旧栈仍可能使用
+TCB 内的 `task_cx`。远端此时不能强制终止旧任务，唤醒或改派只记录等待结果和延迟入队请求。
+新栈上的 `finish_switch` 取走对应 CPU 的记录，再按最新 affinity 发布任务。退出任务则由
+`complete_exit` 先取出等待者，再清理队列、标记 Exited，最后激活等待者。强制结束离线任务
+也走此入口，避免丢失已经等待 `TaskExit` 的线程。首次切入用户、内核或 idle 任务时，
+[runtime](../../../src/runtime.rs) 负责执行相同的收尾。
+
 `set_current_task` 在地址空间变化时通知 MM leave/enter，用于 TLB shootdown 目标集合。任何绕过它更新 CPU current 的新路径都会造成地址空间销毁或 TLB 跟踪错误。
+
+### 为什么切换后要重读 CPU 编号
+
+任务在 CPU A 上阻塞，唤醒后可能在 CPU B 上恢复。它从 `__switch` 返回时，栈里保存的
+`cpu_id` 仍然是 A。此刻需要处理的是 B 刚刚切出的任务。RISC-V 切换恢复 ra、sp 和
+s0–s11，内核 tp 留在当前 hart。LoongArch 恢复 r1、r3 和 r22–r31，CSR.CPUID 仍指向当前核心。
+因此首次进入和切换恢复都进入 `publish_deferred`，在恢复本地中断前重读当前 CPU，取走
+对应的 `deferred_ready`。用旧编号可能留下一个未清空的迁移槽，或过早发布另一核的任务。
+
+[生命周期回归](../../../../../scripts/testing/kernel_design/lifecycle.c) 将子进程安排在 A 上阻塞，
+让父进程在 B 上唤醒子进程并立即请求迁回 A。子进程从 B 上的切换点恢复，检查实际 CPU 后也
+请求迁往 A。第二次迁移要求第一次迁移已经完成发布。运行命令见[任务总览](../../../README.md#验证入口)。
 
 ## 锁、中断和 IPI
 
 公开入口用 RAII 保存并关闭本 CPU 中断后加 scheduler 锁，退出恢复原状态。锁内累计 `pending_reschedule_cpus`，锁外发送定向 IPI，避免 IPI handler 反向等待同一锁。远端 IPI 只设置/消费重调度请求，不推进全局 tick。
+
+创建、普通唤醒和亲和性设置经过 `with_ready_queues`，在同一临界区更新队列并取出通知目标。
+切栈路径需要更长的中断保护。调度决策已经覆盖本地请求时，`take_remote_reschedules`
+只留下远端通知，避免在旧栈保存前递归切换。timer 路径仍单独复查本地请求，以处理延迟 IPI。
+
+带条件与带超时的等待共用 `wait_if`。零超时直接返回 `TimedOut`，不会执行条件闭包。
+条件为假返回 `Woken`。条件成立才在同一锁内登记 waiter。条件闭包不得递归获取调度器锁。
 
 普通 wake 入口可能在锁外同步执行本核重调度。设备 IRQ 和通知回调使用
 `wake_one_in_wait_queue_deferred`：唤醒单个等待者后，把本核也纳入 Reschedule IPI，
