@@ -398,8 +398,12 @@ mod tests {
         }
     }
 
+    // 两个测试使用同一块设备注册表，快照和计数必须覆盖完整的注册与撤销区间。
+    static BLOCK_REGISTRY_TEST : Mutex<()> = Mutex::new(());
+
     #[test]
     fn registration_requires_capacity_and_first_read() {
+        let _registry = BLOCK_REGISTRY_TEST.lock();
         let before = block::block_device_count();
         assert_eq!(register_readonly_block_device(probe_disk(None, false)),
                    Err(MmcRegistrationError::UnknownCapacity));
@@ -407,8 +411,9 @@ mod tests {
                    Err(MmcRegistrationError::Read(DriverError::IoError)));
         assert_eq!(block::block_device_count(), before);
         let index = register_readonly_block_device(probe_disk(Some(1), false)).unwrap();
-        assert!(block::block_device_count() > before);
-        let _ = index;
+        assert_eq!(block::block_device_count(), before + 1);
+        assert!(block::unregister_block_device(index));
+        assert_eq!(block::block_device_count(), before);
     }
 
     fn mbr_disk() -> SharedBlockDevice {
@@ -425,6 +430,8 @@ mod tests {
 
     #[test]
     fn registration_exposes_mbr_partition_and_removes_it_with_parent() {
+        let _registry = BLOCK_REGISTRY_TEST.lock();
+        let before = block::block_device_count();
         let disk_index = register_readonly_block_device(mbr_disk()).unwrap();
         let snapshot = block::block_devices_snapshot();
         let partition_index = snapshot.iter()
@@ -439,6 +446,7 @@ mod tests {
         }));
         assert!(block::unregister_block_device(disk_index));
         assert!(block::block_device_at(partition_index).is_none());
+        assert_eq!(block::block_device_count(), before);
     }
 
     #[test]

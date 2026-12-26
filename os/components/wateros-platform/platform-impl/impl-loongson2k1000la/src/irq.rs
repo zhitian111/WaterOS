@@ -3,8 +3,11 @@
 #[cfg(target_arch = "loongarch64")]
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(target_arch = "loongarch64")]
 const MAX_IRQS : u32 = 64;
+#[cfg(target_arch = "loongarch64")]
 const LIOINTC_MAIN_BASE : usize = 0x1FE0_1400;
+#[cfg(target_arch = "loongarch64")]
 const LIOINTC_ISR0_BASE : usize = 0x1FE0_1540;
 
 #[cfg(target_arch = "loongarch64")]

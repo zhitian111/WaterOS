@@ -177,7 +177,7 @@ impl<R : RegisterIo> DwMmc<R> {
         err
     }
 
-    pub fn probe(mut registers : R, poll_limit : usize) -> Result<Self, MmcError> {
+    pub fn probe(registers : R, poll_limit : usize) -> Result<Self, MmcError> {
         // FIFO 数据寄存器固定 0x200（与同板 U-Boot `DWMCI_DATA` 一致）。
         // 按 VERID 猜测 0x100 会在真机读数据时取错偏移 → FIFO 溢出。
         let fifo_offset = 0x200;
@@ -724,7 +724,7 @@ mod tests {
 
     #[test]
     fn rejects_wrong_block_size_and_pins_fifo_to_0x200() {
-        let mut mock = MockRegisters::successful();
+        let mock = MockRegisters::successful();
         let mut host = DwMmc::probe(mock, 1).unwrap();
         assert_eq!(host.fifo_offset, 0x200);
         assert_eq!(host.read_single_block(0, &mut [0; 4]),
