@@ -43,6 +43,11 @@ pub mod signal {
 #[cfg(feature = "self_test")]
 pub fn self_test() {
     log::info!("[ipc] self_test begin");
+    // 在首次扫描后、真正登记等待前到达的通知必须阻止睡眠。
+    let observed = waitqueue::IO_CHANGES.observe();
+    waitqueue::IO_CHANGES.notify();
+    assert_eq!(observed.wait(Some(1)), waitqueue::TaskWaitResult::Woken);
+    assert_eq!(waitqueue::IO_CHANGES.observe().wait(Some(0)), waitqueue::TaskWaitResult::TimedOut);
     #[cfg(feature = "pipe")]
     pipe::self_test();
     #[cfg(feature = "futex")]

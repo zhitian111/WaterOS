@@ -49,7 +49,9 @@ source==target、wake_count/requeue_count 溢出式大值、并发 timeout/exit 
 
 ## 新阻塞 IPC 实例
 
-实现消息队列 receive 时：对象锁内查消息；若空，记录 queue owner并解锁；调用 `wait_current_while(|| 短锁复查仍为空且未删除)`；返回后循环。send 在提交消息后解锁，再 wake_one。删除先标记 removed、阻止新 active user，再 wake_all；最后等 active_users 归零且 queue empty 后 release ID。
+消息队列收发可能选择不同类型的消息。先记录 [ChangeEvent](src/change.rs) 序号，再进表尝试匹配。
+只有在对象状态仍要求阻塞时才在锁外等待。提交、退回预留或删除对象时先释放表锁再通知。
+所有观察者在醒来后重新验证 ID、权限和选择条件。序号与队列的配对规则见[聚合层手册](../../readme.md)。
 
 ## 回归清单
 

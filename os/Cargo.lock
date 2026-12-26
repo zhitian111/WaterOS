@@ -1400,6 +1400,7 @@ name = "wateros-ipc-waitqueue-impl-task"
 version = "0.1.0"
 dependencies = [
  "ipc-signal",
+ "spin 0.10.0",
  "wateros-ipc-waitqueue-api-v0",
  "wateros-task",
 ]

@@ -18,6 +18,8 @@ pub use wateros_task::wait_queue::WaitQueueRequeueResult;
 
 use wateros_task::wait_queue::WaitQueue as TaskWaitQueue;
 
+mod change;
+pub use change::{ChangeEvent, Observation, IO_CHANGES};
 mod interruptible;
 pub use interruptible::sleep_interruptible_for_ticks;
 
@@ -126,6 +128,12 @@ impl WaitQueue {
     pub fn wake_all(&self) -> usize {
         self.inner
             .wake_all()
+    }
+
+    /// 发布可轮询状态后，同时唤醒对象等待者与跨 FD 扫描者。调用时已释放对象锁。
+    pub fn wake_all_and_poll(&self) {
+        self.wake_all();
+        IO_CHANGES.notify();
     }
 
     /// 定向唤醒一个已由上层 registry 确认属于本对象的任务。

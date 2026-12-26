@@ -364,7 +364,7 @@ impl Pipe {
             packet,
         )?;
         drop(state);
-        self.read_wait.wake_all();
+        self.read_wait.wake_all_and_poll();
         Ok(written)
     }
 
@@ -410,7 +410,7 @@ impl Pipe {
         }
         drop(state);
         if reopened {
-            self.write_wait.wake_all();
+            self.write_wait.wake_all_and_poll();
         }
     }
 
@@ -422,7 +422,7 @@ impl Pipe {
         state.write_open = true;
         drop(state);
         if reopened {
-            self.read_wait.wake_all();
+            self.read_wait.wake_all_and_poll();
         }
     }
 
@@ -463,7 +463,7 @@ impl Pipe {
             state.write_epoch = state.write_epoch.wrapping_add(1);
             state.read_reservation = None;
             drop(state);
-            self.read_wait.wake_all();
+            self.read_wait.wake_all_and_poll();
             self.write_wait.wake_all();
         }
     }
@@ -478,7 +478,7 @@ impl Pipe {
             state.write_open = false;
             state.read_epoch = state.read_epoch.wrapping_add(1);
             drop(state);
-            self.read_wait.wake_all();
+            self.read_wait.wake_all_and_poll();
         }
     }
 
@@ -578,7 +578,7 @@ impl PipeReadLease for PipeReadLeaseImpl {
         let mut state = self.pipe.state.lock();
         let (finish, freed) = state.finish_read(id, copied, complete)?;
         drop(state);
-        self.pipe.read_wait.wake_all();
+        self.pipe.read_wait.wake_all_and_poll();
         if freed {
             self.pipe.write_wait.wake_all();
         }
@@ -592,7 +592,7 @@ impl Drop for PipeReadLeaseImpl {
             return;
         };
         self.pipe.state.lock().cancel_read(id);
-        self.pipe.read_wait.wake_all();
+        self.pipe.read_wait.wake_all_and_poll();
         self.pipe.write_wait.wake_all();
     }
 }
@@ -660,7 +660,7 @@ impl KernelPipe for Pipe {
         }
         let read = state.read_into(out);
         drop(state);
-        self.write_wait.wake_all();
+        self.write_wait.wake_all_and_poll();
         Ok(read)
     }
 

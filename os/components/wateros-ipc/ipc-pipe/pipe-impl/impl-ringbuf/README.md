@@ -6,6 +6,9 @@
 等待、packet mode、poll 以及“用户复制完成后才消费”的 read lease。它不管理 fd table，
 也不把 `PipeError` 映射为 errno/SIGPIPE。
 
+管道状态提交或预留取消后，在管道锁外通过 `wake_all_and_poll` 通知本方向等待者与
+[多对象观察者](../../../ipc-waitqueue/readme.md)。如果两个方向都要唤醒，另一个方向只需 `wake_all`。
+
 ## 1. 文件和对象图
 
 | 文件 | 职责 |

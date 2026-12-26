@@ -114,6 +114,17 @@ scheduler 唤醒，避免反向持锁。只启用 waitqueue 时不查询 pending
 排查等待卡住时，应把 IPC 对象条件、WaitQueueId、TCB 的 Blocking target、deadline 和目标
 CPU 的 ready 状态放在同一条链路上检查，不能只观察 IPC 对象内部是否调用过 wake。
 
+## 多对象等待
+
+[ChangeEvent](waitqueue-impl/impl-task/src/change.rs) 用一个序号和一个首次观察时才分配的静态队列
+连接状态检查与等待。需要同时检查多个对象时，在本轮检查前 `observe()`，锁外使用
+`observed.wait(remaining_ticks)`。发布者完成变更、释放对象锁后再 `notify()`。
+若序号已变，调度器跳过挂起。队列仅提供重试机会，唤醒后仍要检查状态和绝对截止时间。
+
+多路复用与套接字共用 `IO_CHANGES`。管道等对象用 `wake_all_and_poll` 同时唤醒直接读写者
+和扫描者。SysV 消息、信号量各有独立事件源。共享通知可能引起无关等待者重扫，
+不得将序号当作消息数量、就绪位或 epoll 边沿。单对象的精确等待仍优先使用自己的队列。
+
 ## 失败边界与回归
 
 条件闭包阻塞/用户fault、持对象锁wait、提前复用ID或active owner遗漏都会造成死锁/误唤醒。回归覆盖检查—登记窗口、wake与timeout同tick、signal/exit、requeue和远端CPU wake，并确认释放后的stale Copy不再使用。
