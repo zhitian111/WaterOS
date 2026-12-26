@@ -1,0 +1,60 @@
+# 由 host_tests.py 复制到 os/target/host-tests/<临时目录>/Cargo.toml。
+# 三个测试目标直接编译仓库中的原模块。组件级测试用 cargo test -p 选择下面的 path 依赖。
+[workspace]
+
+[package]
+name = "wateros-host-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[test]]
+name = "process"
+path = "../../../scripts/testing/host/process.rs"
+
+[[test]]
+name = "abi"
+path = "../../../scripts/testing/host/abi.rs"
+
+[[test]]
+name = "elf"
+path = "../../../scripts/testing/host/elf.rs"
+
+[dependencies]
+# 仅供独立模块使用，task-api 无 #[test]。
+task-api = { package = "wateros-task-api-v0", path = "../../../components/wateros-task/task-api/api-v0" }
+# 其余 path 依赖同时作为 cargo test -p 的测试组。
+mm-api = { package = "wateros-mm-api-v0", path = "../../../components/wateros-mm/mm-api/api-v0" }
+syscall-api = { package = "wateros-syscall-api-v0", path = "../../../components/wateros-syscall/syscall-api/api-v0" }
+vfs = { package = "wateros-vfs-api-v0", path = "../../../components/wateros-vfs/vfs-api/api-v0" }
+ipc = { package = "wateros-ipc-signal-impl-core", path = "../../../components/wateros-ipc/ipc-signal/signal-impl/impl-core" }
+cred = { package = "wateros-cred-impl-root", path = "../../../components/wateros-cred/cred-impl/impl-root" }
+driver = { package = "wateros-driver-impl-common", path = "../../../components/wateros-driver/driver-impl/impl-common" }
+base = { package = "wateros-base", path = "../../../components/wateros-base" }
+utils = { package = "wateros-table-format", path = "../../../components/wateros-utils/table-format" }
+platform = { package = "wateros-platform-api-v0", path = "../../../components/wateros-platform/platform-api/api-v0" }
+page-cache = { package = "wateros-vfs-impl-page-cache", path = "../../../components/wateros-vfs/vfs-impl/impl-page-cache" }
+ipc-api = { package = "wateros-ipc-api-v0", path = "../../../components/wateros-ipc/ipc-api/api-v0" }
+futex = { package = "wateros-ipc-futex-api-v0", path = "../../../components/wateros-ipc/ipc-futex/futex-api/api-v0" }
+pipe = { package = "wateros-ipc-pipe-api-v0", path = "../../../components/wateros-ipc/ipc-pipe/pipe-api/api-v0" }
+block = { package = "wateros-driver-block", path = "../../../components/wateros-driver/driver-block", default-features = false }
+block-api = { package = "wateros-driver-block-api-v0", path = "../../../components/wateros-driver/driver-block/block-api/api-v0", default-features = false }
+block-cache = { package = "wateros-driver-block-impl-block-cache", path = "../../../components/wateros-driver/driver-block/block-impl/impl-block-cache" }
+uart = { package = "wateros-driver-character-impl-uart-16550", path = "../../../components/wateros-driver/driver-character/character-impl/impl-uart-16550" }
+dw-mmc = { package = "wateros-driver-block-impl-dw-mmc", path = "../../../components/wateros-driver/driver-block/block-impl/impl-dw-mmc" }
+vf2 = { package = "wateros-driver-impl-jh7110-visionfive2", path = "../../../components/wateros-driver/driver-impl/impl-jh7110-visionfive2" }
+vf2-platform = { package = "wateros-platform-impl-jh7110-visionfive2", path = "../../../components/wateros-platform/platform-impl/impl-jh7110-visionfive2" }
+la2k = { package = "wateros-driver-impl-loongson2k1000la", path = "../../../components/wateros-driver/driver-impl/impl-loongson2k1000la" }
+la2k-platform = { package = "wateros-platform-impl-loongson2k1000la", path = "../../../components/wateros-platform/platform-impl/impl-loongson2k1000la" }
+gui = { package = "wateros-gui-impl-software", path = "../../../components/wateros-gui/gui-impl/impl-software" }
+gui-api = { package = "wateros-gui-api-v0", path = "../../../components/wateros-gui/gui-api/api-v0" }
+ext4 = { package = "wateros-fs-impl-ext4", path = "../../../components/wateros-fs/fs-impl/impl-ext4" }
+another-ext4 = { package = "wateros-fs-impl-another-ext4", path = "../../../components/wateros-fs/fs-impl/impl-another-ext4" }
+spin = "0.10"
+log = "0.4"
+zerocopy = { version = "0.8.48", default-features = false, features = ["derive"] }
+
+# 与 os/Cargo.toml 保持一致，驱动和文件系统测试使用仓库维护的版本。
+[patch.crates-io]
+ext4plus = { path = "../../../vendor/ext4plus" }
+virtio-drivers = { path = "../../../vendor/virtio-drivers" }
