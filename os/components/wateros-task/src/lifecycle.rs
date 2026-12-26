@@ -151,16 +151,17 @@ pub fn execve_current(entry_pc : usize,
 
 /// 标记当前任务退出；若本次操作使整个进程完成退出，则返回该进程 PID。
 pub fn record_current_task_exit(exit_code : TaskExitCode) -> TaskExitOutcome {
-    let Some(task_id) = crate::schedule::current_task_id() else {
+    let Some(snapshot) = scheduler::current_task_snapshot() else {
         return TaskExitOutcome { completed_process : None,
                                  parent_death_notifications : Vec::new() };
     };
+    let task_id = snapshot.id;
     let Some(process_task) = active_impl::process_task_snapshot(task_id) else {
         return TaskExitOutcome { completed_process : None,
                                  parent_death_notifications : Vec::new() };
     };
     match active_impl::with_process_registry(|registry| {
-              registry.mark_task_exited(task_id, exit_code)
+              registry.mark_task_exited(task_id, exit_code, snapshot.stats.tick_count)
           }) {
         Ok(result) => TaskExitOutcome { completed_process : result.process_completed
                                                                   .then_some(process_task.pid),
@@ -217,8 +218,9 @@ pub fn kill_task_with_notifications(task_id : TaskId,
                                     -> KilledTaskOutcome {
     let killed = scheduler::kill_task(task_id, exit_code);
     let parent_death_notifications = if killed {
+        let ticks = scheduler::task_snapshot(task_id).map_or(0, |task| task.stats.tick_count);
         active_impl::with_process_registry(|registry| {
-            registry.mark_task_exited(task_id, exit_code)
+            registry.mark_task_exited(task_id, exit_code, ticks)
                     .map(|result| result.parent_death_notifications)
                     .unwrap_or_default()
         })

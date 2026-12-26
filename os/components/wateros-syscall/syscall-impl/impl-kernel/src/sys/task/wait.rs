@@ -6,9 +6,7 @@ use api_v0::UserRet;
 use task::ProcessId;
 
 use crate::sys::task::rlimit::RLIMIT_CORE;
-use crate::sys::time::timer::{
-    account_child_cpu, child_cpu_from_exited, write_child_rusage, write_zero_rusage, ChildCpuTicks,
-};
+use crate::sys::time::timer::{write_child_rusage, write_zero_rusage};
 use crate::user_copy::{copy_to_user_struct, UserSigInfo};
 
 /// 等待目标类型：任意子进程、指定进程组、或特定进程。
@@ -19,7 +17,6 @@ enum WaitTarget {
     Specific(ProcessId),
 }
 
-const ORPHAN_PARENT_PID : usize = 1;
 const WNOHANG : usize = 1;
 const WUNTRACED : usize = 2;
 const WCONTINUED : usize = 8;
@@ -124,30 +121,18 @@ fn user_siginfo_child(pid : task::ProcessId, code : i32, status : i32) -> UserSi
 }
 
 /// 普通等待一旦消费 zombie，就必须在任何可能失败的用户复制前记账并释放其余绑定。
-/// WNOWAIT 只读取调度统计。两种等待均以进程的最终退出码为准，不能取首个线程的退出码。
+/// WNOWAIT 只读退出时的子树统计。两种等待均以进程的最终退出码为准，不能取首个线程的退出码。
 fn collect_exited_child(parent_pid : ProcessId,
                         child : &task::ProcessSnapshot,
                         nowait : bool)
-                        -> Option<(isize, ChildCpuTicks)> {
+                        -> Option<(isize, usize)> {
     let task::ProcessState::Exited(exit_code) = child.state else {
         return None;
     };
     if nowait {
-        let ticks = task::task_ids_for_process(child.pid)?.into_iter()
-                                                          .filter_map(task::task_snapshot)
-                                                          .map(|snapshot| {
-                                                              snapshot.stats
-                                                                      .tick_count
-                                                              as isize
-                                                          })
-                                                          .sum();
-        return Some((exit_code,
-                     ChildCpuTicks { utime : ticks,
-                                     stime : ticks }));
+        return Some((exit_code, task::exited_child_ticks(parent_pid, child.pid)?));
     }
-    let exited = task::reap_exited_process(child.pid)?;
-    let child_cpu = child_cpu_from_exited(&exited);
-    account_child_cpu(parent_pid, child_cpu);
+    let (child_cpu, exited) = task::reap_waited_child(parent_pid, child.pid)?;
     for member in exited {
         super::resources::reap(member.id);
     }

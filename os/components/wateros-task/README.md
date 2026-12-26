@@ -145,6 +145,10 @@ timekeeper 超时只把可唤醒任务重新放入 ready queue；`TaskWaitResult
 - **SMP 与迁移。** 每 CPU 维护 current/idle 和本地队列；新任务选择 online 且满足 affinity
   的较空 CPU，唤醒优先 `last_cpu_id`。远端入队只设置目标 CPU 的 `need_resched` 并发送定向
   IPI；IPI 触发重调度检查，不推进全局时间。timekeeper CPU 独占 wait timeout 的推进。
+- **子进程 CPU 记账。** 调度器提供线程运行 tick。[进程控制块](task-impl/impl-core/src/process.rs)
+  记录首次退出的线程用量和已回收的子树用量。线程共享该状态，fork 清零，exec 保留。
+  `WNOWAIT` 只能观察退出快照。普通 wait 在进程表锁内再次核对父子关系、摘除僵尸并向父进程
+  累加一次。提前清理线程不会丢失用量，内核主动清理也不替父进程记账。释放资源及写用户结果均在锁外。
 - **失败和清理。** registry 操作返回 `ProcessResult`/`Option` 区分不存在、参数错误和正常
   缺省；fork/clone 在发布前失败可撤销。退出时写入退出码、统计和可选 `clear_child_tid`，
   父等待者由任务层唤醒，但用户地址写回、信号、凭证、文件和地址空间具体清理由相应组件

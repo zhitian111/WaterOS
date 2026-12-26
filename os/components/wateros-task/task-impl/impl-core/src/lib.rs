@@ -353,6 +353,13 @@ pub fn reap_process_with_tasks(pid : ProcessId) -> Option<(ProcessSnapshot, Vec<
     Some(retired.cleanup())
 }
 
+/// 父进程消费退出事件时一次性合并 CPU 用量并取得待回收任务。进程资源在锁外释放。
+pub fn reap_waited_child_with_tasks(parent : ProcessId, pid : ProcessId) -> Option<(usize, Vec<TaskId>)> {
+    let (retired, ticks) =
+        with_process_registry(|registry| registry.detach_waited_child(parent, pid))?;
+    Some((ticks, retired.cleanup().1))
+}
+
 /// fork 失败时撤销子进程 registry 记录。
 pub fn abort_forked_process(child_task_id : TaskId) -> ProcessResult<ProcessId> {
     let (pid, retired) =

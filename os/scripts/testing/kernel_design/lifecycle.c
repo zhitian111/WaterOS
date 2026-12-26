@@ -4,6 +4,7 @@
 #include <sched.h>
 #include <pthread.h>
 #include <sys/sem.h>
+#include <sys/resource.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
@@ -103,6 +104,60 @@ static void run_until_accounted(void) {
     CHECK(0 && "no scheduler ticks");
 }
 
+/* WaterOS has a single 100 Hz scheduler counter and reports it once in utime. */
+static clock_t usage_ticks(const struct rusage *usage) {
+    CHECK(!usage->ru_stime.tv_sec && !usage->ru_stime.tv_usec);
+    CHECK(usage->ru_utime.tv_usec % 10000 == 0);
+    return usage->ru_utime.tv_sec * 100 + usage->ru_utime.tv_usec / 10000;
+}
+
+static clock_t waited_ticks(void) {
+    struct tms cpu;
+    struct rusage usage;
+    CHECK(times(&cpu) != (clock_t)-1);
+    CHECK(getrusage(RUSAGE_CHILDREN, &usage) == 0);
+    CHECK(!cpu.tms_cstime && cpu.tms_cutime == usage_ticks(&usage));
+    return cpu.tms_cutime;
+}
+
+static void check_nested_wait(void) {
+    clock_t before = waited_ticks();
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        CHECK(waited_ticks() == 0);
+        pid_t grandchild = fork();
+        CHECK(grandchild >= 0);
+        if (!grandchild) {
+            run_until_accounted();
+            _exit(0);
+        }
+        int status;
+        struct rusage usage;
+        CHECK(wait4(grandchild, &status, 0, &usage) == grandchild && status == 0);
+        clock_t descendant = usage_ticks(&usage);
+        CHECK(descendant > 0 && waited_ticks() == descendant);
+        struct tms own;
+        CHECK(times(&own) != (clock_t)-1);
+        /* The process can gain ticks until it exits. This is a lower bound. */
+        segment[1] = descendant + own.tms_utime;
+        _exit(0);
+    }
+    siginfo_t info;
+    struct rusage peek, observed, consumed;
+    CHECK(syscall(SYS_waitid, P_PID, child, &info, WEXITED | WNOWAIT, &peek) == 0);
+    CHECK(info.si_pid == child && info.si_status == 0 && segment[1] > 0);
+    CHECK(usage_ticks(&peek) >= segment[1]);
+    CHECK(syscall(SYS_waitid, P_PID, child, &info, WEXITED | WNOWAIT, &observed) == 0);
+    CHECK(usage_ticks(&observed) == usage_ticks(&peek) && waited_ticks() == before);
+    int status;
+    CHECK(wait4(child, &status, 0, &consumed) == child && status == 0);
+    CHECK(usage_ticks(&consumed) == usage_ticks(&peek));
+    CHECK(waited_ticks() == before + usage_ticks(&consumed));
+    CHECK(waitpid(child, NULL, WNOHANG) == -1 && errno == ECHILD);
+    CHECK(waited_ticks() == before + usage_ticks(&consumed));
+}
+
 static void check_wait_faults(void) {
     void *fault = (void *)4096;
     for (int which = 0; which < 4; ++which) {
@@ -117,7 +172,8 @@ static void check_wait_faults(void) {
         siginfo_t info;
         CHECK(syscall(SYS_waitid, P_PID, child, fault, WEXITED | WNOWAIT, NULL) == -1
               && errno == EFAULT);
-        CHECK(waitid(P_PID, child, &info, WEXITED | WNOWAIT) == 0);
+        struct rusage peek;
+        CHECK(syscall(SYS_waitid, P_PID, child, &info, WEXITED | WNOWAIT, &peek) == 0);
         CHECK(info.si_pid == child && info.si_status == 13);
         CHECK(times(&after) != (clock_t)-1);
         CHECK(before.tms_cutime == after.tms_cutime && before.tms_cstime == after.tms_cstime);
@@ -132,7 +188,9 @@ static void check_wait_faults(void) {
         CHECK(result == -1 && errno == EFAULT);
         CHECK(waitpid(child, NULL, WNOHANG) == -1 && errno == ECHILD);
         CHECK(times(&after) != (clock_t)-1);
-        if (!which) CHECK(after.tms_cutime + after.tms_cstime > before.tms_cutime + before.tms_cstime);
+        CHECK(after.tms_cutime == before.tms_cutime + usage_ticks(&peek));
+        CHECK(after.tms_cstime == before.tms_cstime);
+        if (!which) CHECK(usage_ticks(&peek) > 0);
     }
 }
 
@@ -179,6 +237,7 @@ int main(void) {
     check_rollback();
     check_pidfd();
     check_wait_faults();
+    check_nested_wait();
     check_undo();
     check_threads();
     check_shared(0);

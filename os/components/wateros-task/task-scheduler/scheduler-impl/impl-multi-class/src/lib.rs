@@ -1101,7 +1101,11 @@ pub fn current_task_snapshot() -> Option<TaskSnapshot> {
 /// 指定任务的稳定快照；任务不存在或已被回收时返回 `None`。
 pub fn task_snapshot(task_id : TaskId) -> Option<TaskSnapshot> {
     let _guard = InterruptGuard::new();
-    with_scheduler(|scheduler| Some(scheduler.task_snapshot(task_id)))
+    with_scheduler(|scheduler| {
+        // 观察者取得 ID 后目标可能已被回收。存在性检查与快照必须在同一把调度锁内。
+        scheduler.task_state(task_id)?;
+        Some(scheduler.task_snapshot(task_id))
+    })
 }
 
 /// 返回指定任务的调度生命周期状态；任务不存在时返回 `None`。

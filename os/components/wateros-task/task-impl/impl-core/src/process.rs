@@ -14,7 +14,7 @@ use api_v0::{
     ResourceLimit, TaskClearTid, TaskExitCode, TaskId, ThreadId,
 };
 
-use crate::{address_space::AddressSpaceOwner, process};
+use crate::address_space::AddressSpaceOwner;
 
 #[derive(Clone, Debug)]
 struct ProcessTask {
@@ -124,6 +124,10 @@ pub struct ProcessControlBlock {
     tasks : BTreeMap<TaskId, ProcessTask>,
     /// 线程共享、fork 清零、exec 保留；原子更新不需要 process registry 锁。
     io_counters : Arc<ProcessIoCounters>,
+    /// 本进程各线程第一次发布退出时的调度 tick。提前回收非 leader 线程不会抹掉用量。
+    exited_thread_ticks : usize,
+    /// 已经被本进程消费的子进程及其后代用量。fork 清零，exec 保留。
+    waited_child_ticks : usize,
 
     /// 已退出的非 leader 线程。退出路径只向这里登记；维护路径按此队列精确
     /// 回收，避免每次 `exit` 都扫描整个 `tasks` 映射。
@@ -340,6 +344,8 @@ impl ProcessRegistry {
                                             pgid : pid,
                                             tasks : map,
                                             io_counters : Arc::new(ProcessIoCounters::default()),
+                                            exited_thread_ticks : 0,
+                                            waited_child_ticks : 0,
                                             exited_member_task_ids : VecDeque::new(),
                                             exec_in_progress : false,
                                             state : ProcessState::Running,
@@ -587,9 +593,11 @@ impl ProcessRegistry {
                   .collect())
     }
 
+    /// 记录第一次退出通知时的 CPU 用量。调用方先读取调度快照，再进入进程表锁。
     pub fn mark_task_exited(&mut self,
                             task_id : TaskId,
-                            exit_code : TaskExitCode)
+                            exit_code : TaskExitCode,
+                            ticks : usize)
                             -> ProcessResult<TaskExitResult> {
         let pid = self.pid_for_task
                       .get(&task_id)
@@ -605,9 +613,11 @@ impl ProcessRegistry {
                           .ok_or(ProcessError::TaskNotFound)?;
         let was_exited = matches!(task.state, ProcessTaskState::Exited(_));
         task.state = ProcessTaskState::Exited(exit_code);
-        if task_id != process.leader_task_id && !was_exited {
-            process.exited_member_task_ids
-                   .push_back(task_id);
+        if !was_exited {
+            process.exited_thread_ticks = process.exited_thread_ticks.saturating_add(ticks);
+            if task_id != process.leader_task_id {
+                process.exited_member_task_ids.push_back(task_id);
+            }
         }
         if process.tasks
                   .values()
@@ -1211,6 +1221,35 @@ impl ProcessRegistry {
             .collect()
     }
 
+    /// 查询已经实际回收的子树用量，未消费的 zombie 不计入。
+    pub fn waited_child_ticks(&self, pid : ProcessId) -> Option<usize> {
+        self.processes.get(&pid).map(|p| p.waited_child_ticks)
+    }
+
+    /// 只观察指定父进程当前可以消费的退出事件，供 WNOWAIT 与普通 wait 共用。
+    pub fn exited_child_ticks(&self, parent : ProcessId, pid : ProcessId) -> Option<usize> {
+        let child = self.processes.get(&pid)?;
+        if child.parent_pid != Some(parent) || !matches!(child.state, ProcessState::Exited(_)) {
+            return None;
+        }
+        Some(child.exited_thread_ticks.saturating_add(child.waited_child_ticks))
+    }
+
+    /// 在同一个进程表临界区内校验亲缘关系、摘除 zombie 并合并子树统计。
+    /// 同时 wait 的其他线程找不到已移除的记录，无法重复记账。
+    pub(crate) fn detach_waited_child(&mut self,
+                                     parent : ProcessId,
+                                     pid : ProcessId)
+                                     -> Option<(RetiredProcess, usize)> {
+        let ticks = self.exited_child_ticks(parent, pid)?;
+        self.processes.get(&parent)?;
+        let retired = self.detach_exited_process(pid)?;
+        let waiter = self.processes.get_mut(&parent)
+                         .expect("detaching a child preserves its parent");
+        waiter.waited_child_ticks = waiter.waited_child_ticks.saturating_add(ticks);
+        Some((retired, ticks))
+    }
+
     pub(crate) fn detach_exited_process(&mut self, pid : ProcessId) -> Option<RetiredProcess> {
         let process = self.processes
                           .get(&pid)?;
@@ -1267,6 +1306,34 @@ mod tests {
                 .unwrap();
         assert_eq!(registry.process_io_snapshot(13),
                    Some([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn wait_rolls_up_threads_and_descendants_only_once() {
+        let mut registry = ProcessRegistry::new();
+        let root = registry.create_process_for_task(10, None, None).unwrap();
+        let child = registry.create_process_like_fork(root, 10, 11, None).unwrap();
+        let grandchild = registry.create_process_like_fork(child, 11, 12, None).unwrap();
+        registry.mark_task_exited(12, 0, 7).unwrap();
+        assert!(registry.detach_waited_child(root, grandchild).is_none());
+        assert_eq!(registry.exited_child_ticks(child, grandchild), Some(7));
+        assert_eq!(registry.waited_child_ticks(child), Some(0));
+        let (_, ticks) = registry.detach_waited_child(child, grandchild).unwrap();
+        assert_eq!(ticks, 7);
+        assert_eq!(registry.waited_child_ticks(child), Some(7));
+        let sibling = registry.create_process_like_fork(child, 11, 13, None).unwrap();
+        assert_eq!(registry.waited_child_ticks(sibling), Some(0));
+        registry.add_task_to_process(child, 11, 14, CloneFlags::CLONE_THREAD, 0, None).unwrap();
+        registry.mark_task_exited(14, 0, 3).unwrap();
+        registry.mark_task_exited(14, 0, 3).unwrap();
+        assert_eq!(registry.take_exited_member_tasks(child).unwrap(), [14]);
+        registry.mark_task_exited(11, 0, 2).unwrap();
+        assert_eq!(registry.exited_child_ticks(root, child), Some(12));
+        assert_eq!(registry.waited_child_ticks(root), Some(0));
+        assert_eq!(registry.detach_waited_child(root, child).unwrap().1, 12);
+        assert!(registry.detach_waited_child(root, child).is_none());
+        assert_eq!(registry.waited_child_ticks(root), Some(12));
+        assert_eq!(registry.waited_child_ticks(child), None);
     }
 
     #[test]
@@ -1389,7 +1456,7 @@ mod tests {
         assert!(registry.detach_exited_process(pid)
                         .is_none());
 
-        assert!(!registry.mark_task_exited(10, 9)
+        assert!(!registry.mark_task_exited(10, 9, 0)
                          .expect("exit leader")
                          .process_completed);
         assert_eq!(registry.process_snapshot(pid)
@@ -1399,7 +1466,7 @@ mod tests {
         assert!(registry.detach_exited_process(pid)
                         .is_none());
 
-        assert!(registry.mark_task_exited(11, 9)
+        assert!(registry.mark_task_exited(11, 9, 0)
                         .expect("exit final member")
                         .process_completed);
         assert_eq!(registry.process_snapshot(pid)
@@ -1464,16 +1531,16 @@ mod tests {
         registry.set_parent_death_signal(child, 9)
                 .unwrap();
 
-        let first = registry.mark_task_exited(10, 0)
+        let first = registry.mark_task_exited(10, 0, 0)
                             .unwrap();
         assert!(first.parent_death_notifications
                      .is_empty());
-        let second = registry.mark_task_exited(11, 0)
+        let second = registry.mark_task_exited(11, 0, 0)
                              .unwrap();
         assert_eq!(second.parent_death_notifications,
                    alloc::vec![super::ParentDeathNotification { pid : child,
                                                                 signal : 9 }]);
-        assert!(registry.mark_task_exited(11, 0)
+        assert!(registry.mark_task_exited(11, 0, 0)
                         .unwrap()
                         .parent_death_notifications
                         .is_empty());
@@ -1536,7 +1603,7 @@ mod tests {
         let child = registry.create_process_like_fork(parent, 10, 11, None)
                             .unwrap();
 
-        let result = registry.mark_task_exited(10, 0)
+        let result = registry.mark_task_exited(10, 0, 0)
                              .unwrap();
         assert!(result.process_completed);
         assert_eq!(registry.process_snapshot(child)

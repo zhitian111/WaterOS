@@ -1,13 +1,10 @@
 //! 时间与资源统计类系统调用：`times`、`getrusage`、`getitimer`、`setitimer`。
-//! 也包含子进程 CPU 时间统计（`ChildCpuTicks`），供 wait 模块在收子进程时调用。
-
-use alloc::collections::BTreeMap;
+//! 调度器仅提供一份运行 tick，统一计入用户时间，系统时间暂为零。子树累计值由 task 管理。
 
 use api_v0::ErrNo;
 use api_v0::SyscallArgs;
 use api_v0::UserRet;
 use ipc::signal::IntervalTimerSpec;
-use spin::Mutex;
 
 use crate::user_copy::{UserTimeVal, copy_from_user_struct, copy_to_user_struct};
 
@@ -53,18 +50,13 @@ pub(crate) struct UserRUsage {
     nivcsw : isize,
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct ChildCpuTicks {
-    pub(crate) utime : isize,
-    pub(crate) stime : isize,
-}
-
-static CHILD_CPU : Mutex<BTreeMap<usize, ChildCpuTicks>> = Mutex::new(BTreeMap::new());
-
 const _ : () = assert!(core::mem::size_of::<UserRUsage>() == 144);
 const _ : () = assert!(core::mem::size_of::<UserITimerVal>() == 32);
 
-pub(crate) fn ticks_to_timeval(ticks : isize) -> UserTimeVal {
+fn user_ticks(ticks : usize) -> isize { isize::try_from(ticks).unwrap_or(isize::MAX) }
+
+fn ticks_to_timeval(ticks : usize) -> UserTimeVal {
+    let ticks = user_ticks(ticks);
     UserTimeVal { sec : ticks / 100,
                   usec : (ticks % 100) * 10_000 }
 }
@@ -77,43 +69,14 @@ pub(crate) fn write_zero_rusage(rusage_ptr : usize) -> Result<(), ErrNo> {
 }
 
 pub(crate) fn write_child_rusage(rusage_ptr : usize,
-                                 child_cpu : ChildCpuTicks)
+                                 child_ticks : usize)
                                  -> Result<(), ErrNo> {
     if rusage_ptr == 0 {
         return Ok(());
     }
     let mut usage = UserRUsage::default();
-    usage.utime = ticks_to_timeval(child_cpu.utime);
-    usage.stime = ticks_to_timeval(child_cpu.stime);
+    usage.utime = ticks_to_timeval(child_ticks);
     copy_to_user_struct(rusage_ptr, &usage)
-}
-
-pub(crate) fn child_cpu_from_exited(exited_tasks : &[task::ExitedTask]) -> ChildCpuTicks {
-    let ticks = exited_tasks.iter()
-                            .map(|exited| {
-                                exited.stats
-                                      .tick_count as isize
-                            })
-                            .sum();
-    ChildCpuTicks { utime : ticks,
-                    stime : ticks }
-}
-
-pub(crate) fn account_child_cpu(parent_pid : task::ProcessId, child_cpu : ChildCpuTicks) {
-    let mut table = CHILD_CPU.lock();
-    let entry = table.entry(parent_pid.raw())
-                     .or_default();
-    entry.utime = entry.utime
-                       .saturating_add(child_cpu.utime);
-    entry.stime = entry.stime
-                       .saturating_add(child_cpu.stime);
-}
-
-pub(crate) fn child_cpu_ticks(pid : task::ProcessId) -> ChildCpuTicks {
-    CHILD_CPU.lock()
-             .get(&pid.raw())
-             .copied()
-             .unwrap_or_default()
 }
 
 pub(crate) fn sys_times(args : SyscallArgs) -> UserRet {
@@ -123,17 +86,10 @@ pub(crate) fn sys_times(args : SyscallArgs) -> UserRet {
             Some(snapshot) => snapshot,
             None => return UserRet::from_error(ErrNo::ESRCH),
         };
-        let child_cpu =
-            task::current_process_task_snapshot().map(|process| child_cpu_ticks(process.pid))
-                                                 .unwrap_or_default();
-        let ticks = snapshot.stats
-                            .tick_count as isize;
-        let tms = UserTms { utime : snapshot.stats
-                                            .tick_count
-                                    as isize,
-                            stime : ticks,
-                            cutime : child_cpu.utime,
-                            cstime : child_cpu.stime };
+        let tms = UserTms { utime : user_ticks(snapshot.stats.tick_count),
+                            stime : 0,
+                            cutime : user_ticks(task::current_waited_child_ticks().unwrap_or_default()),
+                            cstime : 0 };
         if let Err(e) = copy_to_user_struct(tms_ptr, &tms) {
             return UserRet::from_error(e);
         }
@@ -154,16 +110,10 @@ pub(crate) fn sys_getrusage(args : SyscallArgs) -> UserRet {
                 Some(snapshot) => snapshot,
                 None => return UserRet::from_error(ErrNo::ESRCH),
             };
-            let ticks = snapshot.stats
-                                .tick_count as isize;
-            usage.utime = ticks_to_timeval(ticks);
+            usage.utime = ticks_to_timeval(snapshot.stats.tick_count);
         }
         RUSAGE_CHILDREN => {
-            if let Some(process) = task::current_process_task_snapshot() {
-                let child_cpu = child_cpu_ticks(process.pid);
-                usage.utime = ticks_to_timeval(child_cpu.utime);
-                usage.stime = ticks_to_timeval(child_cpu.stime);
-            }
+            usage.utime = ticks_to_timeval(task::current_waited_child_ticks().unwrap_or_default());
         }
         _ => return UserRet::from_error(ErrNo::EINVAL),
     }

@@ -13,7 +13,7 @@
 | `../../user_copy/abi.rs` | LP64 timespec 和 timeval | 共享非负区间校验，时刻截断至微秒，计时器剩余时间向上取整 |
 | `interval.rs` | LP64 itimerspec | POSIX timer 和 timerfd 先校验两组字段，再提交纳秒值 |
 | `clock.rs` | platform monotonic/realtime、`TIMEX_STATE` | timespec 校验、绝对/相对 sleep、settime 权限 |
-| `timer.rs` | task CPU/children 统计、itimer signal 状态 | times/getrusage/getitimer/setitimer |
+| `timer.rs` | 读取 task CPU 快照、itimer signal 状态 | times/getrusage/getitimer/setitimer |
 | `posix_timer.rs` | IPC signal registry 的 per-process timer | timer id、sigevent、overrun、exec/exit 清理 |
 | `timerfd.rs` | `TimerFdInner/State`、read reservation | expiration 累计、poll、dup/fork 共享 OFD |
 | `rtc.rs` | platform wall clock | RTC 结构与 calendar 转换、set 权限 |
@@ -36,6 +36,16 @@ flowchart TD
 
 realtime 可被 settime 调整，monotonic 不可回退。CPU clock 当前粒度来自调度 tick，不应宣称纳秒精度。
 `clock_getres` 报告值必须与实际实现粒度相符；绝对 sleep 使用选择的 clock 计算 deadline。
+
+## CPU 用量与 wait
+
+`times` 的子进程字段和 `getrusage(RUSAGE_CHILDREN)` 都读取当前进程控制块已回收的子树用量。
+[wait4 和 waitid](../task/wait.rs) 只允许有等待权的父进程消费退出事件。`WNOWAIT` 返回同一份
+退出统计，保留事件且不累计到父进程。普通等待消费后，用户回写失败不会撤销已经完成的记账。
+
+调度器只有单一运行计数。当前以 100 Hz 换算 `rusage` 的 `timeval`，只填用户时间，系统时间为零，
+无法区分用户态和内核态开销。`RUSAGE_SELF` 与 `RUSAGE_THREAD` 当前都读取调用线程快照，
+尚未实现运行中整个线程组的 CPU 用量汇总。时间系统调用只负责读取和编码，不持有单独的 PID 统计表。
 
 ## timerfd 消费协议
 

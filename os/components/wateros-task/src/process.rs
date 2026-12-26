@@ -373,8 +373,30 @@ pub fn reap_all_exited_processes() -> usize {
     total
 }
 
-/// 回收已退出进程的所有线程 task 与 process registry 记录。
+/// 当前进程通过 wait 已消费的子树 CPU 用量，单位为调度 tick。
+pub fn current_waited_child_ticks() -> Option<usize> {
+    let (pid, _) = current_process_identity()?;
+    active_impl::with_process_registry(|registry| registry.waited_child_ticks(pid))
+}
+
+/// WNOWAIT 只读退出时的子树 CPU 快照，不摘除进程或产生记账。
+pub fn exited_child_ticks(parent : ProcessId, pid : ProcessId) -> Option<usize> {
+    active_impl::with_process_registry(|registry| registry.exited_child_ticks(parent, pid))
+}
+
+/// 父进程 wait 的消费入口。仅成功摘除时向父进程合并用量，返回子树 tick 和退出任务。
+pub fn reap_waited_child(parent : ProcessId, pid : ProcessId) -> Option<(usize, Vec<ExitedTask>)> {
+    reap_exited_process_inner(pid, Some(parent))
+}
+
+/// 内核清理已退出进程，不产生用户 wait 记账。
 pub fn reap_exited_process(pid : ProcessId) -> Option<Vec<ExitedTask>> {
+    reap_exited_process_inner(pid, None).map(|(_, tasks)| tasks)
+}
+
+fn reap_exited_process_inner(pid : ProcessId,
+                             waiter : Option<ProcessId>)
+                             -> Option<(usize, Vec<ExitedTask>)> {
     let task_ids = active_impl::task_ids_for_process(pid)?;
     if task_ids.iter()
                .any(|task_id| {
@@ -384,14 +406,17 @@ pub fn reap_exited_process(pid : ProcessId) -> Option<Vec<ExitedTask>> {
     {
         return None;
     }
-    let (_process, task_ids) = active_impl::reap_process_with_tasks(pid)?;
+    let (ticks, task_ids) = match waiter {
+        Some(parent) => active_impl::reap_waited_child_with_tasks(parent, pid)?,
+        None => (0, active_impl::reap_process_with_tasks(pid)?.1),
+    };
     let mut exited = Vec::new();
     for task_id in task_ids {
         if let Some(task) = scheduler::reap_exited_task(task_id) {
             exited.push(task);
         }
     }
-    Some(exited)
+    Some((ticks, exited))
 }
 
 /// 更新当前/指定任务的 clear-child-tid 地址。
