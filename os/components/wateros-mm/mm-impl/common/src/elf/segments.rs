@@ -34,22 +34,10 @@ pub(super) fn map_zeroed<P : ElfTarget>(aspace : &mut AddressSpace<P>,
     Ok(())
 }
 
-fn merge_permissions<P : ElfTarget>(aspace : &mut AddressSpace<P>,
-                                    vpn : VirtPageNum,
-                                    perm : PagePerm)
-                                    -> Result<(), LoadElfError> {
-    let old = aspace.leaf_page_perm(vpn)?
-                    .ok_or(LoadElfError::Parse)?;
-    if !P::can_merge_segment(vpn.start_addr(), old) {
-        return Err(LoadElfError::Parse);
-    }
-    aspace.protect_page(vpn, old | perm)?;
-    Ok(())
-}
-
 pub(super) fn map_segment<P : ElfTarget>(aspace : &mut AddressSpace<P>,
                                          source : Source<'_>,
-                                         segment : Segment)
+                                         segment : Segment,
+                                         previous : &[Segment])
                                          -> Result<(), LoadElfError> {
     if segment.end == segment.base {
         return Ok(());
@@ -57,8 +45,16 @@ pub(super) fn map_segment<P : ElfTarget>(aspace : &mut AddressSpace<P>,
     if let Source::Path(path) = source &&
        P::LAZY
     {
-        return map_lazy(aspace, path, segment);
+        return map_lazy(aspace, path, segment, previous);
     }
+    map_resident(aspace, source, segment, previous)
+}
+
+fn map_resident<P : ElfTarget>(aspace : &mut AddressSpace<P>,
+                               source : Source<'_>,
+                               segment : Segment,
+                               previous : &[Segment])
+                               -> Result<(), LoadElfError> {
     let Segment { base,
                   end,
                   filesz,
@@ -69,29 +65,35 @@ pub(super) fn map_segment<P : ElfTarget>(aspace : &mut AddressSpace<P>,
     for raw in start.floor_page().0..limit.ceil_page().0 {
         let vpn = VirtPageNum(raw);
         let page = vpn.start_addr();
-        if aspace.translate_addr(page)?
-                 .is_some()
-        {
-            merge_permissions(aspace, vpn, perm)?;
+        if let Some(old) = aspace.leaf_page_perm(vpn)? {
+            // 同页前段必须属于当前映像，不能接管内核保留页、栈、主程序或共享缓存帧。
+            if !old.user() ||
+               !previous.iter()
+                        .any(|s| {
+                            s.on_page(page.0)
+                             .is_some()
+                        })
+            {
+                return Err(LoadElfError::Parse);
+            }
+            aspace.protect_page(vpn, old | perm)?;
         } else {
+            if aspace.demand_vma_contains(page) {
+                return Err(LoadElfError::Parse);
+            }
             map_zeroed(aspace, vpn, perm, None)?;
         }
-        let pa = aspace.translate_addr(page)?
+        let part = segment.on_page(page.0)
+                          .ok_or(LoadElfError::Parse)?;
+        let pa = aspace.translate_addr(VirtAddr(part.base))?
                        .ok_or(MmError::NotMapped)?;
-        let first = page.0.max(base);
-        let last = (page.0 + PAGE_SIZE).min(end);
-        let file_end = (base + filesz).clamp(first, last);
-        // SAFETY: 新地址空间未发布，当前 PTE 指向独占用户页。只覆盖该段在页内的区间，
-        // 不改写相邻 PT_LOAD 已经提供的页首或页尾数据。
+        // SAFETY: 映像未发布，此处只接触本次装载分配的私有页。片段不跨页，
+        // 也不清零相邻 PT_LOAD 在页首或页尾已经写入的数据。
         let dst = unsafe {
-            core::slice::from_raw_parts_mut(phys_access_addr(pa.0 + (first - page.0)) as *mut u8,
-                                            last - first)
+            core::slice::from_raw_parts_mut(phys_access_addr(pa.0) as *mut u8,
+                                            part.end - part.base)
         };
-        let (bytes, bss) = dst.split_at_mut(file_end - first);
-        if !bytes.is_empty() {
-            source.read_exact(offset + (first - base), bytes)?;
-        }
-        bss.fill(0);
+        source.fill_segment(part, dst)?;
     }
     aspace.register_resident_file_segment(start, limit, perm, offset, filesz)?;
     Ok(())
@@ -99,7 +101,8 @@ pub(super) fn map_segment<P : ElfTarget>(aspace : &mut AddressSpace<P>,
 
 fn map_lazy<P : ElfTarget>(aspace : &mut AddressSpace<P>,
                            path : &str,
-                           segment : Segment)
+                           segment : Segment,
+                           previous : &[Segment])
                            -> Result<(), LoadElfError> {
     let mut run = None;
     let end = VirtAddr(segment.end).ceil_page();
@@ -117,13 +120,19 @@ fn map_lazy<P : ElfTarget>(aspace : &mut AddressSpace<P>,
         if let Some(start) = run.take() {
             register_lazy_segment_run(aspace, path, start, page, segment)?;
         }
-        if resident {
-            merge_permissions(aspace, vpn, segment.perm)?;
-        } else {
-            aspace.merge_demand_vma_perm(page,
-                                         VirtAddr(page.0 + PAGE_SIZE),
-                                         segment.perm)?;
+        // 在所有 PT_LOAD 登记完毕前不会触发该映像的缺页或 BSS 预取。首次共页时
+        // 拆出前段的这一页，按程序头顺序在私有帧上组装。其它页仍由原 loader 负责。
+        let source = Source::Path(path);
+        if !resident {
+            let first = previous.iter()
+                                .find_map(|s| s.on_page(page.0))
+                                .ok_or(LoadElfError::Parse)?;
+            aspace.remove_vmas(page, VirtAddr(page.0 + PAGE_SIZE))?;
+            map_resident(aspace, source, first, &[])?;
         }
+        let part = segment.on_page(page.0)
+                          .ok_or(LoadElfError::Parse)?;
+        map_resident(aspace, source, part, previous)?;
     }
     if let Some(start) = run {
         register_lazy_segment_run(aspace,
@@ -141,11 +150,13 @@ fn register_lazy_segment_run<P : ElfTarget>(aspace : &mut AddressSpace<P>,
                                             run_end : VirtAddr,
                                             segment : Segment)
                                             -> Result<(), LoadElfError> {
+    // 共页拆出后，后半段 VMA 的文件偏移也必须随起点推进。
     let Segment { base: vbase,
                   offset: p_offset,
                   filesz,
                   perm,
-                  .. } = segment;
+                  .. } = segment.clip(run_start.0, run_end.0)
+                                .ok_or(LoadElfError::Parse)?;
     let vma_file_origin = p_offset.checked_sub(vbase.saturating_sub(run_start.0))
                                   .ok_or(LoadElfError::Parse)?;
     let vma_file_size = filesz.checked_add(vbase.saturating_sub(run_start.0))

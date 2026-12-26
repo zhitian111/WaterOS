@@ -346,6 +346,9 @@ path loader 只读 ELF header+phdrs，支持 ET_EXEC/ET_DYN、PT_INTERP、lazy/e
 
 ### 10.3 用户页表边界
 
+同一 ELF 的两个 `PT_LOAD` 可以在高地址共页，例如工具链默认的 `0x120000000` 附近。
+合并前同时检查当前映像的装载记录和 PTE 的 PLV3 用户权限，用户地址上界由页表后端给出。
+
 正式 loader 不调用已废弃的 `map_kernel_ram_identity`。把内核 RAM 映射进每个用户 PGDL
 曾导致每次 exec 大量页表帧泄漏；不要为“内核访问用户页方便”恢复它。内核访问物理页
 应依赖 DMW/direct-map，trap 通过架构切换协议完成。

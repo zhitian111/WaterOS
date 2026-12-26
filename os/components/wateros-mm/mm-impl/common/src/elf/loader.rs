@@ -27,7 +27,6 @@ pub trait ElfTarget: PageTable {
     const SIGNAL_RETURN : [u8; 8];
     const LAZY : bool;
     fn prepare_user_space(_aspace : &mut AddressSpace<Self>) -> Result<(), LoadElfError> { Ok(()) }
-    fn can_merge_segment(va : VirtAddr, old : PagePerm) -> bool;
 }
 
 #[derive(Clone, Copy)]
@@ -37,7 +36,18 @@ pub(super) enum Source<'a> {
 }
 
 impl Source<'_> {
-    pub(super) fn read_exact(self, offset : usize, dst : &mut [u8]) -> Result<(), LoadElfError> {
+    /// 将已裁剪的 PT_LOAD 片段复制到同等长度的缓冲，文件尾到内存尾按 ELF 规则清零。
+    pub(super) fn fill_segment(self, part : Segment, dst : &mut [u8]) -> Result<(), LoadElfError> {
+        debug_assert_eq!(dst.len(), part.end - part.base);
+        let (bytes, bss) = dst.split_at_mut(part.filesz);
+        if !bytes.is_empty() {
+            self.read_exact(part.offset, bytes)?;
+        }
+        bss.fill(0);
+        Ok(())
+    }
+
+    fn read_exact(self, offset : usize, dst : &mut [u8]) -> Result<(), LoadElfError> {
         match self {
             Self::Path(path) => read_path_exact(path, offset as u64, dst),
             Self::Bytes(data) => {
@@ -94,8 +104,12 @@ impl<'a> Image<'a> {
                         .ok_or(LoadElfError::Parse)?;
         let mut start = usize::MAX;
         let mut end = 0;
-        let mut entry_offset = None;
-        let mut deferred = Vec::new();
+        let mut instruction = [0; 4];
+        let instruction_end = entry.checked_add(instruction.len())
+                                   .ok_or(LoadElfError::Parse)?;
+        let mut has_entry = false;
+        // 仅当前映像内的 PT_LOAD 可以共页。解释器使用独立记录。
+        let mut mapped = Vec::new();
         for ph in self.phdrs
                       .chunks_exact(self.header
                                         .phentsize)
@@ -104,35 +118,38 @@ impl<'a> Image<'a> {
                 continue;
             }
             let segment = Segment::parse(ph, self.header.bias, P::USER_VA_LIMIT)?;
-            map_segment(space, self.source, segment)?;
+            mapped.try_reserve(1)
+                  .map_err(|_| MmError::OutOfMemory)?;
+            map_segment(space, self.source, segment, &mapped)?;
+            mapped.push(segment);
             start = start.min(segment.base);
             end = end.max(segment.end);
-            if entry_offset.is_none() && entry >= segment.base && entry < segment.end {
-                entry_offset = Some(segment.offset
-                                           .checked_add(entry - segment.base)
-                                           .ok_or(LoadElfError::Parse)?);
-            }
-            if P::LAZY && matches!(self.source, Source::Path(_)) {
-                deferred.try_reserve(1)
-                        .map_err(|_| MmError::OutOfMemory)?;
-                deferred.push(segment);
+            // 入口指令也可能跨两个段。各段在文件中的偏移未必连续。
+            if let Some(part) = segment.clip(entry, instruction_end) {
+                if part.base == entry {
+                    has_entry = part.filesz != 0;
+                }
+                self.source
+                    .fill_segment(part,
+                                  &mut instruction[part.base - entry..part.end - entry])?;
             }
         }
-        prefault_bss(space, &deferred)?;
-        let entry_offset = entry_offset.ok_or(LoadElfError::Parse)?;
+        if !has_entry {
+            return Err(LoadElfError::Parse);
+        }
+        if P::LAZY && matches!(self.source, Source::Path(_)) {
+            prefault_bss(space, &mapped)?;
+        }
         Ok(MappedImage { entry,
-                         entry_offset,
+                         instruction,
                          start,
                          end })
     }
 
-    fn verify_entry<P : ElfTarget>(&self,
-                                   space : &mut AddressSpace<P>,
+    fn verify_entry<P : ElfTarget>(space : &mut AddressSpace<P>,
                                    image : &MappedImage)
                                    -> Result<(), LoadElfError> {
-        let mut expected = [0; 4];
-        self.source
-            .read_exact(image.entry_offset, &mut expected)?;
+        let expected = image.instruction;
         // 一条指令可以跨页。两个虚拟页不一定落在相邻物理帧。
         let mut done = 0;
         while done < expected.len() {
@@ -164,7 +181,7 @@ impl<'a> Image<'a> {
 
 struct MappedImage {
     entry : usize,
-    entry_offset : usize,
+    instruction : [u8; 4],
     start : usize,
     end : usize,
 }
@@ -205,7 +222,7 @@ fn load<P : ElfTarget>(image : Image<'_>) -> Result<LoadedElf, LoadElfError> {
                            arena,
                            VirtAddr(stack_bottom),
                            VirtAddr(P::STACK_TOP + PAGE_SIZE))?;
-    image.verify_entry(&mut space, &main)?;
+    Image::verify_entry(&mut space, &main)?;
     let mut entry_pc = main.entry;
     let mut interp_base = 0;
     if let Source::Path(path) = image.source &&
@@ -219,7 +236,7 @@ fn load<P : ElfTarget>(image : Image<'_>) -> Result<LoadedElf, LoadElfError> {
                                       P::MACHINE,
                                       Role::Interpreter)?;
         let mapped = interpreter.map(&mut space)?;
-        interpreter.verify_entry(&mut space, &mapped)?;
+        Image::verify_entry(&mut space, &mapped)?;
         interp_base = interpreter.header
                                  .bias;
         entry_pc = mapped.entry;

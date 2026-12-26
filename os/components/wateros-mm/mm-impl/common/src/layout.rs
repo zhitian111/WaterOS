@@ -225,15 +225,6 @@ impl<P : PageTable> AddressSpace<P> {
             .is_some_and(|vma| vma.demand_paged)
     }
 
-    pub fn merge_demand_vma_perm(&mut self,
-                                 start : VirtAddr,
-                                 end : VirtAddr,
-                                 perm : PagePerm)
-                                 -> MmResult<()> {
-        self.vmas
-            .merge_perm(start, end, perm)
-    }
-
     pub(crate) fn shared_vma_contains(&self, page : VirtAddr) -> bool {
         self.vmas
             .lookup(page)

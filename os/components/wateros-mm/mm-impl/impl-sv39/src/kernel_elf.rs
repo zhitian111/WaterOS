@@ -18,7 +18,6 @@ impl ElfTarget for Sv39PageTable {
     fn prepare_user_space(aspace : &mut AddressSpace<Self>) -> Result<(), LoadElfError> {
         map_kernel_trampoline_window(aspace)
     }
-    fn can_merge_segment(_va : VirtAddr, old : PagePerm) -> bool { old.user() }
 }
 
 pub use impl_common::read_path_bytes;

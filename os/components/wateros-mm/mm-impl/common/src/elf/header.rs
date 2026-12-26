@@ -169,6 +169,25 @@ impl Segment {
                   perm })
     }
 
+    /// 裁出与目标区间重叠的文件及 BSS 范围。偏移最多推进到文件数据的末端。
+    pub fn clip(self, start : usize, limit : usize) -> Option<Self> {
+        let base = self.base.max(start);
+        let end = self.end.min(limit);
+        if base >= end {
+            return None;
+        }
+        let skipped = (base - self.base).min(self.filesz);
+        Some(Self { base,
+                    end,
+                    offset : self.offset + skipped,
+                    filesz : (self.filesz - skipped).min(end - base),
+                    perm : self.perm })
+    }
+
+    pub fn on_page(self, page : usize) -> Option<Self> {
+        self.clip(page, page.checked_add(PAGE_SIZE)?)
+    }
+
     /// 返回只占整页的 BSS 区间。边缘页可能还包含相邻段的文件数据。
     pub fn full_bss_pages(&self) -> core::ops::Range<usize> {
         let start = (self.base + self.filesz).div_ceil(PAGE_SIZE) * PAGE_SIZE;
@@ -216,6 +235,31 @@ mod tests {
                                                                     .bias,
                        0);
         }
+    }
+
+    #[test]
+    fn shared_page_keeps_only_the_segments_file_and_bss_bytes() {
+        let segment = Segment { base : 0x1F00,
+                                end : 0x3500,
+                                offset : 0x2F00,
+                                filesz : 0x180,
+                                perm : PagePerm::R };
+        let first = segment.on_page(0x1000)
+                           .unwrap();
+        assert_eq!((first.base, first.end, first.offset, first.filesz),
+                   (0x1F00, 0x2000, 0x2F00, 0x100));
+        let mixed = segment.on_page(0x2000)
+                           .unwrap();
+        assert_eq!((mixed.base, mixed.end, mixed.offset, mixed.filesz),
+                   (0x2000, 0x3000, 0x3000, 0x80));
+        let bss = segment.on_page(0x3000)
+                         .unwrap();
+        assert_eq!((bss.base, bss.end, bss.offset, bss.filesz),
+                   (0x3000, 0x3500, 0x3080, 0));
+        assert!(segment.on_page(0)
+                       .is_none());
+        assert!(segment.on_page(0x4000)
+                       .is_none());
     }
 
     #[test]

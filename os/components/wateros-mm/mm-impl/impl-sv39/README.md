@@ -383,9 +383,9 @@ entry 指向解释器，`program_entry` 保留主程序入口。
 
 ### 9.2 段装载
 
-启用 `elf-lazy-map` 时，未冲突的 PT_LOAD 页登记 `ElfPathSegmentLoader`，只读页可进入
-全局 ELF cache；重叠段页合并权限。未启用时逐页 eager 分配并按连续片段读取，纯 BSS
-整页可登记匿名 lazy VMA或从预清零池 prefault。入口页最终会验证文件字节与映射一致。
+顶层内核关闭了后端的默认 feature，通常逐页分配并按段读取。单独启用 `elf-lazy-map`
+时，单段页登记 `ElfPathSegmentLoader`，只读页可进入全局 ELF cache，纯 BSS 整页可从
+预清零池预取。共页的段在私有帧上组装。入口校验分别处理跨段的文件偏移和跨页的物理地址。
 
 段前/文件尾/BSS 零填充、只读 cache key 和重复读取择优详见 common 手册。路径 loader
 持有 `Arc<Mutex<Box<dyn VfsIoHandle>>>` 和内容 identity；不要在地址空间锁外另拿同一
