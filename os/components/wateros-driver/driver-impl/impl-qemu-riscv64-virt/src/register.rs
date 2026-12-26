@@ -1,253 +1,125 @@
-//! 实例化并注册各子系统设备（transport: virtio-mmio / DTB UART）。
+//! RISC-V virt 负责 DTB 设备归属、MMIO 构造和 PLIC source 接线。
+//! 已完成构造的设备统一经 machine::publish 发布。
 
-use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use alloc::{string::String, vec::Vec};
+use api_v0::{DeviceInfo, DeviceType, DriverError, DriverResult, MmioRegion};
+use common::{dtb, irq};
 
-use api_v0::{DeviceInfo, DeviceType, MmioRegion};
-use block::{block_subsystem_claims_device, register_block_device, VirtioBlkDevice};
-#[cfg(not(feature = "block-cache"))]
-use block::BlockDevice;
-#[cfg(feature = "block-cache")]
-use block::BlockCacheManager;
-use network::{
-    network_subsystem_claims_device, register_network_device, NetworkDevice, VirtioNetDevice,
-};
-#[cfg(feature = "display")]
-use display::{
-    display_subsystem_claims_device, register_display_device, DisplayDevice, VirtioGpuMmioDevice,
-};
-#[cfg(feature = "input")]
-use input::{
-    input_subsystem_claims_device, register_input_device, InputDevice, VirtioInputMmioDevice,
-};
-use character::{
-    character_device_count, character_subsystem_claims_device, register_builtin_character_devices,
-};
-use common::dtb::is_virtio_mmio_compatible;
-use spin::Mutex;
+use crate::{enumerate, machine::publish, uart};
 
-use crate::{enumerate, uart};
+/// 只使用本轮 DTB 快照。未绑定的 VirtIO 节点交给 devfs 诊断。
+pub(crate) fn register_devices() -> DriverResult<Vec<String>> {
+    enumerate::scan_device_info()?;
+    enumerate::with_device_infos(|infos| {
+        register_uarts(infos);
+        let mut unbound = Vec::new();
+        for info in infos {
+            if !dtb::is_virtio_mmio_compatible(&info.compatibles) {
+                continue;
+            }
+            if let Err(error) = bind_virtio(info) {
+                if info.device_type == DeviceType::Unknown {
+                    log::info!("[driver] unbound virtio-mmio node={}",
+                               info.node_name);
+                } else {
+                    log::warn!("[driver] virtio-mmio node={} type={:?} probe failed: {error:?}",
+                               info.node_name,
+                               info.device_type);
+                }
+                unbound.push(enumerate::sys_dev_path_for_dtb_node(&info.node_name));
+            }
+        }
+        Ok(unbound)
+    })
+}
 
-/// 成功注册为 virtio-net 的 MMIO 窗口列表。
-pub(crate) static VIRTIO_NET_MMIO: Mutex<Vec<MmioRegion>> = Mutex::new(Vec::new());
-#[cfg(feature = "display")]
-pub(crate) static VIRTIO_GPU_MMIO: Mutex<Vec<MmioRegion>> = Mutex::new(Vec::new());
+fn bind_virtio(info : &DeviceInfo) -> DriverResult<()> {
+    let mmio = info.mmio
+                   .ok_or(DriverError::InvalidParam)?;
+    let compat = &info.compatibles;
+    let kind = info.device_type;
+    let location = info.node_name
+                       .as_str();
+    match kind {
+        DeviceType::Block if block::block_subsystem_claims_device(compat, kind) => {
+            let mut dev = block::VirtioBlkDevice::from_mmio(mmio)?;
+            if register_irq(info, mmio, irq::BLOCK) {
+                dev.enable_irq_wait();
+            }
+            publish::block(dev, location);
+        }
+        DeviceType::Network if network::network_subsystem_claims_device(compat, kind) => {
+            let dev = network::VirtioNetDevice::from_mmio(mmio)?;
+            register_irq(info, mmio, irq::NETWORK);
+            publish::network(dev, location);
+        }
+        #[cfg(feature = "display")]
+        DeviceType::Display if display::display_subsystem_claims_device(compat, kind) => {
+            let dev = display::VirtioGpuMmioDevice::from_mmio(mmio)?;
+            register_irq(info, mmio, irq::DISPLAY);
+            publish::display(dev, location);
+        }
+        #[cfg(feature = "input")]
+        DeviceType::Input if input::input_subsystem_claims_device(compat, kind) => {
+            let dev = input::VirtioInputMmioDevice::from_mmio(mmio)?;
+            register_irq(info, mmio, irq::INPUT);
+            publish::input(dev, location);
+        }
+        _ => return Err(DriverError::Unsupported),
+    }
+    Ok(())
+}
 
-/// 在已扫描的 `DEVICE_INFOS` 上尝试实例化 virtio-blk 与 virtio-net；失败或未声明的路径记入列表供 devfs 标注。
-pub(crate) fn probe_virtio_devices() -> Vec<String> {
-    // 使用扫描快照而非持锁遍历全局表，避免初始化设备时递归获取探测锁。
-    let infos_snapshot: Vec<DeviceInfo> = enumerate::DEVICE_INFOS.lock().clone();
-    VIRTIO_NET_MMIO.lock().clear();
-    #[cfg(feature = "display")]
-    VIRTIO_GPU_MMIO.lock().clear();
-
-    let mut unsupported = Vec::new();
-    let mut net_regions = Vec::new();
-    #[cfg(feature = "display")]
-    let mut gpu_regions = Vec::new();
-
-    for info in infos_snapshot.iter() {
-        if !is_virtio_mmio_compatible(&info.compatibles) {
+fn register_uarts(infos : &[DeviceInfo]) {
+    let mut found = false;
+    for info in infos {
+        if !character::character_subsystem_claims_device(&info.compatibles, info.device_type) {
             continue;
         }
-
-        let path = enumerate::sys_dev_path_for_dtb_node(&info.node_name);
-
-        let Some(mmio) = info.mmio else {
-            unsupported.push(path);
+        let Some(mmio) = info.mmio
+                             .filter(|m| enumerate::valid_window(*m, 8))
+        else {
+            log::warn!("[driver] invalid UART window: {}",
+                       info.node_name);
             continue;
         };
-
-        let claimed_by_block = block_subsystem_claims_device(&info.compatibles, info.device_type);
-        let claimed_by_network =
-            network_subsystem_claims_device(&info.compatibles, info.device_type);
-        #[cfg(feature = "display")]
-        let claimed_by_display =
-            display_subsystem_claims_device(&info.compatibles, info.device_type);
-        #[cfg(feature = "input")]
-        let claimed_by_input = input_subsystem_claims_device(&info.compatibles, info.device_type);
-
-        let mut handled = false;
-        if claimed_by_block && info.device_type == DeviceType::Block {
-            handled = true;
-            match VirtioBlkDevice::from_mmio(mmio) {
-                Ok(mut dev) => {
-                    if register_irq(info, common::irq::BLOCK) { dev.enable_irq_wait(); }
-                    let shared = {
-                        #[cfg(feature = "block-cache")]
-                        {
-                            BlockCacheManager::wrap(
-                                Box::new(dev),
-                                BlockCacheManager::default_config(),
-                            )
-                        }
-                        #[cfg(not(feature = "block-cache"))]
-                        {
-                            let dev: Box<dyn BlockDevice> = Box::new(dev);
-                            Arc::new(Mutex::new(dev))
-                        }
-                    };
-                    let idx = register_block_device(shared);
-                    log::info!("[driver] registered virtio-blk #{}", idx);
-                    log::info!(
-                        "[driver] found virtio-blk: node={} base={:#x} size={:#x}",
-                        info.node_name,
-                        mmio.base,
-                        mmio.size
-                    );
-                }
-                Err(err) => {
-                    log::warn!(
-                        "[driver] failed to init virtio-blk at base={:#x}: {:?}",
-                        mmio.base,
-                        err
-                    );
-                    unsupported.push(path.clone());
-                }
-            }
-        } else if claimed_by_network && info.device_type == DeviceType::Network {
-            handled = true;
-            match VirtioNetDevice::from_mmio(mmio) {
-                Ok(dev) => {
-                    register_irq(info, common::irq::NETWORK);
-                    let mac = dev.mac_address();
-                    let idx = register_network_device(Arc::new(Mutex::new(Box::new(dev))));
-                    net_regions.push(mmio);
-                    log::info!("[driver] registered virtio-net #{}", idx);
-                    log::info!(
-                        "[driver] found virtio-net: node={} mac={:02x?} base={:#x} size={:#x}",
-                        info.node_name,
-                        mac,
-                        mmio.base,
-                        mmio.size
-                    );
-                }
-                Err(err) => {
-                    log::warn!(
-                        "[driver] failed to init virtio-net at base={:#x}: {:?}",
-                        mmio.base,
-                        err
-                    );
-                    unsupported.push(path.clone());
-                }
+        let index = uart::register_uart_character_device(mmio.base);
+        found = true;
+        if let Some(line) = info.irq {
+            // 此节点是已初始化的 Byte16550，寄存器窗口在内核整个生命周期保持映射。
+            if let Err(error) = unsafe { irq::register_uart(line.irq, mmio.base) } {
+                log::warn!("[driver] UART IRQ {} registration failed: {error:?}",
+                           line.irq);
             }
         }
-        #[cfg(feature = "display")]
-        if !handled && claimed_by_display && info.device_type == DeviceType::Display {
-            handled = true;
-            match VirtioGpuMmioDevice::from_mmio(mmio) {
-                Ok(device) => {
-                    register_irq(info, common::irq::DISPLAY);
-                    let framebuffer = device.info();
-                    let device: Box<dyn DisplayDevice> = Box::new(device);
-                    let idx = register_display_device(Arc::new(Mutex::new(device)));
-                    gpu_regions.push(mmio);
-                    log::info!(
-                        "[driver] registered virtio-gpu #{} resolution={}x{} stride={}",
-                        idx, framebuffer.width, framebuffer.height, framebuffer.stride
-                    );
-                }
-                Err(err) => {
-                    log::warn!(
-                        "[driver] failed to init virtio-gpu at base={:#x}: {:?}",
-                        mmio.base, err
-                    );
-                    unsupported.push(path.clone());
-                }
-            }
-        }
-        #[cfg(feature = "input")]
-        if !handled && claimed_by_input && info.device_type == DeviceType::Input {
-            handled = true;
-            match VirtioInputMmioDevice::from_mmio(mmio) {
-                Ok(device) => {
-                    register_irq(info, common::irq::INPUT);
-                    let metadata = device.info().clone();
-                    let device: Box<dyn InputDevice> = Box::new(device);
-                    let idx = register_input_device(Arc::new(Mutex::new(device)));
-                    log::info!("[driver] registered virtio-input #{} kind={:?} name={}",
-                               idx, metadata.kind, metadata.name);
-                }
-                Err(err) => {
-                    log::warn!("[driver] failed to init virtio-input at base={:#x}: {:?}",
-                               mmio.base, err);
-                    unsupported.push(path.clone());
-                }
-            }
-        }
-        if !handled {
-            unsupported.push(path);
-        }
+        log::info!("[driver] registered UART #{index} base={:#x}",
+                   mmio.base);
     }
-    *VIRTIO_NET_MMIO.lock() = net_regions;
-    #[cfg(feature = "display")]
-    {
-        *VIRTIO_GPU_MMIO.lock() = gpu_regions;
+    if !found {
+        let index = uart::register_uart_character_device(uart::QEMU_VIRT_UART0_BASE);
+        log::info!("[driver] registered fallback UART #{index}");
     }
-    unsupported
 }
 
-/// 绑定 DTB 中的 UART 字符设备；若无匹配则回退到 QEMU virt 默认 UART0。
-pub(crate) fn probe_character_devices() {
-    let uart_bases: Vec<usize> = {
-        let infos = enumerate::DEVICE_INFOS.lock();
-        infos
-            .iter()
-            .filter(|info| {
-                character_subsystem_claims_device(&info.compatibles, info.device_type)
-            })
-            .filter_map(|info| {
-                if let Some(mmio) = info.mmio {
-                    Some((mmio.base, info.node_name.clone()))
-                } else {
-                    log::warn!(
-                        "[driver] dtb uart: node={} has no MMIO region",
-                        info.node_name
-                    );
-                    None
-                }
-            })
-            .map(|(base, _)| base)
-            .collect()
+fn register_irq(info : &DeviceInfo, mmio : MmioRegion, event : u32) -> bool {
+    let Some(line) = info.irq else {
+        return false;
     };
-
-    for (idx, base) in uart_bases.iter().enumerate() {
-        let chr_idx = uart::register_uart_character_device(*base);
-        let irq = enumerate::DEVICE_INFOS.lock().iter().find(|info| info.mmio.is_some_and(|m| m.base == *base)).and_then(|info| info.irq);
-        if let Some(irq) = irq {
-            if unsafe { common::irq::register_uart(irq.irq, *base) }.is_err() {
-                log::warn!("[driver] UART IRQ registration failed: {}", irq.irq);
-            }
+    if mmio.size < 0x68 {
+        return false;
+    }
+    // DTB 区间已校验，设备已初始化且寄存器常驻，含 offset 0x64 的 ACK 字。
+    match unsafe { irq::register_mmio(line.irq, mmio.base, event) } {
+        Ok(()) => {
+            log::info!("[driver] IRQ {} registered for {}",
+                       line.irq,
+                       info.node_name);
+            true
         }
-        log::info!(
-            "[driver] registered character #{} (uart base={:#x}, dtb #{})",
-            chr_idx,
-            base,
-            idx
-        );
-    }
-
-    if character_device_count() == 0 {
-        let idx = uart::register_uart_character_device(uart::QEMU_VIRT_UART0_BASE);
-        log::info!(
-            "[driver] registered character #{} (fallback virt uart0 base={:#x})",
-            idx,
-            uart::QEMU_VIRT_UART0_BASE
-        );
-    }
-
-    register_builtin_character_devices();
-    log::info!(
-        "[driver] character devices registered: count={}",
-        character_device_count()
-    );
-}
-
-/// Publish the lock-free transport ACK endpoint before enabling its controller source.
-fn register_irq(info: &DeviceInfo, event: u32) -> bool {
-    let (Some(mmio), Some(irq)) = (info.mmio, info.irq) else { return false; };
-    if mmio.size < 0x68 { return false; }
-    match unsafe { common::irq::register_mmio(irq.irq, mmio.base, event) } {
-        Ok(()) => { log::info!("[driver] IRQ {} registered for {}", irq.irq, info.node_name); true }
-        Err(error) => { log::warn!("[driver] IRQ {} registration failed: {:?}", irq.irq, error); false }
+        Err(error) => {
+            log::warn!("[driver] IRQ {} registration failed: {error:?}",
+                       line.irq);
+            false
+        }
     }
 }

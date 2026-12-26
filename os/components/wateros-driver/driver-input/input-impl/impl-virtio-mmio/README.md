@@ -19,11 +19,11 @@ MmioRegion -> from_mmio -> MmioTransport::new -> VirtIOInput::new
 
 `pop_event` 把 vendor event 的 type/code/value 原样转换，空队列返回 `Ok(None)`，不得阻塞。SYN、KEY、REL、ABS 的组合与状态机属于上层；驱动不能丢掉 SYN 或擅自合并重复事件。
 
-## DMA 实现风险
+## DMA HAL
 
-该 HAL 与其它 VirtIO 后端一样逐页取 frame，但此版本的地址计算是普通 `ppn * PAGE_SIZE`，清零长度也是普通乘法；极值可溢出。若最终地址为空，代码返回 dangling pointer，却没有归还已取得的 frames。`dma_dealloc` 也没有 `paddr == 0`/`pages == 0` guard，若 vendor 对失败结果调用 dealloc，可能尝试释放从 PPN 0 开始的页。
-
-多页连续性依赖栈式 allocator 恰好返回递减连续 PPN，不是原子保证。恒等映射使 `share` 可直接将 VA 当 PA；非恒等映射/IOMMU 平台必须整体替换 HAL。建议统一复用经过 checked 算术和 RAII 回滚的公共 VirtIO DMA 实现。
+[共享 VirtioHal](../../../driver-impl/impl-common/README.md) 使用链接器预留的 `.dma` 池。
+队列内存来自已清零的物理连续页，普通缓冲区由 `share/unshare` 按方向暂存和回拷。
+设备 DMA 地址必须覆盖该池，排空请求前不能复用对应缓冲区。
 
 ## 锁与事件生命周期
 
@@ -41,5 +41,5 @@ MmioRegion -> from_mmio -> MmioTransport::new -> VirtIOInput::new
 - keyboard、relative mouse、absolute tablet、Unknown、空/NUL name；
 - name/ev_bits/abs_info 分别失败时的降级结果；
 - 空队列、单事件、完整 SYN 帧、突发事件顺序和值符号；
-- DMA 0/1/多页、OOM、非连续、地址/长度溢出及失败后的 frame 基线；
+- DMA 0/1/多页、池耗尽、地址及长度溢出和错误路径的 DMA 页回收；
 - 多设备并发轮询不发生锁反转，设备销毁不留下 worker/UAF。

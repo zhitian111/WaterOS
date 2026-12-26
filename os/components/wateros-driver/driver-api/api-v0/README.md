@@ -17,7 +17,6 @@ platform 保存 DTB PA / PCI 根信息
      -> 子系统 registry 发布运行期设备
 
 os bring-up
-  -> driver::init_after_boot()
   -> driver::machine().init_after_boot()
   -> profile-specific enumerate + register
 ```
@@ -106,7 +105,7 @@ pub trait MachineDriver {
 }
 ```
 
-- `init_after_boot`：枚举+注册。trait 本身没有规定幂等；当前 QEMU实现用 init guard。
+- `init_after_boot` 在映射和堆就绪后枚举设备。所有现有实现都复用首次完成的结果，探测中的并发调用返回 `IoError`。设备缺失时要查相应注册表。
 - `realtime_ns`：`Ok(None)` 表示该机器无 RTC能力，不是时间 0；Err 表示探测/I/O失败。
 - `test`：运行机器级只读/受控自检；不能假设所有可选设备存在。
 
@@ -124,7 +123,7 @@ pub trait MachineDriver {
 4. DTB VirtIO device id/PCI device id 分类为 Entropy；
 5. machine register 只调用 entropy transport 构造器；
 6. 成功后发布 registry/devfs `/dev/hwrng`；
-7. 更新 dummy、RV、LA profile 的穷尽 match和测试；
+7. 更新相关板级 profile 的穷尽 match和测试；
 8. 明确无设备时 boot 是继续、降级还是失败。
 
 新增 `compatible` 时只改静态 claim 不够；若 transport probe 没有识别 device id，它仍会

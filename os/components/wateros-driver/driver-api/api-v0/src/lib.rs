@@ -91,10 +91,10 @@ pub type DriverResult<T> = core::result::Result<T, DriverError>;
 
 /// 机器级驱动契约：引导接入、设备注册与可选平台能力。
 ///
-/// 每个 `driver-impl` profile（QEMU RV/LA、dummy）实现本 trait，并通过
-/// `machine()` 提供单例；上层只依赖该契约，不再直接引用具体 impl crate。
+/// 每种板级实现通过 `machine()` 提供单例。
 pub trait MachineDriver {
-    /// 内核完成必要子系统初始化后调用：枚举并注册设备。
+    /// 由启动 CPU 在堆和设备映射可用后调用。四种板级实现都保留首次完成的结果，
+    /// 初始化中的并发调用返回 `IoError`。成功只表示枚举流程完成，可选设备可能缺失。
     fn init_after_boot(&self) -> DriverResult<()>;
 
     /// 平台可选能力（如实时钟）；不支持时默认返回 `Ok(None)`。

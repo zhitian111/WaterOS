@@ -846,8 +846,6 @@ dependencies = [
  "wateros-driver-block-api-v0",
  "wateros-driver-impl-common",
  "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
- "wateros-runtime-logging",
 ]
 
 [[package]]
@@ -859,8 +857,6 @@ dependencies = [
  "wateros-driver-block-api-v0",
  "wateros-driver-impl-common",
  "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
- "wateros-runtime-logging",
 ]
 
 [[package]]
@@ -936,8 +932,6 @@ dependencies = [
  "wateros-driver-display-api-v0",
  "wateros-driver-impl-common",
  "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
- "wateros-runtime-logging",
 ]
 
 [[package]]
@@ -949,8 +943,6 @@ dependencies = [
  "wateros-driver-display-api-v0",
  "wateros-driver-impl-common",
  "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
- "wateros-runtime-logging",
 ]
 
 [[package]]
@@ -963,8 +955,6 @@ dependencies = [
  "virtio-drivers",
  "wateros-base-config",
  "wateros-driver-api-v0",
- "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
 ]
 
 [[package]]
@@ -1064,9 +1054,6 @@ dependencies = [
  "wateros-driver-api-v0",
  "wateros-driver-impl-common",
  "wateros-driver-input-api-v0",
- "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
- "wateros-runtime-logging",
 ]
 
 [[package]]
@@ -1077,8 +1064,6 @@ dependencies = [
  "wateros-driver-api-v0",
  "wateros-driver-impl-common",
  "wateros-driver-input-api-v0",
- "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
 ]
 
 [[package]]
@@ -1111,7 +1096,6 @@ dependencies = [
  "wateros-driver-impl-common",
  "wateros-driver-network-api-v0",
  "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
  "wateros-runtime-logging",
 ]
 
@@ -1124,7 +1108,6 @@ dependencies = [
  "wateros-driver-impl-common",
  "wateros-driver-network-api-v0",
  "wateros-mm-api-v0",
- "wateros-mm-frame-alloctor",
  "wateros-runtime-logging",
 ]
 

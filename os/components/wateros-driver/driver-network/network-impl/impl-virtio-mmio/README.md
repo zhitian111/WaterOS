@@ -36,7 +36,9 @@ RX buffer 的 recycle 失败只记录 warning，帧仍向上报告成功，持�
 
 ## DMA 与锁
 
-HAL 逐页取 frame、验证递减连续 PPN、清零并假定 `paddr == vaddr`。它依赖无并发插入的栈式 allocator，不是原子连续分配；`Vec` 还会消耗内核 heap。PPN 地址 checked，但 `pages * PAGE_SIZE` 未 checked。IOMMU/非恒等映射需要整体重写 share/unshare 和 cache coherency。
+[共享 VirtioHal](../../../driver-impl/impl-common/README.md) 使用链接器预留的 `.dma` 池。
+队列内存来自已清零的物理连续页，普通缓冲区由 `share/unshare` 按方向暂存和回拷。
+设备 DMA 地址必须覆盖该池，排空请求前不能复用对应缓冲区。
 
 协议栈通常持 device mutex 调 send/receive。驱动在锁内不得睡眠、等待 socket 锁或反向进入 smoltcp。poll 循环应限制单次工作量，否则高包速率可能长期占锁。
 
@@ -46,7 +48,7 @@ HAL 逐页取 frame、验证递减连续 PPN、清零并假定 `paddr == vaddr`�
 
 ## 回归清单
 
-- 错 MMIO/type/feature、DMA OOM/非连续及构造销毁基线；
+- 错 MMIO/type/feature、DMA 池耗尽及构造销毁基线；
 - MAC、MTU、宿主断链和 queue-ready 的区别；
 - 空 RX、最小/最大帧、多帧严格顺序；
 - 小 buffer 后用大 buffer 重试得到同一帧，不能丢包；

@@ -2,9 +2,24 @@
 
 [Driver 总览](../../README.md) · [Driver API v0](../../driver-api/api-v0/README.md)
 
-本 crate 提供 DTB 解析、共享 VirtIO DMA HAL、PCI ISR capability 解析，以及无锁 IRQ ACK 与块请求完成等待机制。板级 IRQ 路由、PCI BAR 分配和设备发布仍属于 RV/LA machine impl。
+## 共享状态与资源
 
-`irq` 注册表永久持有设备寄存器端点，hard IRQ 只执行 MMIO/PCI ACK 和原子事件发布，不获取设备锁。`block_io` 使用非阻塞提交并等待真实 used-ring token，再以原缓冲区完成回收；启动期、无 IRQ 路由及不能接收设备 IRQ 的 CPU 使用轮询。安装的等待 hook 不得调度或临时开启全局中断，也不得在 DMA 未完成时返回超时而释放缓冲区。
+- [bringup](src/bringup.rs) 以 `Cold → Probing → Finished(result)` 记录本次启动的唯一一次探测。
+  锁只保护阶段转换。探测中再次调用返回 `IoError`，完成后重复调用取得相同结果，包括首次失败。
+  设备注册表和 IRQ 端点只追加，完整撤销能力尚未提供。
+- [virtio_pci](src/virtio_pci.rs) 在 bus 0 上按设备类别筛选候选项。板级提供已映射窗口，
+  同一总线共用一个 `BarAllocator`。每个 function 先按 `max(16, checked_next_power_of_two(size))`
+  对齐内存 BAR，检查地址溢出、32 位上界、64 位配对和窗口末端。跳过 I/O BAR，
+  拒绝零长度与 Below1MiB。完整计划失败时不推进游标。地址写入后启用 MEMORY_SPACE 和 BUS_MASTER，
+  后续能力解析或队列初始化失败不恢复硬件配置，也不再分配这段地址。
+- [virtio_hal](src/virtio_hal.rs) 从链接器预留的 `.dma` 池分配物理连续、按页对齐的清零内存，
+  位图记录占用。普通缓冲区经 `share/unshare` 按方向复制到暂存页或从暂存页复制回来。
+  池容量及共享记录数均有上限，设备地址可达性和映射由平台保证。
+- [irq](src/irq.rs) 的注册表持有常驻寄存器端点。硬中断仅处理 ACK 和事件，
+  不能获取设备锁。[block_io](src/block_io.rs) 等待实际完成后才归还 DMA 缓冲区。
+  无中断路由或当前 CPU 不能接收设备中断时使用轮询。
+
+板级策略决定 DTB 归属、MMIO 窗口及 IRQ 路由。两套 QEMU 的设备发布位于 [qemu-virt](../qemu-virt/mod.rs)。
 
 ## 1. 入口与前置条件
 
@@ -25,9 +40,7 @@ platform::dtb_pa()
 - `unsafe Fdt::from_ptr` 失败 -> `InvalidDtb`；
 - 返回 `Fdt<'static>`，这个 `'static` 是由 raw pointer 人工承诺，不是复制了 DTB。
 
-调用者必须保证 DTB从调用开始到内核结束都映射可读且不会被 frame allocator覆盖。RISC-V
-MM会按 `total_size` 排除 DTB页；当前 LoongArch MM忽略 `_dtb_pa`，这是需要修复的跨模块
-生命周期缺口。
+调用者必须保证原始 DTB 已映射且在所有访问期间保持只读、有效，不可交给帧分配器。
 
 `Fdt::from_ptr` 在验证 header 前就需要读取指针指向内存；任意用户指针或未映射 PA不能
 传入。分页后还依赖恒等映射/DMW。
@@ -36,11 +49,7 @@ MM会按 `total_size` 排除 DTB页；当前 LoongArch MM忽略 `_dtb_pa`，这�
 
 ### 2.1 `read_be_u32(raw, offset)`
 
-DTB cells 是大端，函数读取 `[offset,offset+4)` 并转 `u32`，不足四字节返回 `None`。
-当前 `offset + 4` 没有 checked add；若未来 offset 来自不可信复杂计算，应先修成
-`offset.checked_add(4)`，避免 debug 溢出 panic/release绕回。
-
-函数不验证 4-byte 对齐，源码注释把对齐责任交给调用者。
+DTB cell 为大端。函数按字节读取，允许非对齐偏移。剩余不足 4 字节或偏移加法溢出时返回 `None`。
 
 ### 2.2 `first_mmio_region(node)`
 
@@ -145,7 +154,8 @@ node name和完整 compatibles。不要先怀疑子系统 registry。
 
 ## 7. 自回归
 
-用最小合成 DTB覆盖：
+主机单测覆盖初始化重入及失败、各类型 BAR 的布局和失败游标、DTB 大端读取和 compatible 精确匹配。
+可以继续用最小合成 DTB 覆盖以下场景。
 
 - pa=0、坏 magic、截断 total_size；
 - `#address-cells/#size-cells` 为 1/2，64-bit reg；

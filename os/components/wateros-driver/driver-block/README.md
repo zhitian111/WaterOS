@@ -31,7 +31,7 @@
   transitional/modern（`pci1af4,1001` / `pci1af4,1042`）对应 LoongArch。
 - 块缓存为写穿（write-through）LRU：连续未命中区间合并为单次 `read_blocks`，读数据采用
   二次命中准入；`capacity_blocks` 为 0 时退化为直接透传底层设备。
-- 缺失 virtio-blk 时 `init_after_boot` 会输出警告日志，根文件系统可能表现为未挂载。
+- 无盘启动可以使用 initramfs。挂载磁盘前请检查块设备注册表。
 
 ## 调用链路
 
@@ -88,4 +88,4 @@ probe_virtio_devices()
 
 ## 回归入口
 
-先测首尾LBA、非整块/越界、已知图样write→flush→read，再测DMA OOM/非连续回滚和缓存命中/淘汰/写穿。RV使用virtio-mmio、LA使用virtio-pci；两架构均需反复挂载/卸载并比较frame、heap和脏页基线。
+先测首尾LBA、非整块/越界、已知图样write→flush→read，再测DMA 池耗尽和回收和缓存命中/淘汰/写穿。RV使用virtio-mmio、LA使用virtio-pci；两架构均需反复挂载/卸载并比较frame、heap和脏页基线。

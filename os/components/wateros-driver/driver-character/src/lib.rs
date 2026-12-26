@@ -26,7 +26,9 @@ pub use impl_rtc_stub::{register_rtc_stub, RtcCharacterDevice, RtcTime};
 pub use impl_null_stub::{register_null_stub, NullCharacterDevice};
 
 #[cfg(feature = "impl-uart-16550")]
-pub use impl_uart_16550::{register_uart_character_device, Ns16550Port, RegisterLayout};
+pub use impl_uart_16550::{
+    register_initialized_uart, register_uart_character_device, Ns16550Port, RegisterLayout,
+};
 
 /// 字符子系统在 DTB 中声明可尝试绑定的设备。
 pub const CHARACTER_SUPPORTED_DEVICES: &[SupportedDeviceEntry] = &[

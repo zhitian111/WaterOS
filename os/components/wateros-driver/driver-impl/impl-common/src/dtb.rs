@@ -18,9 +18,9 @@ pub fn read_fdt(dtb_pa: usize) -> DriverResult<Fdt<'static>> {
     Ok(fdt)
 }
 
-/// DTB 属性值为大端；`offset` 须对齐到 4 字节边界（此处由调用方保证长度）。
+/// 从字节偏移读取大端属性，支持非对齐切片。短属性和偏移溢出均返回 `None`。
 pub fn read_be_u32(raw: &[u8], offset: usize) -> Option<u32> {
-    let bytes = raw.get(offset..offset + 4)?;
+    let bytes = raw.get(offset..offset.checked_add(4)?)?;
     Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
@@ -86,6 +86,7 @@ mod tests {
         assert_eq!(read_be_u32(&raw, 0), Some(0x1234_5678));
         assert_eq!(read_be_u32(&raw, 1), Some(0x3456_789A));
         assert_eq!(read_be_u32(&raw, 2), None);
+        assert_eq!(read_be_u32(&raw, usize::MAX), None);
     }
 
     #[test]

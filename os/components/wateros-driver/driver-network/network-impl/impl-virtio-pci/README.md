@@ -2,37 +2,20 @@
 
 [Network API](../../network-api/api-v0/README.md) · [LoongArch 机器探测](../../../driver-impl/impl-qemu-loongarch64-virt/README.md) · [MMIO Network](../impl-virtio-mmio/README.md)
 
-该实现扫描 bus 0 的第一个 VirtIO network PCI function，为其配置 BAR/bus master，创建 32 项队列和 2048 字节 RX buffers，再交给协议栈。
+`VirtioPciNetDevice` 通过 `probe_first_from_ecam` 或 `probe_first_from_config`
+取得 bus 0 上首块匹配网卡，创建 32 项队列和 2048 字节 RX 缓冲区。
 
-## 数据结构
+## PCI 探测流程与 DMA
 
-- `VirtioNetPciProbeInfo`：成功 BDF 及 vendor/device ID；
-- `VirtioNetPciBarAllocator { next, end }`：网络专用 `[next,end)` MMIO 窗口，无 free/rollback；
-- `VirtioPciNetDevice`：`VirtIONet<VirtioPciNetHal, PciTransport, 32>`。
+旧的 `*PciBarAllocator` 和 `*PciProbeInfo` 名称再导出
+[公共 PCI 机制](../../../driver-impl/impl-common/src/virtio_pci.rs) 中的 `BarAllocator` 和 `ProbeInfo`。
+调用方须保证配置窗口和 BAR 全部映射，并传入总线共用的分配器。`candidates` 只扫描 bus 0，
+`configure` 校验整个 function 的布局后才写入新地址，开启 MEMORY_SPACE 和 BUS_MASTER 并构造 transport。
+布局校验失败不推进游标。写入后的协商失败不会恢复 BAR、command 或游标。
 
-allocator 使用未 checked 的 `size.next_power_of_two()`；畸形极大 BAR 可 panic。需改为 `checked_next_power_of_two()`，并保留 16 字节最小对齐、checked add 和窗口检查。
-
-## 探测调用链
-
-```text
-probe_first_from_ecam / probe_first_from_mmio_cam
-  -> probe_first_from_config(config_base, Cam, allocator)
-  -> enumerate_bus(0)，匹配 VirtIO Network
-  -> from_pci_root
-       -> assign_memory_bars
-       -> command |= MEMORY_SPACE | BUS_MASTER
-       -> PciTransport::new
-       -> VirtIONet::new(..., RX_BUF_LEN=2048)
-  -> 返回第一个 device + probe info
-```
-
-unsafe 调用者保证配置空间和 BAR 映射有效。当前不扫描 bridge/其它 bus，不支持 hotplug；I/O BAR 保持禁用，Below1MiB memory BAR拒绝，32/64 位 memory BAR重新写入。
-
-## 非事务初始化
-
-BAR cursor、已写 BAR 和 command 在 capability、DMA 或队列初始化失败时都不回滚。错误后可能留下 enabled bus master，并消耗网络 BAR 窗口；重试不是幂等操作。修复应在配置前保存 allocator cursor、原 BAR/command并反序恢复，或先完成只读规划再提交。只有完整成功的对象可进入 registry。
-
-DMA HAL 逐页拿 frame并假定递减连续 PPN，使用恒等映射和 VA=PA share。SMP 并发/碎片会让多页请求偶发失败；`Vec` 使用 heap，清零长度未 checked。开启 BUS_MASTER 前还须确认设备 DMA mask 可达这些物理页。
+[共享 VirtioHal](../../../driver-impl/impl-common/README.md) 使用链接器预留的 `.dma` 池。
+队列内存来自已清零的物理连续页，普通缓冲区由 `share/unshare` 按方向暂存和回拷。
+设备 DMA 地址必须覆盖该池，排空请求前不能复用对应缓冲区。
 
 ## 数据面现状与已知契约违例
 

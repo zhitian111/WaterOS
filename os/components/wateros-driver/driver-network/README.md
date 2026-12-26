@@ -27,7 +27,7 @@
   普通 buffer 通过 HAL staging share/unshare。
 - 各 transport（MMIO/PCI）对应 RISC-V / LoongArch：DTB 声明支持 `virtio,mmio` 与 PCI
   transitional/modern（`pci1af4,1000` / `pci1af4,1041`）。
-- 缺失 virtio-net 时 `init_after_boot` 会输出警告日志，网络可能不可用。
+- 没有 virtio-net 时启动流程可以继续，使用网卡前请检查网络设备注册表。
 - VisionFive 2 的 GMAC 使用同一 linker DMA pool；驱动从 DTB 读取 MAC/PHY/syscon，启用 GMAC1
   时钟与复位后以 polling 方式注册，不依赖 GMAC PLIC 中断。
 
@@ -65,7 +65,7 @@ probe_virtio_devices()
 ### impl-virtio-mmio / RISC-V VirtIO 网络
 
 - 从 DTB 枚举得到的 MMIO 窗口初始化 virtio-net（`VirtioNetDevice::from_mmio`）。
-- 通过恒等映射帧分配申请 DMA 内存（`VirtioMmioHal`），与块设备共用同一策略。
+- 通过 `VirtioHal` 使用链接器预留的 DMA 池，与块设备共用同一策略。
 
 ### impl-virtio-pci / LoongArch VirtIO 网络
 

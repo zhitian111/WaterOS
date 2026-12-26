@@ -2,7 +2,7 @@
 //!
 //! `api`、`block`、`character`、`display`、`input`、`network`
 //! 模块不做按子系统裁剪，便于上层一次性依赖；具体硬件绑定由 feature 选中的
-//! [`active_impl`] 完成。
+//! [`machine`] 完成。
 
 #![no_std]
 
@@ -29,14 +29,14 @@ pub mod network {
     pub use ::network::*;
 }
 
-// 二选一：QEMU/OpenSBI RISC-V 或 QEMU/LoongArch64 virt；
+// 四种机器 profile 共用相同的驱动契约。
 // 行为契约统一由 [`MachineDriver`] 表达，经 [`machine`] 选择当前 profile。
+#[cfg(feature = "impl-jh7110-visionfive2")]
+pub use impl_jh7110_visionfive2::uart;
 #[cfg(feature = "impl-qemu-loongarch64-virt")]
 pub use impl_qemu_loongarch64_virt::uart;
 #[cfg(feature = "impl-qemu-riscv64-virt")]
 pub use impl_qemu_riscv64_virt::uart;
-#[cfg(feature = "impl-jh7110-visionfive2")]
-pub use impl_jh7110_visionfive2::uart;
 
 use alloc::vec::Vec;
 use api_v0::{MachineDriver, SupportedDeviceEntry};
@@ -80,39 +80,37 @@ pub fn supported_device_entries() -> Vec<&'static SupportedDeviceEntry> {
                               .collect()
 }
 
-/// 内核完成必要子系统初始化后调用：扫描/注册设备等；失败时记录日志，
-/// 不向上返回错误（当前契约）。
-pub fn init_after_boot() {
-    if let Err(e) = machine().init_after_boot() {
-        log::warn!("[driver] init_after_boot failed: {:?}",
-                   e);
-    }
-}
-
 /// 启动前驱动阶段入口；仅准备聚合层，不访问尚未探测的设备。
 pub fn init_when_boot() {
     log::info!("[driver] init_when_boot: driver facade ready");
 }
 
-/// 自检入口：依次调用 API 与各子系统测试钩子。
-pub fn test() {
-    log::trace!("[driver] test begin");
+/// 验证静态声明与通用 API。新增设备只需要补全声明，不依赖固定条目数量。
+fn test_catalog() {
     api_v0::test();
-    block::test();
     character::api_v0::test();
-    assert_eq!(display::supported_devices().len(), 3);
-    network::test();
-    hardware_test();
-    log::trace!("[driver] test end");
+    for entry in supported_device_entries() {
+        assert!(!entry.name
+                      .is_empty());
+        assert!(!entry.subsystem
+                      .is_empty());
+        assert!(!entry.compatible
+                      .is_empty());
+    }
 }
 
-/// 统一板级驱动测试入口。
-///
-/// 该函数只执行驱动已经注册的纯软件检查和板级 `MachineDriver::test`
-/// 钩子，不重新初始化设备，也不改变块设备、网络设备或中断控制器状态。
+pub fn test() {
+    test_catalog();
+    block::test();
+    network::test();
+    hardware_test();
+}
+
+/// 通过 MachineDriver 单次调用所选板级的只读检查，不重复探测或注册。
 pub fn hardware_test() {
     let entries = supported_device_entries();
-    log::info!("[driver][hardware-test] begin: {} declared devices", entries.len());
+    log::info!("[driver][hardware-test] begin: {} declared devices",
+               entries.len());
     for entry in entries {
         log::info!("[driver][hardware-test] device subsystem={} name={} compatible={}",
                    entry.subsystem,
@@ -123,28 +121,18 @@ pub fn hardware_test() {
     log::info!("[driver][hardware-test] complete");
 }
 
-/// 驱动组件统一内核态自检入口；仅探测和验证已注册的内核设备能力。
+/// 子系统 self_test 已包含本层 test，用统一板级接口避免重复读取首盘。
 #[cfg(feature = "self_test")]
 pub fn self_test() {
     log::info!("[driver] self_test begin");
+    test_catalog();
     block::self_test();
     network::self_test();
-    api_v0::test();
-    block::test();
-    character::api_v0::test();
-    assert_eq!(display::supported_devices().len(), 3);
-    network::test();
     hardware_test();
-    #[cfg(feature = "impl-qemu-loongarch64-virt")]
-    impl_qemu_loongarch64_virt::self_test();
-    #[cfg(feature = "impl-qemu-riscv64-virt")]
-    impl_qemu_riscv64_virt::self_test();
-    #[cfg(feature = "impl-jh7110-visionfive2")]
-    impl_jh7110_visionfive2::self_test();
-    #[cfg(feature = "impl-loongson2k1000la")]
-    impl_loongson2k1000la::self_test();
     log::info!("[driver] self_test complete");
 }
 
 /// Transport IRQ acknowledgement and deferred event notification.
-pub mod irq { pub use common::irq::*; }
+pub mod irq {
+    pub use common::irq::*;
+}

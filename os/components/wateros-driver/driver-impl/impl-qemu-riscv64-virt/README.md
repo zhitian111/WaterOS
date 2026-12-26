@@ -1,56 +1,28 @@
-# QEMU RISC-V virt 机器驱动手册
+# QEMU RISC-V virt 机器驱动
 
-[Driver 总览](../../README.md) · [公共 DTB 解析](../impl-common/README.md)
+[Driver 总览](../../README.md) · [公共机制](../impl-common/README.md) · [QEMU 启动顺序](../qemu-virt/mod.rs)
 
-该 profile 从 platform 保存的 DTB 构建设备摘要，注册 UART/builtin 字符设备和所有可识别的 `virtio,mmio` block/net/可选 GPU/input。它不扫描 PCI，也不处理中断队列或热拔插。
+## DTB 解析与设备注册流程
 
-```text
-init_after_boot
-  -> AtomicBool 防重复（失败会清除以允许重试）
-  -> scan_device_info(DTB)
-  -> probe_character_devices（DTB UART；无命中回退 UART0；注册 RTC/null）
-  -> probe_virtio_devices（快照扫描表，按硬件 DeviceType 选择唯一子系统）
-  -> 构造 transport/DMA 成功后追加全局设备注册表
-  -> devfs::sync(unsupported paths)
-```
+[enumerate.rs](src/enumerate.rs) 读取平台保存的 DTB，在本地构造 `DeviceInfo`，
+完成后替换 `Arc<[DeviceInfo]>` 快照。[register.rs](src/register.rs) 取快照后释放锁，
+再进行 UART 初始化、VirtIO 协商和 IRQ 注册。快照记录发现的节点，查询已经投入使用的设备请用各子系统注册表。
 
-`INIT_AFTER_BOOT_DONE.swap(true, AcqRel)` 令并发第二次调用直接 Ok；只有 `scan_device_info` 这类顶层 Err 会清回 false。单个 VirtIO 构造错误被转成 warning/unsupported，整体仍成功，因此不会自动 retry。成功返回也允许 block/network 数量为 0；根文件系统依赖块设备的启动层必须另行检查。
+- `virtio,mmio` 节点的首段 `reg` 必须位于平台已映射的外设窗口内。读取 magic 和设备 ID 前，
+  还要检查基址按 4 字节对齐、地址加法未溢出且至少覆盖 12 字节。transport 构造时继续校验完整布局。
+- ID 1、2、16、18 分别归网络、块、显示、输入。硬件类型、compatible 与启用的 feature 共同决定绑定。
+  未绑定节点通过 `set_dt_unsupported_paths` 交给 devfs。DTB 解析失败向启动层返回错误。
+- 本轮没有可用的 DTB 串口时使用固定 UART0。内建字符设备由两种 QEMU 共用的启动代码在串口之后注册。
+- Goldfish RTC 使用独立映射。必须先扫描 DTB，再访问至少 8 字节的窗口，依次读低位和锁存的高位。
+  数值为零时报告 `IoError`。
 
-## DTB 摘要与硬件探测
+## IRQ 和发布
 
-`DEVICE_INFOS: Mutex<Vec<DeviceInfo>>` 每次 scan 先 clear，再遍历所有有 compatible 的节点。只保存 compatible 列表首项为主名，同时保留完整列表、第一段 MMIO、简化 IRQ、node name 与探测类型。
+UART 使用 DTB 中的 PLIC source。VirtIO 仅在寄存器区覆盖到偏移 `0x64` 的 ACK 字时登记 MMIO 中断。
+块设备在成功注册 IRQ 后才启用中断等待，否则保留 used-ring 轮询。端点和映射必须存活至本次内核结束。
+[共用发布逻辑](../qemu-virt/publish.rs) 负责缓存包装和设备索引。设备缺失时可以继续无盘启动。
 
-VirtIO 类型不是只信 DTB：对 compatible=virtio-mmio 且有 reg 的节点直接 volatile 读 `base+0` magic 和 `base+8` device id，magic 必须是 `0x74726976`，id 1/2/16/18 映射 net/block/display/input。读取前没有验证 `MmioRegion.size >= 12`；畸形的短 reg 仍会越界访问声明窗口。应先检查大小、页表映射与地址加法。
+## 回归要点
 
-UART 由 compatible claim；有 MMIO 就每个都注册。若全局 character registry 此时数量仍为 0，才回退固定 UART0。这个条件观察的是全局所有字符设备，不只是本 profile UART：若其它代码已注册 `/dev/null`，可能抑制 UART fallback。更准确应检查本轮匹配 UART 数或 Serial kind。
-
-之后无条件 `register_builtin_character_devices()`；若 init 允许重试或其它 profile 已注册，需确认 builtin 注册具有幂等性，否则可能重复节点。
-
-Goldfish RTC 从摘要找 compatible，要求 region≥8，按 low 后 high 的锁存顺序读取 UTC ns；值 0 被当 IoError。摘要必须先 scan，RTC 读取不能早于此链。
-
-## VirtIO claim、注册与诊断表
-
-注册先 clone 整个 `DEVICE_INFOS` 快照，因此 transport negotiation/DMA 不持摘要锁；clone 和临时 Vec 使用内核 heap且不是 fallible。每个 VirtIO 节点依次用各子系统 claim，加硬件 device_type 双重确认；block/network 是互斥 `if/else if`，GPU/input 仅在尚未 handled 时尝试。
-
-设备完整构造成功后才包装 Arc<Mutex<Box<dyn Trait>>>、进入全局 registry，网络与显示设备另有 `VIRTIO_NET_MMIO` 和 `VIRTIO_GPU_MMIO` 诊断表。input 当前没有对应 MMIO 诊断 Vec。失败、无 reg、未知 type 或 feature 被关闭的路径进入 `/dev/sys/<sanitized-node>` unsupported 列表；node name 的 `@`/`/` 替换为 `_`，不同名字可能碰撞，devfs 应处理重复。
-
-若启用 block-cache，块设备先由 `BlockCacheManager::wrap` 包装；裸 block 与缓存路径的 flush/Drop 行为都要测试。设备 registry 只增不减，当前诊断 Vec clear 不会注销上轮实际设备。
-
-VirtIO HAL 从物理帧分配器申请连续、清零页，并假定 vaddr==paddr；初始化必须在 MM/frame allocator 和内核 RAM 恒等映射之后。连续分配中途失败要回收全部已取页。
-
-## 新增 MMIO 设备步骤
-
-补 supported catalog/claim、id 分类、transport crate feature、完整构造、全局 registry、成功诊断表、devfs 节点和 QEMU 参数。失败必须进入 unsupported 诊断且不发布半对象。若设备可被两个子系统 claim，要规定唯一优先级，不能靠 if 顺序偶然决定。
-
-块设备自检使用 `first_block_device()` 读取块 0。对相同的 MMIO 区域重新构造
-VirtIO transport 会重置队列，使后续挂载等待不到完成事件。无盘启动允许没有块设备。
-
-## 回归清单
-
-- 零/坏/短 DTB reg、坏 magic、未知/重复 node、路径 sanitize 碰撞；
-- DTB 有多个 UART、无 UART、已有非 UART character 时仍正确 fallback；
-- 每类 VirtIO 成功/feature关闭/构造失败，unsupported 与 registry 一致；
-- snapshot/临时 Vec OOM 的启动行为；DMA OOM/非连续回滚；
-- block0 已知读取、cache flush，MAC、空/小 RX、GPU/input 可选路径；
-- init 并发/重复调用不重复注册；scan 失败后 retry；
-- devfs 节点数、诊断 MMIO 表与实际 registry 对齐。
+同时检查有盘和无盘启动、非法或短窗口、无有效 UART 时的回退、带 IRQ 和轮询的块读写、
+RTC 时序与可选图形配置。自检应使用已发布的首盘，重复执行不能增加设备数量或重置 transport。

@@ -31,11 +31,9 @@ framebuffer slice 直接引用 vendor 持有的 DMA buffer。`base` 与 `phys_ba
 
 ## DMA HAL
 
-HAL 逐页调用全局 frame allocator，验证 PPN 按递减顺序连续，取最低 PPN 后清零。它假定物理内存恒等映射且普通内核 buffer 的 VA 可直接作为 DMA PA。
-
-GPU 版本使用 `saturating_mul` 计算 PPN 地址；若结果为零直接失败，但当前路径没有归还已经取得的 `ppns`，形成 frame 泄漏。`NonNull::new` 失败同样未回收。清零长度 `pages * PAGE_SIZE` 未 checked。应改成与 block HAL 相同的 checked 计算并由 RAII guard 统一失败回滚。
-
-逐页取 frame 也不构成原子的连续页分配，SMP 插入和碎片都会导致偶发失败。改变恒等映射/IOMMU 后必须一起实现 alloc/dealloc、share/unshare、MMIO PA→VA 和 cache coherency。
+[共享 VirtioHal](../../../driver-impl/impl-common/README.md) 使用链接器预留的 `.dma` 池。
+队列内存来自已清零的物理连续页，普通缓冲区由 `share/unshare` 按方向暂存和回拷。
+设备 DMA 地址必须覆盖该池，排空请求前不能复用对应缓冲区。
 
 ## 锁与 framebuffer mmap 生命周期
 
@@ -58,9 +56,9 @@ right <= info.width && bottom <= info.height
 ## 回归清单
 
 - 零/错 MMIO、错误设备类型、feature/setup 失败；
-- 1 页和多页 DMA、非连续/OOM、零地址/溢出失败后的 frame 基线；
+- 1 页和多页 DMA、池耗尽和错误路径后的 DMA 页占用；
 - 常见和极端分辨率、stride/byte/mapped 算术、短 vendor buffer；
 - 全屏 flush、四角最小区域、越界/溢出/零面积区域；
 - BGRA 已知色块与宿主截图比对；
 - framebuffer mmap 在进程退出、设备重建和并发 flush 下无 UAF；
-- 反复构造销毁恢复 frame/heap 基线。
+- 反复构造销毁恢复 DMA 池和 heap 基线。

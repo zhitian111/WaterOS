@@ -140,6 +140,11 @@ impl SerialPort for Ns16550Port {
 pub fn register_uart_character_device(base: usize, layout: RegisterLayout) -> usize {
     let mut port = Ns16550Port::new(base, layout);
     port.init_minimal();
+    register_initialized_uart(port)
+}
+
+/// 发布已经完成初始化的 UART，不再次写 IER。调用方保证同一端口只注册一次。
+pub fn register_initialized_uart(port: Ns16550Port) -> usize {
     let shared: SharedCharacterDevice = Arc::new(Mutex::new(
         Box::new(SerialPortCharacterDevice::new(port)) as Box<dyn CharacterDevice>,
     ));

@@ -12,9 +12,9 @@ pub mod topology;
 pub mod uart;
 
 use api_v0::{DriverResult, MachineDriver};
-use core::sync::atomic::{AtomicBool, Ordering};
+use common::bringup::Bringup;
 
-static INITIALIZED : AtomicBool = AtomicBool::new(false);
+static BOOT : Bringup = Bringup::new();
 pub struct Machine;
 static MACHINE : Machine = Machine;
 
@@ -27,11 +27,8 @@ fn platform_dtb_pa() -> usize { 0 }
 
 impl MachineDriver for Machine {
     fn init_after_boot(&self) -> DriverResult<()> {
-        if INITIALIZED.swap(true, Ordering::AcqRel) {
-            return Ok(());
-        }
-        let result =
-            topology::discover(platform_dtb_pa()).and_then(|board| {
+        BOOT.run(|| {
+                let board = topology::discover(platform_dtb_pa())?;
                 topology::store(board.clone());
                 if let Some(console) = board.console_uart {
                     let index = uart::register(console);
@@ -84,11 +81,7 @@ impl MachineDriver for Machine {
                                              error),
                 }
                 Ok(())
-            });
-        if result.is_err() {
-            INITIALIZED.store(false, Ordering::Release);
-        }
-        result
+            })
     }
 
     fn realtime_ns(&self) -> DriverResult<Option<u64>> {
@@ -108,14 +101,4 @@ impl MachineDriver for Machine {
 }
 
 #[cfg(feature = "self_test")]
-pub fn self_test() {
-    log::info!("[driver][visionfive2] self_test begin");
-    test::self_test_body();
-    log::info!("[driver][visionfive2] self_test complete");
-}
-
-/// 只读自检：复用 [`MachineDriver::test`] 的拓扑日志路径。
-#[cfg(feature = "self_test")]
-mod test {
-    pub fn self_test_body() { super::Machine.test(); }
-}
+pub fn self_test() { MACHINE.test(); }

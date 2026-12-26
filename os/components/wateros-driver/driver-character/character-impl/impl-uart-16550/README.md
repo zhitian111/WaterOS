@@ -40,7 +40,9 @@ empty。DLAB 由固件保持清零；若其它代码把 LCR.DLAB 置 1，index 0
 
 ## 3. I/O 调用链
 
-引导注册：
+若平台已完成 `init_minimal`，可直接调用 `register_initialized_uart(port)` 发布端口。
+QEMU LoongArch 用 `Once` 保留默认串口配置，字符设备注册不会再次写 IER。
+首次构造的端口仍可使用以下入口。
 
 ```text
 平台枚举 DTB / 固定板级设备

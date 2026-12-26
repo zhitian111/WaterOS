@@ -1,16 +1,14 @@
-//! 机器驱动共用的枚举/解析原语。
-//!
-//! 只放与具体 transport 无关、多个 driver-impl profile（QEMU RV/LA 及后续
-//! 真机板级）会复用的代码；transport 专用探测仍留在各 driver-impl 的
-//! `enumerate` 模块。
-//! DTB 解析失败只返回 `DriverError`，不会让设备探测路径 panic。
+//! 板级驱动共享初始化状态、DTB 解析、VirtIO transport、DMA 与 IRQ 机制。
+//! 板级 profile 选择设备、分配可用地址窗口并决定如何连接中断。
 
 #![no_std]
 extern crate alloc;
 
+pub mod bringup;
 pub mod dtb;
 pub mod virtio_hal;
+pub mod virtio_pci;
 
-pub mod irq;
 pub mod block_io;
+pub mod irq;
 pub mod pci_irq;
