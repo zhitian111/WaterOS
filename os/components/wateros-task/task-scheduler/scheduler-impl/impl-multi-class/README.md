@@ -20,6 +20,11 @@
 | `scheduler/wait.rs` | wait queue、timeout、wake/requeue。 |
 | `scheduler/cpu.rs`、`query.rs` | online/timekeeper/负载/诊断。 |
 
+从进程表或调用者拿到的任务编号可能已经失效。读取快照、查询优先级或修改策略时，
+用 [MultiClassScheduler::task_snapshot](src/scheduler/query.rs) 在调度锁内确认任务仍存在。
+目标消失时，公开快照接口返回 `None`，策略接口返回 `SchedError::NoSuchTask`。
+直接调用注册表的 `task_snapshot` 仅适用于持锁且已知 TCB 存在的内部路径。
+
 ## 调度顺序与切换边界
 
 选择顺序为 FIFO/RR 实时类优先，然后 OTHER/BATCH 公平类，再用户 SCHED_IDLE，最后物理 idle TCB。物理 idle 是带真实内核栈的任务，并非 `None`。

@@ -11,8 +11,7 @@ impl MultiClassScheduler {
         if switching.is_some_and(|cpu| self.switching_out[cpu.raw()].is_some_and(|task| task.exit_code.is_some())) {
             return Err(SchedError::NoSuchTask);
         }
-        let old_snap = self.registry
-                           .task_snapshot(task_id);
+        let old_snap = self.task_snapshot(task_id)?;
         match old_snap.state {
             // 运行态的 vruntime/ticks 在 CPU 热路径 cache 中，必须先回写，
             // 再修改 TCB 中的 policy。
@@ -165,9 +164,7 @@ impl MultiClassScheduler {
     }
 
     pub fn get_nice(&self, task_id : TaskId) -> Result<i8, SchedError> {
-        let snap = self.registry
-                       .task_snapshot(task_id);
-        Ok(snap.nice)
+        Ok(self.task_snapshot(task_id)?.nice)
     }
 
     /// 设置线程级 I/O 优先级；块层可通过任务快照消费该属性。
@@ -186,18 +183,12 @@ impl MultiClassScheduler {
     }
 
     pub fn get_io_priority(&self, task_id : TaskId) -> Result<u16, SchedError> {
-        Ok(self.registry
-               .task_snapshot(task_id)
-               .io_priority)
+        Ok(self.task_snapshot(task_id)?.io_priority)
     }
     pub fn priority(&self, task_id : TaskId) -> Result<Priority, SchedError> {
-        let snap = self.registry
-                       .task_snapshot(task_id);
-        Ok(snap.priority)
+        Ok(self.task_snapshot(task_id)?.priority)
     }
     pub fn policy(&self, task_id : TaskId) -> Result<SchedPolicy, SchedError> {
-        let snap = self.registry
-                       .task_snapshot(task_id);
-        Ok(snap.policy)
+        Ok(self.task_snapshot(task_id)?.policy)
     }
 }

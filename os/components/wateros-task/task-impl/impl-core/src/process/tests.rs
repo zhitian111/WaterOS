@@ -207,8 +207,9 @@ fn selects_only_members_of_requested_process_group() {
                        .unwrap()
                        .pid,
                earlier);
-    registry.detach_waited_child(first, earlier)
-            .unwrap();
+    let (retired, _) = registry.detach_waited_child(first, earlier)
+                               .unwrap();
+    assert_eq!(retired.into_task_ids(), [13]);
     assert_eq!(registry.next_exited_child(first, None, Some(earlier))
                        .unwrap()
                        .pid,

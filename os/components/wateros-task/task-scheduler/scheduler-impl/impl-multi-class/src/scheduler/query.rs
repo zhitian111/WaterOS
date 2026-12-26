@@ -26,9 +26,10 @@ impl MultiClassScheduler {
         self.cpu_states[cpu_id.raw()].current_aspace()
     }
 
-    pub fn task_snapshot(&self, task_id : TaskId) -> TaskSnapshot {
-        self.registry
-            .task_snapshot(task_id)
+    /// 观察者取得 ID 后任务可能已被回收。检查和读取都在同一把调度锁内。
+    pub fn task_snapshot(&self, task_id : TaskId) -> Result<TaskSnapshot, SchedError> {
+        self.task_state(task_id).ok_or(SchedError::NoSuchTask)?;
+        Ok(self.registry.task_snapshot(task_id))
     }
 
     pub fn task_state(&self, task_id : TaskId) -> Option<TaskState> {

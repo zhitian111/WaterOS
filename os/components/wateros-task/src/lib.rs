@@ -37,13 +37,22 @@ pub fn init() {
 }
 
 #[cfg(feature = "self_test")]
-/// 验证调度器就绪及无需切换任务的等待分支。
+/// 验证调度器就绪、失效任务查询和无需切换任务的等待分支。
 pub fn self_test() {
     log::info!("[task] self_test begin");
     active_impl::self_test();
     let mask = online_cpu_mask();
     assert!(mask.bits() != 0,
             "at least the boot CPU must be online");
+    // 启动时尚未分配这个 ID，等价于观察者持有的 ID 已被回收。
+    let missing = TaskId::MAX;
+    assert!(scheduler::task_snapshot(missing).is_none());
+    assert_eq!(scheduler::get_nice(missing), Err(SchedError::NoSuchTask));
+    assert_eq!(scheduler::get_io_priority(missing), Err(SchedError::NoSuchTask));
+    assert_eq!(scheduler::priority(missing), Err(SchedError::NoSuchTask));
+    assert_eq!(scheduler::policy(missing), Err(SchedError::NoSuchTask));
+    assert_eq!(scheduler::apply_sched_policy_change(missing, SchedPolicy::Other, 0),
+               Err(SchedError::NoSuchTask));
     // 此时还没有可阻塞的用户任务。零超时不应执行条件闭包，条件已满足时不应入队。
     let before = current_task_id();
     let result = wait_on_while_for_ticks(TaskWaitTarget::Manual, 0, || {
