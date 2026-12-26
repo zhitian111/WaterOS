@@ -128,11 +128,14 @@ fn user_copy_to_progress<P : PageTable>(handle : usize,
     if kernel_src.is_empty() {
         return UserCopyProgress::complete(0);
     }
-    match UserAddressSpaceCell::<P>::with_user_aspace_mut(handle, |aspace| {
-              Ok(copy_to_user_in_aspace(aspace,
-                                        user_addr,
-                                        kernel_src))
-          }) {
+    // 部分写入也可能改动前几页的 PTE。锁外一次刷新所有曾运行该地址空间的 CPU。
+    let result = UserAddressSpaceCell::<P>::with_user_aspace_mut_and_flush_if_changed(
+        handle, |aspace| {
+            let mut changed = false;
+            let progress = copy_to_user_in_aspace(aspace, user_addr, kernel_src, &mut changed);
+            Ok((progress, changed))
+        });
+    match result {
         Ok(progress) => progress,
         Err(error) => UserCopyProgress::failed(0, error),
     }
@@ -177,23 +180,24 @@ fn readable_user_addr<P : PageTable>(aspace : &mut AddressSpace<P>,
 
 /// 普通写与原子写必须共享补页和 COW 判断，复制后重新翻译物理地址。
 fn writable_user_addr<P : PageTable>(aspace : &mut AddressSpace<P>,
-                                     user_addr : VirtAddr)
+                                     user_addr : VirtAddr,
+                                     changed : &mut bool)
                                      -> MmResult<PhysAddr> {
     validate_user_address::<P>(user_addr)?;
     let vpn = user_addr.floor_page();
-    let mut perm = match aspace.leaf_page_perm(vpn)? {
-        Some(perm) => perm,
+    let before = aspace.table.translate_addr_with_perm(user_addr)?;
+    let perm = match before {
+        Some((_, perm)) => perm,
         None => {
-            let mut allocator = GlobalPhysFrameAllocator;
             if !MmapOps::handle_page_fault(aspace,
-                                           &mut allocator,
+                                           &mut GlobalPhysFrameAllocator,
                                            user_addr,
                                            PageFaultAccess::Write)?
             {
                 return Err(MmError::AccessViolation);
             }
-            aspace.leaf_page_perm(vpn)?
-                  .ok_or(MmError::AccessViolation)?
+            *changed = true;
+            aspace.leaf_page_perm(vpn)?.ok_or(MmError::AccessViolation)?
         }
     };
     if !perm.user() {
@@ -203,15 +207,18 @@ fn writable_user_addr<P : PageTable>(aspace : &mut AddressSpace<P>,
         if !aspace.ensure_private_for_write(vpn)? {
             return Err(MmError::AccessViolation);
         }
-    } else if aspace.handle_cow_fault(user_addr)? {
-        perm = aspace.leaf_page_perm(vpn)?
-                     .ok_or(MmError::AccessViolation)?;
-    }
-    if !perm.writable() {
+    } else if aspace.table.handle_cow_page(vpn)? {
+        *changed = true;
+    } else {
         return Err(MmError::AccessViolation);
     }
-    let pa = aspace.translate_addr(user_addr)?
-                   .ok_or(MmError::AccessViolation)?;
+    // 即使旧 PTE 可写，私有映射也可能因共享物理帧而被换页。
+    let (pa, perm) = aspace.table.translate_addr_with_perm(user_addr)?
+                           .ok_or(MmError::AccessViolation)?;
+    *changed |= before != Some((pa, perm));
+    if !perm.user() || !perm.writable() {
+        return Err(MmError::AccessViolation);
+    }
     Ok(pa)
 }
 
@@ -248,17 +255,16 @@ fn atomic_compare_exchange_user_u32<P : PageTable>(handle : usize,
                                                    desired : u32)
                                                    -> MmResult<u32> {
     validate_atomic_u32_addr(user_addr)?;
-    UserAddressSpaceCell::<P>::with_user_aspace_mut(handle, |aspace| {
-        let pa = writable_user_addr(aspace, user_addr)?;
+    UserAddressSpaceCell::<P>::with_user_aspace_mut_and_flush_if_changed(handle, |aspace| {
+        let mut changed = false;
+        let pa = writable_user_addr(aspace, user_addr, &mut changed)?;
         // SAFETY: 已验证 4 字节对齐且不跨页，锁内持有可写映射。
         let atomic = unsafe { &*(phys_access_addr(pa.0) as *const AtomicU32) };
-        Ok(match atomic.compare_exchange(expected,
-                                         desired,
-                                         Ordering::SeqCst,
-                                         Ordering::SeqCst)
-           {
-               Ok(old) | Err(old) => old,
-           })
+        let old = match atomic.compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(old) | Err(old) => old,
+        };
+        // 比较失败也可能已经完成 COW。
+        Ok((old, changed))
     })
 }
 
@@ -287,7 +293,8 @@ fn copy_from_user_in_aspace<P : PageTable>(aspace : &mut AddressSpace<P>,
 
 fn copy_to_user_in_aspace<P : PageTable>(aspace : &mut AddressSpace<P>,
                                          mut user_addr : VirtAddr,
-                                         kernel_src : &[u8])
+                                         kernel_src : &[u8],
+                                         changed : &mut bool)
                                          -> UserCopyProgress {
     if kernel_src.is_empty() {
         return UserCopyProgress::complete(0);
@@ -302,7 +309,7 @@ fn copy_to_user_in_aspace<P : PageTable>(aspace : &mut AddressSpace<P>,
     let mut done = 0usize;
     while done < kernel_src.len() {
         let step = (|| -> MmResult<usize> {
-            let pa = writable_user_addr(aspace, user_addr)?;
+            let pa = writable_user_addr(aspace, user_addr, changed)?;
             let page_room = PAGE_SIZE - user_addr.page_offset();
             let chunk = page_room.min(kernel_src.len() - done);
             // SAFETY: 锁内已验证写入权限并处理 COW，chunk 限于当前物理页内。
@@ -350,13 +357,14 @@ pub fn test_copy_to_user_progress<P : PageTable>() {
     let end = VirtAddr(P::USER_VA_LIMIT);
     assert_eq!(readable_user_addr(&mut aspace, end),
                Err(MmError::AccessViolation));
-    assert_eq!(writable_user_addr(&mut aspace, end),
+    let mut changed = false;
+    assert_eq!(writable_user_addr(&mut aspace, end, &mut changed),
                Err(MmError::AccessViolation));
     let single = [0x31u8; 16];
     let single_va = VirtAddr(first_vpn.start_addr()
                                       .0 +
                              64);
-    assert_eq!(copy_to_user_in_aspace(&mut aspace, single_va, &single),
+    assert_eq!(copy_to_user_in_aspace(&mut aspace, single_va, &single, &mut changed),
                UserCopyProgress::complete(single.len()));
     let single_dst = unsafe {
         core::slice::from_raw_parts(phys_access_addr(first.0 * PAGE_SIZE + 64) as *const u8,
@@ -368,7 +376,7 @@ pub fn test_copy_to_user_progress<P : PageTable>() {
     let cross_va = VirtAddr(second_vpn.start_addr()
                                       .0 -
                             8);
-    assert_eq!(copy_to_user_in_aspace(&mut aspace, cross_va, &cross),
+    assert_eq!(copy_to_user_in_aspace(&mut aspace, cross_va, &cross, &mut changed),
                UserCopyProgress::complete(cross.len()));
     let first_tail = unsafe {
         core::slice::from_raw_parts(phys_access_addr(first.0 * PAGE_SIZE + PAGE_SIZE - 8)
@@ -386,20 +394,21 @@ pub fn test_copy_to_user_progress<P : PageTable>() {
                      .expect("unmap second user-copy test page"),
                Some(second));
     frame_dealloc_result(second).expect("release second user-copy test page");
-    let partial = copy_to_user_in_aspace(&mut aspace, cross_va, &cross);
+    let partial = copy_to_user_in_aspace(&mut aspace, cross_va, &cross, &mut changed);
     assert_eq!(partial,
                UserCopyProgress::failed(8, MmError::AccessViolation));
 
     aspace.protect_page(first_vpn, PagePerm::R | PagePerm::U)
           .expect("make user-copy test page read-only");
-    assert_eq!(copy_to_user_in_aspace(&mut aspace, single_va, &single),
+    assert_eq!(copy_to_user_in_aspace(&mut aspace, single_va, &single, &mut changed),
                UserCopyProgress::failed(0, MmError::AccessViolation));
     assert_eq!(copy_to_user_in_aspace(&mut aspace,
                                       VirtAddr(usize::MAX - 1),
-                                      &[1; 4]),
+                                      &[1; 4], &mut changed),
                UserCopyProgress::failed(0, MmError::InvalidAddress));
-    assert_eq!(copy_to_user_in_aspace(&mut aspace, VirtAddr(usize::MAX), &[]),
+    assert_eq!(copy_to_user_in_aspace(&mut aspace, VirtAddr(usize::MAX), &[], &mut changed),
                UserCopyProgress::complete(0));
+    assert!(!changed, "ordinary writes must not cause shootdowns");
     drop(aspace);
 
     let mut parent = AddressSpace::<P>::new().expect("create COW parent address space");
@@ -415,8 +424,9 @@ pub fn test_copy_to_user_progress<P : PageTable>() {
                           .expect("fork COW user-copy test address space");
     assert_eq!(copy_to_user_in_aspace(&mut child,
                                       cow_vpn.start_addr(),
-                                      &[0xAA]),
+                                      &[0xAA], &mut changed),
                UserCopyProgress::complete(1));
+    assert!(changed, "kernel COW requires remote invalidation");
     let parent_pa = parent.translate_addr(cow_vpn.start_addr())
                           .expect("translate COW parent")
                           .expect("COW parent mapping");

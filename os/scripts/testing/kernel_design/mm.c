@@ -2,6 +2,9 @@
 #include "check.h"
 #include <elf.h>
 #include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -119,6 +122,95 @@ static void check_fork(unsigned char *p, size_t page) {
     CHECK(munmap((void *)shared, page) == 0);
 }
 
+/* A fork keeps the old frames alive. The observer shares the writer's page
+   table and warms its translation on a different CPU before each read(2).
+   No syscall or yield on the observer between the two loads. */
+enum { COW_PAGES = 8 };
+static _Alignas(16) unsigned char observer_stack[128 * 1024];
+struct cow_probe {
+    volatile unsigned char *pages;
+    uint64_t cpu;
+    atomic_uint phase;
+};
+
+static void pin(uint64_t mask) {
+    CHECK(syscall(SYS_sched_setaffinity, 0, sizeof mask, &mask) == 0);
+    unsigned cpu;
+    CHECK(syscall(SYS_getcpu, &cpu, NULL, NULL) == 0);
+    CHECK(cpu < 64 && (UINT64_C(1) << cpu) == mask);
+}
+
+static void wait_phase(struct cow_probe *probe, unsigned phase) {
+    for (unsigned retry = 0; retry < 100000000; ++retry)
+        if (atomic_load_explicit(&probe->phase, memory_order_acquire) == phase)
+            return;
+    CHECK(0 && "COW handshake timed out");
+}
+
+static int observe_cow(void *arg) {
+    struct cow_probe *probe = arg;
+    pin(probe->cpu);
+    for (unsigned i = 0; i < COW_PAGES; ++i) {
+        CHECK(probe->pages[i * 4096] == 17);
+        atomic_store_explicit(&probe->phase, 2 * i + 1, memory_order_release);
+        wait_phase(probe, 2 * i + 2);
+        CHECK(probe->pages[i * 4096] == 99);
+    }
+    return 0;
+}
+
+static void reap_ok(pid_t pid) {
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && status == 0);
+}
+
+static void check_remote_copy(void) {
+    uint64_t allowed = 0;
+    CHECK(syscall(SYS_sched_getaffinity, 0, sizeof allowed, &allowed) > 0 && allowed);
+    uint64_t first = allowed & -allowed, others = allowed & ~first;
+    if (!others) {
+        puts("[mm] remote COW requires two CPUs");
+        return;
+    }
+    size_t length = COW_PAGES * 4096;
+    unsigned char *pages = mmap(NULL, length, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(pages != MAP_FAILED);
+    memset(pages, 17, length);
+    int done[2], data[2];
+    CHECK(pipe(done) == 0 && pipe(data) == 0);
+    pid_t owner = fork();
+    CHECK(owner >= 0);
+    if (!owner) {
+        char byte;
+        close(done[1]);
+        CHECK(read(done[0], &byte, 1) == 1);
+        for (unsigned i = 0; i < COW_PAGES; ++i)
+            CHECK(pages[i * 4096] == 17);
+        _exit(0);
+    }
+    close(done[0]);
+    pin(first);
+    struct cow_probe probe = { .pages = pages, .cpu = others & -others, .phase = 0 };
+    pid_t reader = clone(observe_cow, observer_stack + sizeof observer_stack,
+                         CLONE_VM | SIGCHLD, &probe);
+    CHECK(reader > 0);
+    for (unsigned i = 0; i < COW_PAGES; ++i) {
+        CHECK(write(data[1], "c", 1) == 1);
+        wait_phase(&probe, 2 * i + 1);
+        CHECK(read(data[0], &pages[i * 4096], 1) == 1);
+        CHECK(pages[i * 4096] == 99);
+        atomic_store_explicit(&probe.phase, 2 * i + 2, memory_order_release);
+    }
+    reap_ok(reader);
+    CHECK(write(done[1], "x", 1) == 1);
+    reap_ok(owner);
+    CHECK(syscall(SYS_sched_setaffinity, 0, sizeof allowed, &allowed) == 0);
+    CHECK(close(done[1]) == 0 && close(data[0]) == 0 && close(data[1]) == 0);
+    CHECK(munmap(pages, length) == 0);
+    puts("[mm] remote kernel copy COW passed");
+}
+
 int main(int argc, char **argv) {
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
     CHECK(page == 4096 && initialized == 0x11223344);
@@ -135,6 +227,7 @@ int main(int argc, char **argv) {
     CHECK(mincore(p, 3 * page, resident) == 0 && !(resident[2] & 1));
     check_copy(p, page);
     check_fork(p, page);
+    check_remote_copy();
     p[2 * page] = 99;
     CHECK(mincore(p, 3 * page, resident) == 0 && (resident[2] & 1));
     CHECK(madvise(p + 2 * page, page, MADV_DONTNEED) == 0);
