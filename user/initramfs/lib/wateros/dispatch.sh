@@ -3,7 +3,7 @@ echo "[init] dispatch mode=$WATEROS_MODE root=$WATEROS_ROOT"
 . /lib/wateros/shell.sh
 . /lib/wateros/competition.sh
 export HOME=/root USER=root LOGNAME=root TERM=vt100
-export PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/glibc
+export PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 cd /root || exit 1
 
 run_program() {
@@ -16,6 +16,9 @@ run_program() {
                 export LD_LIBRARY_PATH="$prefix/lib"
                 export PATH="$prefix/ltp/testcases/bin:$prefix/ltp/testcases/lib:$prefix:$PATH"
                 cd "${1%/*}" || exit 1
+                if [ "${1##*/}" = unixbench_testcode.sh ] && [ ! -r sort.src ]; then
+                    echo "[init] missing input $PWD/sort.src" >&2
+                fi
                 ;;
         esac
         run_shell "$1"

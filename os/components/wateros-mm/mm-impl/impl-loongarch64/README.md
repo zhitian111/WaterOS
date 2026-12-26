@@ -317,7 +317,7 @@ FIXED 驻留页事务缺口见 common 手册。
 `madvise_range_shared_or_file` 排除 shared/device，否则会错误释放外部 PPN。prefault
 完整 2 MiB stack 或大 lazy VMA会同时增加数据帧压力。
 
-## 10. ELF、解释器与 LoongArch 兼容补丁
+## 10. ELF、解释器与 LoongArch ABI
 
 ### 10.1 布局
 
@@ -338,21 +338,11 @@ path loader 只读 ELF header+phdrs，支持 ET_EXEC/ET_DYN、PT_INTERP、lazy/e
 只读缓存。内存 `from_elf_bytes` 是兼容路径：它没有读取 `e_type`/应用 PIE load bias，也
 不装动态解释器，不能替代正式 path exec 测试。
 
-### 10.2 musl scheduler shim
+### 10.2 动态解释器和调度接口
 
-若解释器路径恰好为 `/musl/lib/libc.so`，loader 在四个固定 offset 检查
-`li.w a0,-ENOSYS` marker，然后用物理直写把 stub 改成对应 scheduler syscall：
-
-```text
-li.w a7, nr
-syscall 0
-slli.w a0, a0, 0
-jirl zero, ra, 0
-```
-
-这是与特定 musl 二进制布局绑定的兼容补丁：升级 libc 后 offset 会变化；marker 不符时
-只 warn 并跳过。新增 syscall 后不应继续靠 patch libc，优先实现正确 syscall number/
-ABI。若必须修改指令，还要确保在用户执行前完成并考虑 LoongArch I-cache 同步要求。
+按 `PT_INTERP` 指定的路径装载文件，兼容链接由 [initramfs](../../../../../docs/workflows/initramfs.md) 提供。
+内核不会修改 libc 的指令。调度调用可用 [compat.c](../../../../scripts/testing/kernel_design/compat.c)
+经 syscall 直接验证。某些旧 musl 的 sched 包装函数自行返回 ENOSYS，需要更新镜像中的 libc。
 
 ### 10.3 用户页表边界
 
@@ -420,8 +410,7 @@ offset 和 errno。确认 mount generation 未先推进、没有地址空间/VFS
 
 ### 用户程序莫名执行旧指令
 
-除 TLB 外检查 musl shim 或其他 ELF patch 后的 I-cache同步、固定 offset/marker、解释器
-路径是否命中。不要把硬编码补丁失败当通用 syscall错误。
+检查 ELF 段对应的文件内容、动态解释器的路径、页权限和 I-cache 同步。区分用户库直接返回错误和实际进入 syscall 的失败。
 
 ## 14. 自回归矩阵
 
@@ -431,14 +420,14 @@ offset 和 errno。确认 mount generation 未先推进、没有地址空间/VFS
 - ASID/TLB：1..1023、耗尽/复用、remote/fallback/timeout/offline、首次 CPU All flush；
 - mmap：private/shared/file/device、FIXED/NOREPLACE、writeback失败、mprotect/mremap失败注入；
 - ELF：ET_EXEC/PIE path、PT_INTERP、lazy/eager、BSS、2 MiB stack、signal trampoline、
-  musl marker匹配/不匹配、from-bytes限制；
+  解释器存在与缺失、from-bytes限制；
 - user copy：跨页部分完成、权限、溢出、高地址、COW远端可见性、shared futex；
 - 启动：DTB保留、RAM/low-MMIO/PCI窗口、probe所有权、PGDL/ASID CSR一致；
 - 压力：SMP=8 fork/exec/exit，分别记录 heap tombstone、free frames、refill table pages、
   cache resident、ASID retired。
 
 现有自检只覆盖基础 map/protect/unmap、一个 lazy fault、cache refcount 和单地址空间 COW
-copy，不覆盖硬件 refill异常、真实 PME/SMP shootdown、musl patch、DTB或失败事务。
+copy，不覆盖硬件 refill异常、真实 PME/SMP shootdown、DTB或失败事务。
 
 ```bash
 cd os

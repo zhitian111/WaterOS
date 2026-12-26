@@ -28,13 +28,6 @@ pub trait ElfTarget: PageTable {
     const LAZY : bool;
     fn prepare_user_space(_aspace : &mut AddressSpace<Self>) -> Result<(), LoadElfError> { Ok(()) }
     fn can_merge_segment(va : VirtAddr, old : PagePerm) -> bool;
-    /// 解释器已经映射并核对入口，但地址空间还未发布。
-    fn interpreter_mapped(_aspace : &AddressSpace<Self>,
-                          _path : &str,
-                          _base : usize)
-                          -> Result<(), LoadElfError> {
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -230,7 +223,6 @@ fn load<P : ElfTarget>(image : Image<'_>) -> Result<LoadedElf, LoadElfError> {
         interp_base = interpreter.header
                                  .bias;
         entry_pc = mapped.entry;
-        P::interpreter_mapped(&space, &interp_path, interp_base)?;
     }
     let phdr_va = main.start
                       .checked_add(image.header.phoff)

@@ -76,3 +76,9 @@ task exit
 - mmap 修改至少验证匿名、私有文件、共享文件、设备、外部页五种所有权路径。
 - 错误路径检查新分配帧、共享页引用、loader 和 lease 是否全部回滚。
 - 在 SMP 压力下观察 `[tlb]` 超时和地址空间销毁后的 stale handle；单核通过不能替代该项。
+
+## 脚本接口
+
+使用 `parse_shebang_line` 解析首行。文件必须从 `#!` 开始，解释器后的剩余文本作为一个可选参数。
+`build_interpreted_argv` 依次放入解释器名、可选参数、脚本名和原 `argv[1..]`。脚本路径不参与解释器选择。
+旧镜像映射和文本回退 API 的迁移见[第六阶段](../../../../../docs/tasks/kernel-design/06-compatibility.md)。

@@ -57,11 +57,9 @@ fn start_init_process(path : &str, argv : &[&str], envp : &[&str]) -> task::Task
     // No CPU may schedule the child until all per-task state is ready.
     cred::on_user_task_spawned(tid);
     vfs::mount_ns::on_user_task_spawned(tid);
-    vfs::cwd::on_user_task_spawned_for_elf(tid,
-                                           program.executable_path
-                                                  .as_str(),
-                                           &args);
-    vfs::cwd::set_task_cwd(tid, "/").expect("initial cwd");
+    vfs::cwd::on_user_task_spawned(tid);
+    vfs::cwd::set_task_exe_path(tid, &program.executable_path).expect("initial executable");
+    vfs::cwd::set_task_argv(tid, args.iter().copied()).expect("initial argv");
     vfs::cwd::set_task_env(tid, envp.iter().copied()).expect("initial environment");
     vfs::cwd::set_task_auxv(tid, auxv).expect("initial auxv");
     tty::set_foreground_pgid(pid);

@@ -41,25 +41,17 @@ fn load_program_from_path_rec<P : ElfTarget>(path : &str,
                                   executable_path : resolved_path });
     }
 
-    if !executable::is_text_script_candidate(&data) {
-        return Err(LoadProgramError::Script(ExecResolveError::NotExecutable));
-    }
-
-    let (interpreter, shebang_args) =
-        executable::resolve_script_interpreter(path, &data).map_err(LoadProgramError::Script)?;
-    let user_argv : Vec<&str> = if argv.is_empty() {
-        vec![path]
-    } else {
-        argv.to_vec()
-    };
+    let parsed = executable::parse_shebang_line(&data).map_err(LoadProgramError::Script)?;
     let new_argv = executable::build_interpreted_argv(path,
-                                                      &interpreter,
-                                                      &shebang_args,
-                                                      &user_argv);
+                                                      &parsed.interpreter,
+                                                      &parsed.args,
+                                                      argv);
     let new_argv_refs : Vec<&str> = new_argv.iter()
                                             .map(String::as_str)
                                             .collect();
-    load_program_from_path_rec::<P>(&interpreter, &new_argv_refs, depth + 1)
+    load_program_from_path_rec::<P>(&parsed.interpreter,
+                                    &new_argv_refs,
+                                    depth + 1)
 }
 
 fn argv_vec(path : &str, argv : &[&str]) -> Vec<String> {

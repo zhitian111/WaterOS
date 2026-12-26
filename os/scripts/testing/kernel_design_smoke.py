@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,42 @@ from pathlib import Path
 from initramfs_smoke import ROOT, ChineseArgumentParser, boot, executable, ext4, userland
 
 SOURCES = Path(__file__).resolve().with_name("kernel_design")
+
+
+def prepare_compat(arch: str, compiler: str, flags: tuple[str, ...], tree: Path) -> str:
+    """使用工具链提供的原版动态链接器，额外构造一个解释器缺失的反例。"""
+    bundle = "musl" if arch == "rv" else "glibc"
+    libs = tree / bundle / "lib"
+    libs.mkdir(parents=True)
+    libraries = ("libc.so",) if arch == "rv" else ("ld-linux-loongarch-lp64d.so.1", "libc.so.6")
+    for library in libraries:
+        source = subprocess.check_output([compiler, *flags, f"-print-file-name={library}"],
+                                         text=True).strip()
+        if not Path(source).is_file():
+            raise RuntimeError(f"{compiler} 缺少动态运行库 {library}")
+        shutil.copy2(source, libs / library)
+    (tree / "musl").mkdir(exist_ok=True)
+    (tree / "musl/sort.src").write_bytes(b"fixture")
+    for name, content in (("plain", "exit 81"),
+                          ("script", '#!/busybox sh\n[ "$1" = kept ] && [ "$0" = /glibc/script ]')):
+        script = tree / "glibc" / name
+        script.write_text(content + "\n", encoding="utf-8")
+        script.chmod(0o755)
+    build = [compiler, *flags, "-O2", SOURCES / "compat.c"]
+    subprocess.run([*build, "-o", tree / bundle / "dynamic"], check=True)
+    subprocess.run([*build, "-Wl,--dynamic-linker=/lib/not-installed.so",
+                    "-o", tree / "glibc/missing-loader"], check=True)
+    # 缩短加载器路径的工具会保留原 p_filesz。额外验证只含 NUL 的尾部填充。
+    padded = tree / bundle / "padded"
+    loader = f"/{bundle}/lib/{libraries[0]}"
+    marker = f"{loader}.pad"
+    subprocess.run([*build, f"-Wl,--dynamic-linker={marker}", "-o", padded], check=True)
+    image = padded.read_bytes()
+    if image.count(marker.encode()) != 1:
+        raise RuntimeError("无法定位测试程序中的 PT_INTERP")
+    padded.write_bytes(image.replace(marker.encode(), loader.encode() + bytes(4)))
+    return "\n".join(f"LD_LIBRARY_PATH=/{bundle}/lib /{bundle}/{name} dynamic || exit $?"
+                     for name in ("dynamic", "padded"))
 
 
 def run(arch: str, cases: list[str], tree: Path, settings: list[str], timeout: int) -> None:
@@ -25,6 +62,8 @@ def run(arch: str, cases: list[str], tree: Path, settings: list[str], timeout: i
         subprocess.run([compiler, *architecture.cflags, "-O2", "-Wall", "-Wextra",
                         "-static", "-pthread", SOURCES / f"{case}.c", "-o", directory / case],
                        check=True)
+        if case == "compat":
+            commands.append(prepare_compat(arch, compiler, architecture.cflags, tree))
         commands.extend([f"/glibc/{case} || exit $?", f"echo '[smoke] {case} passed'"])
         expected.append(f"[smoke] {case} passed")
     executable(tree / program.lstrip("/"), "\n".join(commands))

@@ -201,34 +201,7 @@ impl ReadOnlyFs for Ext4Fs {
     }
 }
 
-/// 启动期从 ext4 读普通文件，最多 `cap` 字节（与 [`ReadOnlyFs::read`] 相同分片策略）。
-// 本方法代码由AI完成
-fn read_regular_file_capped(ext4: &Ext4, path: Path<'_>, cap: usize) -> Option<Vec<u8>> {
-    let meta = ext4.metadata(path).ok()?;
-    if !meta.file_type().is_regular_file() {
-        return None;
-    }
-    let total = usize::try_from(meta.len()).ok()?;
-    let to_read = total.min(cap);
-    let mut file = ext4.open(path).ok()?;
-    let mut out = vec![0u8; to_read];
-    let mut filled = 0usize;
-    while filled < to_read {
-        let room = to_read - filled;
-        let chunk = room.min(BLOCK_SIZE);
-        let n = file
-            .read_bytes(&mut out[filled..filled + chunk])
-            .ok()?;
-        if n == 0 {
-            break;
-        }
-        filled += n;
-    }
-    (filled == to_read).then_some(out)
-}
-
-// 启动期调试：深度优先打印路径；对 `.sh` 打印正文预览，对带执行位且为 ELF64 LE 的文件打印头信息。
-// 本方法代码由AI完成
+/// 深度优先打印目录路径，仅对带执行位的普通文件读取 64 字节 ELF 头。
 fn walk_ext4_tree(ext4: &Ext4, dir: Path<'_>) {
     let Ok(rd) = ext4.read_dir(dir) else { return };
     for item in rd {
@@ -248,16 +221,13 @@ fn walk_ext4_tree(ext4: &Ext4, dir: Path<'_>) {
                     continue;
                 };
                 let mode = meta.mode();
-                let name_b = name.as_ref();
-                if boot_inspect::should_dump_sh_script(name_b) {
-                    if let Some(bytes) =
-                        read_regular_file_capped(ext4, p.as_path(), boot_inspect::MAX_SH_BOOT_BYTES)
-                    {
-                        boot_inspect::log_sh_file(path_display.as_str(), &bytes);
-                    }
+                if mode & 0o111 == 0 || meta.len() < 64 {
+                    continue;
                 }
-                if let Some(prefix) = read_regular_file_capped(ext4, p.as_path(), 64) {
-                    boot_inspect::log_elf_exec_if_applicable(path_display.as_str(), &prefix, mode);
+                let Ok(mut file) = ext4.open(p.as_path()) else { continue };
+                let mut prefix = [0u8; 64];
+                if matches!(file.read_bytes(&mut prefix), Ok(64)) {
+                    boot_inspect::log_elf_header(path_display.as_str(), &prefix, mode);
                 }
             }
         }

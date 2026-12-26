@@ -9,7 +9,7 @@ python3 scripts/testing/kernel_design_smoke.py --arch rv
 python3 scripts/testing/kernel_design_smoke.py --arch la --case fd --smp 2
 ```
 
-默认构建 auto 内核。脚本把各个 C 程序静态链接到一次性 ext4 镜像中，通过 initramfs 启动并执行队列。
+默认构建 auto 内核。脚本将交叉编译的用例写入一次性 ext4 镜像，通过 initramfs 启动并执行队列。
 每个程序必须正常返回 0。脚本逐项核对串口标记、退出码和关机，发生 panic 或超时会打印串口记录。
 临时盘始终使用快照，运行后清理。`--timeout` 指定从启动到关机的秒数，默认 60。
 只有在内核与内嵌归档均已更新时才使用 `--no-build`。
@@ -20,3 +20,5 @@ python3 scripts/testing/kernel_design_smoke.py --arch la --case fd --smp 2
 `lifecycle` 验证失败回滚、线程创建和 join、私有 fork、共享 VM 和信号处理器、unshare、SysV SHM 和 SEM_UNDO。
 `credentials` 在子进程中验证身份变更、附加组、能力裁剪、信号量访问和资源上限。
 `mm` 检查静态 ELF、跨页复制、COW、共享映射、页保护、驻留和丢弃。
+`compat` 额外使用工具链动态库，RISC-V 使用 musl 的 `libc.so`，LoongArch 使用 GNU 的 `libc.so.6` 和
+`ld-linux-loongarch-lp64d.so.1`。它检查解释器链接、直接调用调度接口、脚本参数和真实测试输入。

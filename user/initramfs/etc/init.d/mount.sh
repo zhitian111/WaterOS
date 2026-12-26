@@ -31,7 +31,24 @@ mount_root() {
                 mkdir -p "/$dir" && mount -o bind "/newroot/$dir" "/$dir" || return 1
             fi
         done
+        publish_workload_loaders || return 1
         mkdir -p /dev/shm /var/tmp || return 1
         chmod 1777 /dev/shm /var/tmp || return 1
     fi
+}
+
+# Compatibility names live only on the early memory root. Keep the guest disk
+# and the WaterOS control scripts in /lib/wateros untouched.
+publish_workload_loaders() {
+    ln -s /bin/busybox /busybox || return 1
+    ln -s lib /lib64 || return 1
+    for loader in /glibc/lib/ld-linux-*.so.* /glibc/lib/ld.so.*; do
+        [ -f "$loader" ] || continue
+        ln -s "$loader" "/lib/${loader##*/}" || return 1
+    done
+    if [ -f /musl/lib/libc.so ]; then
+        machine=$(uname -m) || return 1
+        ln -s /musl/lib/libc.so "/lib/ld-musl-$machine.so.1" || return 1
+    fi
+    return 0
 }

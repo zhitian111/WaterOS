@@ -78,6 +78,15 @@ WATEROS_INITRAMFS_RV="$PWD/../user/build/images/initramfs-rv.cpio" make build AR
 
 要复现单项，使用 `make run ARCH=rv MODE=run SCRIPT=/glibc/seccomp_testcode.sh`。
 脚本位于比赛目录时会先切到该脚本的父目录，并配置相应 libc 的库路径和 LTP 工具路径。
+内存根提供 `/busybox -> /bin/busybox` 和 `/lib64 -> lib`。仅挂载比赛盘时，
+[挂载脚本](../../user/initramfs/etc/init.d/mount.sh) 把 `/glibc/lib/ld-linux-*.so.*` 和 `/glibc/lib/ld.so.*`
+链接到 `/lib` 下的同名位置。若有 `/musl/lib/libc.so`，则按 `uname -m` 发布 musl 动态解释器名。
+链接只存在于内存根。提供 `/sbin/init` 的完整系统负责自己的解释器和库布局。
+
+队列显式调用 shell，因此没有 shebang 的队列脚本仍能执行。直接 exec 的脚本须从 `#!` 开始。
+UnixBench 应在对应目录里提供真实的 `sort.src`。缺失时启动脚本提示路径，测试程序自行报告结果。
+老版 LoongArch musl 若在用户态直接返回 ENOSYS，应更新用户库。内核保留调度系统调用入口。
+
 自动队列从 `/dev/null` 读标准输入。需要交互数据时可在自定义队列里给具体程序重定向。
 启动过程不再删除 LTP 测例、改写比赛盘里的 passwd 或安装命令链接。
 诊断用的历史裁剪清单只供[显式副本工具](../../os/scripts/README.md#ltp-诊断副本)使用。

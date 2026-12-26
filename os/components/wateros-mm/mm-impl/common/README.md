@@ -29,7 +29,7 @@ backing 均以 VMA 为准。
 - 添加内存策略时只改对应公共模块。若需要新硬件操作，先确认现有 `AddressSpaceOps`
   和内部 `PageTable` 无法表达，再补两个架构实现与测试。后者是 unsafe trait，要求根页表
   独占、翻译和权限可信，fork/拆表按 VMA 区分所有权。发布后的地址空间只在 cell 锁下访问。
-- `elf/executable.rs` 解析脚本，`interpreter.rs` 处理解释器路径。`reader.rs` 持有按需读页
+- `elf/executable.rs` 解析脚本，`interpreter.rs` 检查 `PT_INTERP` 的长度和终止字节，按文件声明的路径查找解释器。`reader.rs` 持有按需读页
   所需文件身份。`header.rs` 检查机器类型、程序头范围和段边界。`segments.rs` 安装 eager 或
   lazy 段，`loader.rs` 完成布局、入口检查和句柄发布。机器号、栈顶、信号返回指令、
   内核保留页和按需装载开关由各架构 `kernel_elf.rs` 给出。

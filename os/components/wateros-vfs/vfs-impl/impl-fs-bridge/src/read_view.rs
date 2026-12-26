@@ -22,12 +22,9 @@ impl SingleRootReadView for FsBridge {
             FsRoute::PseudoSys { rel, .. } => sys_view().exists(rel.as_str())
                                                         .map_err(map_fs_err),
             FsRoute::PseudoSecurity { rel, .. } => Ok(securityfs_exists(rel.as_str())),
-            FsRoute::Root { abs, .. } => {
-                let exists = root_rw()?.lock()
-                                       .exists(abs.as_str())
-                                       .map_err(map_fs_err)?;
-                Ok(exists || unixbench_virtual_file(abs.as_str()).is_some())
-            }
+            FsRoute::Root { abs, .. } => root_rw()?.lock()
+                                                     .exists(abs.as_str())
+                                                     .map_err(map_fs_err),
             FsRoute::AuxRw { fs, rel, .. } => fs.lock()
                                                 .exists(rel.as_str())
                                                 .map_err(map_fs_err),
@@ -60,19 +57,9 @@ impl SingleRootReadView for FsBridge {
                 securityfs_metadata(rel.as_str(), identity)?
             }
             FsRoute::Root { abs, identity } => {
-                let meta = match root_rw()?.lock()
-                                           .metadata(abs.as_str())
-                                           .map_err(map_fs_err)
-                {
-                    Ok(meta) => meta,
-                    Err(VfsError::NotFound) => {
-                        if let Some(meta) = unixbench_virtual_metadata(abs.as_str(), identity) {
-                            return Ok(meta);
-                        }
-                        return Err(VfsError::NotFound);
-                    }
-                    Err(e) => return Err(e),
-                };
+                let meta = root_rw()?.lock()
+                                     .metadata(abs.as_str())
+                                     .map_err(map_fs_err)?;
                 let mut meta = map_meta(meta, identity);
                 overlay_cached_size(abs.as_str(), &mut meta);
                 meta
@@ -102,19 +89,9 @@ impl SingleRootReadView for FsBridge {
             FsRoute::PseudoSys { rel, .. } => sys_view().read(rel.as_str())
                                                         .map_err(map_fs_err),
             FsRoute::PseudoSecurity { .. } => Err(VfsError::NotFound),
-            FsRoute::Root { abs, .. } => match root_rw()?.lock()
-                                                         .read(abs.as_str())
-                                                         .map_err(map_fs_err)
-            {
-                Ok(data) => Ok(data),
-                Err(VfsError::NotFound) => {
-                    if let Some((data, _)) = unixbench_virtual_file(abs.as_str()) {
-                        return Ok(Vec::from(data));
-                    }
-                    Err(VfsError::NotFound)
-                }
-                Err(e) => Err(e),
-            },
+            FsRoute::Root { abs, .. } => root_rw()?.lock()
+                                                     .read(abs.as_str())
+                                                     .map_err(map_fs_err),
             FsRoute::AuxRw { fs, rel, .. } => fs.lock()
                                                 .read(rel.as_str())
                                                 .map_err(map_fs_err),

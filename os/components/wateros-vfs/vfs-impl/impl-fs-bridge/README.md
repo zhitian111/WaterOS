@@ -371,7 +371,8 @@ sysfs 是手工生成的兼容视图，只覆盖源码中列出的 CPU、node、
 
 实体 devfs 目录项会与 fd-session 注册的特殊设备合并，并为 `/dev/input` 等中间目录合成 metadata。内建设备和动态设备优先于普通根卷同名文件。
 
-`/glibc/sort.src` 与 `/musl/sort.src` 是 UnixBench 兼容的只读虚拟文件，仅在根后端报告 NotFound 时出现；不要把它当作通用 overlay FS。
+普通根卷文件的 `exists`、`metadata`、整文件读取和范围读取均使用实际后端结果。
+测试输入由用户镜像提供。缺失文件在存在性查询中返回 false，读取与元数据查询返回 NotFound。
 
 ## 12. cgroup/tmpfs 与 xattr
 

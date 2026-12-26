@@ -21,11 +21,7 @@ impl ElfTarget for Sv39PageTable {
     fn can_merge_segment(_va : VirtAddr, old : PagePerm) -> bool { old.user() }
 }
 
-use alloc::vec::Vec;
-/// 读取根目录中的文件，读取前跟随最终符号链接。
-pub fn read_path_bytes(path : &str) -> Result<Vec<u8>, LoadElfError> {
-    impl_common::read_path_bytes(&impl_common::resolve_elf_path(path)?)
-}
+pub use impl_common::read_path_bytes;
 
 unsafe extern "C" {
     static __alltraps: u8;

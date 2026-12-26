@@ -1,6 +1,6 @@
 # impl-ext4（ext4plus）离线开发手册
 
-本 crate 是基于 `ext4plus 0.1.0-beta.3` 的可选 ext4 RO/RW 后端。它不是当前默认后端；
+本 crate 是基于 `ext4plus` 的可选 ext4 RO/RW 后端。整核构建使用 `os/vendor/ext4plus`。
 `wateros-fs` 默认选择 [impl-another-ext4](../impl-another-ext4/README.md)，且三个 ext4 feature
 互斥。通用契约见 [fs-api](../../fs-api/api-v0/README.md)，启动/选择链见
 [wateros-fs](../../README.md)。
@@ -21,7 +21,7 @@
 | `src/lib.rs` | probe、`FsImpl`、RO/RW 句柄包装 |
 | `src/ro.rs` | `Ext4Read` 适配、RO 路径/metadata/readdir/range read |
 | `src/rw.rs` | `Ext4Write` 适配、路径写、RMW、small-read cache、属性/xattr |
-| `src/boot_inspect.rs` | 启动 DFS 中 shell/ELF 头诊断 |
+| `src/boot_inspect.rs` | 启动 DFS 中可执行文件的 ELF 头诊断 |
 | `src/selftest.rs` | 根 metadata、range-read、mkdir 烟测 |
 
 `mount_ro` 和 `mount_rw` 会在同一 block device 上构造两个独立 `ext4plus::Ext4` 实例，并分别
@@ -41,8 +41,12 @@ RO trait 没有覆盖 `read_symlink`，因此当前默认返回 Unsupported；me
 `FollowSymlinks::All`，观察到的是目标而非链接本身。这意味着需要精确 lstat/readlink 的 VFS
 路径不能把本后端当完整实现。
 
-启动 DFS 仅用于诊断：只对名字以 `_testcode.sh` 结尾的脚本最多读取 4096 字节并显示 512
-字符，对带执行位的 ELF64 little-endian 打印 machine/entry。不要把这个 parser 当 ELF loader。
+启动目录诊断记录路径，仅对带执行位且长度至少 64 字节的普通文件读取头部，
+识别到 ELF64 little-endian 时打印 machine 和 entry。脚本正文留在用户镜像中。
+
+RO/RW 自检共用同一个抽样函数。从根目录广度优先检查最多 16 个目录，跳过符号链接，
+对遇到的首个长度至少一页的普通文件测试范围读取。缺少样本会记录实际检查的目录数，
+读目录、取元数据或读取前缀失败则返回错误。
 
 ## RW 路径与块适配
 
@@ -132,10 +136,12 @@ fs::init_after_boot
 
 ## 回归
 
+从 `os/` 单独检查这个可选后端。开启 `self_test` 时还会验证后端声明的 Ext4 只读和读写能力。
+
 ```bash
-cd os
-make check ARCH=rv PROFILE=pre EXTRA_FEATURES=
-make check ARCH=la PROFILE=pre EXTRA_FEATURES=
+cargo test --offline --manifest-path components/wateros-fs/Cargo.toml -p wateros-fs-impl-ext4 --lib --features self_test
+cargo check --offline --manifest-path components/wateros-fs/Cargo.toml -p wateros-fs-impl-ext4 --target riscv64gc-unknown-none-elf
+cargo check --offline --manifest-path components/wateros-fs/Cargo.toml -p wateros-fs-impl-ext4 --target loongarch64-unknown-none
 ```
 
 真正启用该可选后端时，应在 feature 图中关闭默认 another-ext4 后单独构建。运行测试必须使用

@@ -85,49 +85,6 @@ pub fn set_task_cwd(task_id: task::TaskId, cwd: &str) -> VfsResult<()> {
     Ok(())
 }
 
-/// 根据根卷 ELF 路径（如 `/glibc/basic/read`）将任务 cwd 设为所在目录，并记录 exe/argv。
-///
-/// `busybox sh /path/script.sh` 时将 cwd 设为脚本目录，便于脚本内 `. foo.sh` 相对 source。
-pub fn on_user_task_spawned_for_elf(
-    task_id: task::TaskId,
-    elf_vfs_path: &str,
-    argv: &[&str],
-) {
-    init_task_cwd(task_id);
-    let _ = set_task_exe_path(task_id, elf_vfs_path);
-    let _ = set_task_argv(task_id, argv.iter().copied());
-    let cwd = initial_cwd_for_spawn(elf_vfs_path, argv);
-    let _ = set_task_cwd(task_id, cwd.as_str());
-}
-
-// spawn 时 cwd 启发式：shell 脚本路径优先于 ELF 所在目录。
-fn initial_cwd_for_spawn(elf_vfs_path: &str, argv: &[&str]) -> String {
-    if argv.len() >= 2 && is_shell_invocation(argv[0]) {
-        if let Some(dir) = parent_dir(argv[1]) {
-            return String::from(dir);
-        }
-    }
-    if let Some(arg0) = argv.first() {
-        if arg0.ends_with(".sh") {
-            if let Some(dir) = parent_dir(arg0) {
-                return String::from(dir);
-            }
-        }
-    }
-    String::from(parent_dir(elf_vfs_path).unwrap_or("/"))
-}
-
-fn is_shell_invocation(argv0: &str) -> bool {
-    let name = argv0.rsplit('/').next().unwrap_or(argv0);
-    matches!(name, "sh" | "bash" | "dash" | "ash" | "busybox")
-}
-
-// 取路径父目录；根下文件返回 `/`。
-fn parent_dir(path: &str) -> Option<&str> {
-    path.rsplit_once('/')
-        .map(|(dir, _)| if dir.is_empty() { "/" } else { dir })
-}
-
 /// 记录任务当前可执行文件路径，供 `/proc/self/exe` 兼容路径使用。
 pub fn set_task_exe_path(task_id: task::TaskId, exe_path: &str) -> VfsResult<()> {
     if exe_path.is_empty() || exe_path.len() >= PATH_MAX {
@@ -415,18 +372,18 @@ pub fn self_test() {
     assert_eq!(reg.get_cwd(a), "/");
     reg.copy_cwd_from_parent(b, a);
     assert_eq!(reg.get_cwd(b), "/");
-    *reg.get_cwd_mut(a) = String::from("/glibc/basic");
+    *reg.get_cwd_mut(a) = String::from("/opt/tools");
     let c: task::TaskId = 22;
 
-    assert_eq!(reg.get_cwd(c), "/glibc/basic");
-    reg.set_exe_path(a, "/glibc/basic/read");
+    assert_eq!(reg.get_cwd(c), "/opt/tools");
+    reg.set_exe_path(a, "/opt/tools/read");
     reg.set_argv(a, vec![String::from("read"), String::from("arg1")]);
     reg.share_cwd_from_parent(c, a);
     reg.replace_umask(c, 0o077);
     assert_eq!(reg.umask(a), 0o077);
     assert_eq!(reg.umask(b), 0o022);
     reg.set_exe_path(a, "/bin/other");
-    assert_eq!(reg.get_exe_path(c), Some("/glibc/basic/read"));
+    assert_eq!(reg.get_exe_path(c), Some("/opt/tools/read"));
     assert_eq!(
         reg.get_argv(c).map(|v| v.to_vec()),
         Some(vec![String::from("read"), String::from("arg1")])
@@ -439,23 +396,12 @@ pub fn self_test() {
     reg.drop_task(a);
     reg.init_task_cwd(a);
     assert_eq!(reg.umask(a), 0o022);
-    assert_eq!(reg.get_cwd(c), "/glibc/basic");
+    assert_eq!(reg.get_cwd(c), "/opt/tools");
     reg.drop_task(c);
     reg.drop_task(b);
     reg.drop_task(a);
     assert_eq!(reg.get_cwd(a), "/");
 
-    let resolved = resolve_against_cwd("/glibc/basic", Some("./text.txt")).expect("resolve");
-    assert_eq!(resolved, "/glibc/basic/text.txt");
-    assert_eq!(
-        initial_cwd_for_spawn(
-            "/bin/bash",
-            &["/bin/bash", "/glibc/cagent_testcode.sh"],
-        ),
-        "/glibc"
-    );
-    assert_eq!(
-        initial_cwd_for_spawn("/glibc/busybox", &["sh", "/glibc/basic_testcode.sh"]),
-        "/glibc"
-    );
+    let resolved = resolve_against_cwd("/opt/tools", Some("./text.txt")).expect("resolve");
+    assert_eq!(resolved, "/opt/tools/text.txt");
 }

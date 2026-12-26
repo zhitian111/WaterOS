@@ -1,6 +1,5 @@
 //! 文件输入与惰性段加载器。VFS 模式下缺页复用已打开的句柄和内容身份。
 
-use super::finalize_elf_read;
 use crate::ElfSegmentLoadParams;
 #[cfg(feature = "vfs-root-read")]
 use alloc::sync::Arc;
@@ -9,7 +8,7 @@ use api_v0::error::{MmError, MmResult};
 use api_v0::kernel_bringup::{LoadElfError, RootVolumeReadError};
 use api_v0::mmap::DemandPageLoader;
 #[cfg(not(feature = "vfs-root-read"))]
-use fs::api::{FsError, SharedFs};
+use fs::api::FsError;
 #[cfg(feature = "vfs-root-read")]
 use spin::Mutex;
 #[cfg(feature = "vfs-root-read")]
@@ -65,39 +64,20 @@ fn map_vfs_to_root_vol(e : VfsError) -> RootVolumeReadError {
     }
 }
 
-/// 从根 RO 句柄读整文件；ELF 路径双读校验（见 common `finalize_elf_read`）。
-#[cfg(not(feature = "vfs-root-read"))]
-fn read_whole_file_ro_retry_bad_prefix(root : &SharedFs,
-                                       path : &str)
-                                       -> Result<Vec<u8>, LoadElfError> {
-    let read_once = || {
-        let g = root.lock();
-        g.read(path)
-         .map_err(|e| {
-             runtime::logging::trace!("[elf-load] abort: Fs::read err={:?} path={}",
-                                      e,
-                                      path);
-             LoadElfError::RootVolume(map_fs_to_root_vol(e))
-         })
-    };
-    let first = read_once()?;
-    finalize_elf_read(path, first, read_once)
-}
-
-/// 从根卷读取 `path` 的完整字节（含 ELF 双读校验）。
+/// 跟随最后一个符号链接，读取一次文件。ELF 校验由装载器负责。
 pub fn read_path_bytes(path : &str) -> Result<Vec<u8>, LoadElfError> {
     #[cfg(feature = "vfs-root-read")]
     {
-        let view = vfs::root::read_view();
-        read_whole_file_ro_retry_bad_prefix_vfs(view, path)
+        let resolved = resolve_elf_path(path)?;
+        vfs::root::read_view().read(&resolved)
+                              .map_err(|e| LoadElfError::RootVolume(map_vfs_to_root_vol(e)))
     }
     #[cfg(not(feature = "vfs-root-read"))]
     {
-        let root = fs::rootfs::active_impl::root_fs().ok_or_else(|| {
-                       runtime::logging::trace!("[elf-load] abort: no root_fs (mount/driver?)");
-                       LoadElfError::NoRootFs
-                   })?;
-        read_whole_file_ro_retry_bad_prefix(&root, path)
+        let root = fs::rootfs::active_impl::root_fs().ok_or(LoadElfError::NoRootFs)?;
+        let guard = root.lock();
+        guard.read(path)
+             .map_err(|e| LoadElfError::RootVolume(map_fs_to_root_vol(e)))
     }
 }
 
@@ -171,23 +151,6 @@ pub fn read_path_prefix(path : &str, len : usize) -> Result<Vec<u8>, LoadElfErro
     let n = read_path_range(path, 0, &mut data)?;
     data.truncate(n);
     Ok(data)
-}
-
-#[cfg(feature = "vfs-root-read")]
-fn read_whole_file_ro_retry_bad_prefix_vfs(view : &dyn SingleRootReadView,
-                                           path : &str)
-                                           -> Result<Vec<u8>, LoadElfError> {
-    let read_once = || {
-        view.read(path)
-            .map_err(|e| {
-                runtime::logging::trace!("[elf-load] abort: Vfs::read err={:?} path={}",
-                                         e,
-                                         path);
-                LoadElfError::RootVolume(map_vfs_to_root_vol(e))
-            })
-    };
-    let first = read_once()?;
-    finalize_elf_read(path, first, read_once)
 }
 
 pub(super) struct ElfPathSegmentLoader {
