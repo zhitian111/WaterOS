@@ -52,7 +52,10 @@ const IN_MASK_CREATE : u32 = 0x1000_0000;
 const IN_MASK_ADD : u32 = 0x2000_0000;
 const IN_ISDIR : u32 = 0x4000_0000;
 const IN_ONESHOT : u32 = 0x8000_0000;
-const IN_ALL_EVENTS : u32 = 0x0000_0fff;
+// 可请求的事件位与事件号共用一处定义。此掩码只用于订阅参数检查。
+const IN_ALL_EVENTS : u32 = IN_ACCESS | IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_CLOSE_NOWRITE |
+                            IN_OPEN | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE |
+                            IN_DELETE_SELF | IN_MOVE_SELF;
 
 const IN_NONBLOCK : usize = 0o0004000;
 const IN_CLOEXEC : usize = 0o2000000;

@@ -77,9 +77,11 @@ pub fn special_device_metadata(path : &str) -> Option<api_v0::VfsMetadata> {
 }
 
 pub fn special_device_paths() -> alloc::vec::Vec<alloc::string::String> {
-    let mut paths = pty::pty_special_device_paths();
+    let paths = pty::pty_special_device_paths();
     #[cfg(feature = "user-graphics")]
-    paths.extend(user_graphics::special_device_paths());
+    let paths = paths.into_iter()
+                     .chain(user_graphics::special_device_paths())
+                     .collect();
     paths
 }
 

@@ -609,7 +609,7 @@ pub fn release_process_inode_locks(pid : ProcessId, key : &InodeKey) {
 pub fn release_process_all_locks(pid : ProcessId) {
     let mut drained = Vec::new();
     {
-        let mut table = LOCK_TABLE.lock();
+        let table = LOCK_TABLE.lock();
         for (key, locks) in table.iter() {
             let mut data = locks.data.lock();
             let before = data.posix.len();

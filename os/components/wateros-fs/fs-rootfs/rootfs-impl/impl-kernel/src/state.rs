@@ -14,7 +14,3 @@ pub fn mount_generation() -> u64 {
 pub fn bump_mount_generation() {
     MOUNT_GENERATION.fetch_add(1, Ordering::Release);
 }
-
-pub(crate) fn next_mount_generation() {
-    bump_mount_generation();
-}

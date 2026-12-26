@@ -55,8 +55,7 @@ generation 放进身份或在结构变动后读取它。
 误当成当前实例。`AtomicU64::fetch_add` 当前会回绕（debug/极长期边界），没有饱和或 epoch
 恢复策略。
 
-`next_mount_generation()` 只是未使用的兼容 wrapper，当前编译 warning 即来源于此；新增调用
-应优先使用语义更明确的 `bump_mount_generation()`。
+所有挂载变更统一调用 `bump_mount_generation()`，读取方用 `mount_generation()` 判断缓存是否仍然有效。
 
 ## 辅助卷与设备 alias
 
