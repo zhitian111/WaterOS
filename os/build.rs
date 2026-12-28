@@ -53,14 +53,15 @@ fn build_initramfs(arch: &str) {
         return;
     }
     for path in [
-        "initramfs", "tools/initramfs.py", "tools/userland.py",
+        "initramfs", "tools/initramfs.py", "tools/userland.py", "tools/packaging_core",
         "configs/architectures.toml", "packages/busybox", "vendor/busybox",
     ] {
         println!("cargo::rerun-if-changed=../user/{path}");
     }
     println!("cargo::rerun-if-env-changed={}_CROSS_COMPILE", arch.to_uppercase());
+    println!("cargo::rerun-if-env-changed=WATEROS_USER_CFLAGS");
     let status = Command::new("python3")
-        .args(["../user/tools/initramfs.py", "--arch", arch, "--output"])
+        .args(["-B", "../user/tools/initramfs.py", "--arch", arch, "--output"])
         .arg(output)
         .env_remove("MAKEFLAGS")
         .env_remove("MFLAGS")

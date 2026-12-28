@@ -2,8 +2,14 @@
 echo "[init] dispatch mode=$WATEROS_MODE root=$WATEROS_ROOT"
 . /lib/wateros/shell.sh
 . /lib/wateros/competition.sh
-export HOME=/root USER=root LOGNAME=root TERM=vt100
-export PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+if [ "$WATEROS_ROOT" = system ]; then
+    # Operator sessions bypass login. Load the same package environment as getty.
+    . /etc/profile
+    export PATH="/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:$PATH"
+else
+    export HOME=/root USER=root LOGNAME=root TERM=vt100
+    export PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+fi
 cd /root || exit 1
 
 run_program() {

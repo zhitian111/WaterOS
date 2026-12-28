@@ -4,11 +4,11 @@ version = "7.0.0-wateros-1"
 source = ""
 architectures = ["rv"]
 default = true
-dependencies = ["base-layout", "busybox"]
+dependencies = ["base-layout", "busybox", "ca-certificates"]
 build = "build.py"
 install_prefix = "/usr"
 # A standalone pacman image needs this loader.  In the full image OpenJDK has
 # already installed its compatible loader, which must remain in place.
 allow_overwrite = []
 preserve_existing = ["/lib/ld-musl-riscv64.so.1"]
-inputs = ["packages/pacman/assets/pacman.conf", "packages/pacman/assets/mirrorlist", "packages/pacman/assets/archriscv-pacman", "packages/pacman/assets/archriscv-run"]
+inputs = ["tools/download.py", "packages/pacman/assets/pacman.conf", "packages/pacman/assets/mirrorlist", "packages/pacman/assets/archriscv-pacman", "packages/pacman/assets/archriscv-run"]

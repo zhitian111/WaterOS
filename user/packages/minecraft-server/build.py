@@ -8,10 +8,11 @@ import hashlib
 import json
 import os
 import shutil
-import urllib.error
-import urllib.request
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.download import fetch
 
 VERSION = "1.21.11"
 SERVER_OBJECT = "64bb6d763bed0a9f1d632ec347938594144943ed"
@@ -29,39 +30,19 @@ def sha1_file(path: Path) -> str:
 
 
 def ensure_server_jar(destination: Path) -> None:
-    if destination.is_file() and sha1_file(destination) == SERVER_SHA1:
-        print(f"[minecraft-server] cache hit: {destination.name}", flush=True)
-        return
-    destination.unlink(missing_ok=True)
-    if os.environ.get(DOWNLOAD_ACCEPTANCE) != "true":
-        raise RuntimeError(
-            f"Minecraft server {VERSION} is not cached. Downloading it means "
-            "accepting the Minecraft EULA and Privacy Policy. Review "
-            "https://www.minecraft.net/en-us/download/server and rerun with "
-            f"{DOWNLOAD_ACCEPTANCE}=true, or place the official file at "
-            f"{destination}. Expected SHA-1: {SERVER_SHA1}"
-        )
-
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(".jar.part")
-    temporary.unlink(missing_ok=True)
-    print(f"[minecraft-server] download: {SERVER_URL}", flush=True)
-    request = urllib.request.Request(
-        SERVER_URL, headers={"User-Agent": "WaterOS-userland/1"}
-    )
-    try:
-        with urllib.request.urlopen(request) as response, temporary.open("wb") as output:
-            shutil.copyfileobj(response, output, 1024 * 1024)
-        actual = sha1_file(temporary)
-        if actual != SERVER_SHA1:
+    def require_consent() -> None:
+        if os.environ.get(DOWNLOAD_ACCEPTANCE) != "true":
             raise RuntimeError(
-                f"checksum mismatch for Minecraft server {VERSION}: "
-                f"expected {SERVER_SHA1}, got {actual}"
+                f"Minecraft server {VERSION} has no valid cached copy. Downloading it means "
+                "accepting the Minecraft EULA and Privacy Policy. Review "
+                "https://www.minecraft.net/en-us/download/server and rerun with "
+                f"{DOWNLOAD_ACCEPTANCE}=true, or place the official file at "
+                f"{destination}. Expected SHA-1: {SERVER_SHA1}"
             )
-        os.replace(temporary, destination)
-    except (OSError, urllib.error.URLError):
-        temporary.unlink(missing_ok=True)
-        raise
+
+    # The Mojang object ID is the published SHA-1 for this exact server JAR.
+    fetch(SERVER_URL, destination, SERVER_SHA1, checksum=sha1_file,
+          before_download=require_consent)
 
 
 def install_script(source: Path, destination: Path) -> None:

@@ -1,0 +1,6 @@
+[user]
+packages = ["microwindows", "waterfm"]
+
+[boot]
+mode = "shell"
+program = "nanox"

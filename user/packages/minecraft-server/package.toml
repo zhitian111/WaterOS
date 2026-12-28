@@ -7,5 +7,5 @@ dependencies = ["openjdk21"]
 build = "build.py"
 install_prefix = "/opt/minecraft"
 allow_overwrite = []
-inputs = []
+inputs = ["tools/download.py"]
 default = false

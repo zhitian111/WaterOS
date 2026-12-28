@@ -1,0 +1,6 @@
+[kernel]
+profile = "gdb"
+features = ["self_test"]
+
+[boot]
+mode = "shell"

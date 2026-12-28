@@ -1,0 +1,2 @@
+[user]
+packages = ["base-layout", "busybox", "operator-tools"]

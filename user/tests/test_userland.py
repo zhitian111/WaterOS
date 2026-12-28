@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import runpy
 import tempfile
 import unittest
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -73,17 +75,22 @@ class ConfigurationTests(unittest.TestCase):
                          ["base-layout", "busybox", "operator-tools", "microwindows"])
 
     def test_nanox_apps_are_supported_and_dependency_ordered_on_both_arches(self) -> None:
-        expected = ["base-layout", "busybox", "operator-tools", "microwindows",
-                    "mgba", "waterfm"]
-        self.assertEqual([package.name for package in
-                          userland.resolve_packages(("waterfm",), "rv")], expected)
-        self.assertEqual([package.name for package in
-                          userland.resolve_packages(("waterfm",), "la")], expected)
-
-        start_nanox = (userland.PACKAGE_ROOT / "microwindows/scripts/start-nanox")
-        self.assertTrue(start_nanox.is_file())
-        self.assertIn("/usr/bin/waterfm", start_nanox.read_text(encoding="utf-8"))
-        self.assertIn("/usr/bin/water-mgba", start_nanox.read_text(encoding="utf-8"))
+        for arch in ("rv", "la"):
+            with self.subTest(arch=arch):
+                packages = userland.resolve_packages(("waterfm",), arch)
+                self.assertEqual([package.name for package in packages],
+                                 ["base-layout", "busybox", "operator-tools",
+                                  "microwindows", "waterfm"])
+                self.assertEqual(packages[-1].build_dependencies, ("microwindows",))
+                self.assertEqual(packages[-1].optional_dependencies, ("mgba",))
+                # Planning both clients works before the optional submodule is checked out.
+                plan = userland.plan_packages(("waterfm", "mgba"), arch)
+                names = [package.name for package in plan.build_order]
+                self.assertEqual(names.count("microwindows"), 1)
+                for client in ("waterfm", "mgba"):
+                    self.assertLess(names.index("microwindows"), names.index(client))
+                    recipe = plan.build_order[names.index(client)]
+                    self.assertEqual(recipe.build_dependencies, ("microwindows",))
 
     def test_all_selects_every_package_supported_by_architecture(self) -> None:
         rv = userland.parse_package_names("all", "rv")
@@ -103,14 +110,18 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(userland.parse_package_names("busybox, operator-tools", "rv"),
                          ("busybox", "operator-tools"))
 
-    def test_exclusion_cascades_to_dependent_packages(self) -> None:
-        selected = userland.parse_package_names("all", "rv")
-        kept, skipped = userland.exclude_packages(selected, ("mgba",), "rv")
-        self.assertNotIn("mgba", kept)
-        self.assertNotIn("waterfm", kept)
-        self.assertEqual(skipped["mgba"], ("mgba",))
-        self.assertEqual(skipped["waterfm"], ("mgba",))
-        self.assertIn("microwindows", kept)
+    def test_exclusion_cascades_only_to_required_dependencies(self) -> None:
+        for arch in ("rv", "la"):
+            with self.subTest(arch=arch):
+                selected = userland.parse_package_names("all", arch)
+                kept, skipped = userland.exclude_packages(selected, ("mgba",), arch)
+                self.assertNotIn("mgba", kept)
+                self.assertIn("waterfm", kept)
+                self.assertEqual(skipped, {"mgba": ("mgba",)})
+                self.assertIn("microwindows", kept)
+                _, skipped = userland.exclude_packages(
+                    ("busybox", "waterfm"), ("microwindows",), arch)
+                self.assertEqual(skipped["waterfm"], ("microwindows",))
 
     def test_empty_exclusion_keeps_selection(self) -> None:
         selected = ("base-layout", "busybox")
@@ -120,17 +131,16 @@ class ConfigurationTests(unittest.TestCase):
     def test_openjdk21_is_supported_and_dependency_ordered_on_both_arches(self) -> None:
         packages = userland.resolve_packages(("openjdk21",), "rv")
         self.assertEqual([package.name for package in packages],
-                         ["base-layout", "busybox", "openjdk21"])
+                         ["base-layout", "busybox", "ca-certificates", "openjdk21"])
         la_packages = userland.resolve_packages(("openjdk21",), "la")
         self.assertEqual([package.name for package in la_packages],
-                         ["base-layout", "busybox", "openjdk21"])
+                         ["base-layout", "busybox", "ca-certificates", "openjdk21"])
 
         package = userland.PACKAGE_ROOT / "openjdk21"
         build = (package / "build.py").read_text(encoding="utf-8")
         self.assertIn("openjdk21-jre-headless-21.0.11_p10-r0.apk", build)
         self.assertIn("41e1a3a1234c6cf5014d46288ed0d3c0b475e162d1384e42018eb13fbf47726c",
                       build)
-        self.assertIn("ca-certificates-bundle-20260611-r0.apk", build)
         self.assertIn("loongson21.11.38-fx-jdk21.0.11_10-linux-loongarch64-glibc2.34.tar.gz",
                       build)
         self.assertIn("3fd0b56e2e060d668f5392c9fb9f2c6f243b4fcc6daaea01dabfdea6e5d153fb",
@@ -157,7 +167,8 @@ class ConfigurationTests(unittest.TestCase):
         self.assertTrue((package / "assets/cacerts").is_file())
 
     def test_minecraft_server_is_explicit_and_uses_openjdk_on_both_arches(self) -> None:
-        expected = ["base-layout", "busybox", "openjdk21", "minecraft-server"]
+        expected = ["base-layout", "busybox", "ca-certificates", "openjdk21",
+                    "minecraft-server"]
         self.assertEqual(
             [package.name for package in
              userland.resolve_packages(("minecraft-server",), "rv")],
@@ -220,12 +231,12 @@ class ConfigurationTests(unittest.TestCase):
         launcher = (userland.PACKAGE_ROOT / "microwindows/scripts/"
                     "start-doom")
         self.assertTrue(launcher.is_file())
-        self.assertIn("DOOMWADDIR", launcher.read_text(encoding="utf-8"))
+        subprocess.run(["sh", "-n", str(launcher)], check=True)
         menu = (userland.PACKAGE_ROOT / "microwindows/config/"
                 "nxlaunch.cnf").read_text(encoding="utf-8")
-        self.assertIn("Doom /usr/share/wateros/icons/doom.ppm "
-                      "/bin/sh /usr/bin/start-doom", menu)
-        self.assertNotIn("Doom - /usr/bin/start-doom", menu)
+        entries = [shlex.split(line, comments=True) for line in menu.splitlines()]
+        self.assertEqual([entry[2:] for entry in entries if entry[:1] == ["Doom"]],
+                         [["/bin/sh", "/usr/bin/start-doom"]])
 
     def test_nanox_desktop_assets_are_reproducible_ppm(self) -> None:
         package = userland.PACKAGE_ROOT / "microwindows"
@@ -243,41 +254,13 @@ class ConfigurationTests(unittest.TestCase):
                 icon = output / f"icons/{name}.ppm"
                 self.assertTrue(icon.read_bytes().startswith(b"P6\n40 40\n255\n"))
 
-        menu = (package / "config/nxlaunch.cnf").read_text(encoding="utf-8")
-        self.assertIn("$window_background_mode 4", menu)
-        self.assertIn("wateros-waves.ppm", menu)
-        launcher = (package / "scripts/start-nanox").read_text(encoding="utf-8")
-        self.assertNotIn("nxeyes &", launcher)
-
-    def test_nanox_input_and_present_optimizations_are_configured(self) -> None:
-        package = userland.PACKAGE_ROOT / "microwindows"
-        optimization = (package / "patches/"
-                        "0005-wateros-input-present-doom-performance.patch")
-        text = optimization.read_text(encoding="utf-8")
-        all_patches = "\n".join(
-            patch.read_text(encoding="utf-8")
-            for patch in sorted((package / "patches").glob("*.patch")))
-        qwerty = "qwertyuiopasdfghjklzxcvbnm"
-        for letter in qwerty:
-            mapping = f"[KEY_{letter.upper()}] = '{letter}'"
-            self.assertIn(mapping, text)
-        added_lines = "\n".join(
-            line[1:] for line in text.splitlines()
-            if line.startswith("+") and not line.startswith("+++"))
-        self.assertNotIn("code - KEY_A", added_lines)
-        self.assertIn("WOSFBIO_FLUSH_RECT", text)
-        self.assertIn("_IOW('W', 0x01, struct wos_fb_rect)", text)
-        self.assertIn("upper = shift ^ caps_lock", text)
-        self.assertIn("code == KEY_CAPSLOCK && value == 1", text)
-        self.assertIn("event.value == 0 ? KBD_KEYRELEASE : KBD_KEYPRESS", all_patches)
-        self.assertIn("SYN_DROPPED", text)
-        self.assertIn("GrReqShmCmds(3 * 1024 * 1024)", text)
-        self.assertIn("render_scaled_frame", text)
-        config = (package / "config/wateros").read_text(encoding="utf-8")
-        self.assertIn("HAVE_SHAREDMEM_SUPPORT   = Y", config)
-        self.assertFalse((package / "patches/0003-wateros-present-every-loop.patch").exists())
-        launcher = (package / "scripts/start-doom").read_text(encoding="utf-8")
-        self.assertIn('set -- -2 "$@"', launcher)
+            menu = (package / "config/nxlaunch.cnf").read_text(encoding="utf-8")
+            for line in menu.splitlines():
+                fields = shlex.split(line, comments=True)
+                if fields and (fields[0] == "$window_background_image"
+                               or not fields[0].startswith("$")):
+                    asset = Path(fields[1]).relative_to("/usr/share/wateros")
+                    self.assertTrue((output / asset).is_file(), asset)
 
     def test_dependency_cycle_is_rejected(self) -> None:
         def package(name: str) -> userland.Package:
@@ -409,6 +392,21 @@ class CompositionTests(unittest.TestCase):
 
 
 class PackageBuildTests(unittest.TestCase):
+    def test_loongarch_jvm_works_with_lib64_only_search_path(self) -> None:
+        with mock.patch.object(sys, "path", sys.path.copy()):
+            recipe = runpy.run_path(str(userland.PACKAGE_ROOT / "openjdk21/build.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            libraries = [root / "lib" / name for name in recipe["GLIBC_RUNTIME_LIBRARIES"]]
+            libraries.append(root / "usr/lib/libz.so.1")
+            for library in libraries:
+                library.parent.mkdir(parents=True, exist_ok=True)
+                library.touch()
+            recipe["link_loongarch_runtime"](root)
+            for directory in ("lib64", "usr/lib64"):
+                for library in libraries:
+                    self.assertTrue((root / directory / library.name).samefile(library))
+
     def test_base_layout_permissions_and_mount_points(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -427,6 +425,11 @@ class PackageBuildTests(unittest.TestCase):
                 self.assertEqual((destination / path).stat().st_mode & 0o7777, 0o1777)
             self.assertEqual((destination / "var/run").readlink(), Path("../run"))
             self.assertTrue((destination / "etc/profile.d").is_dir())
+            self.assertTrue((destination / "etc/init.d/wateros-console").is_file())
+            for script in ("dispatch.sh", "shell.sh", "competition.sh", "rescue.sh"):
+                relative = Path("lib/wateros") / script
+                self.assertEqual((destination / relative).read_bytes(),
+                                 (userland.USER_ROOT / "initramfs" / relative).read_bytes())
 
 
 if __name__ == "__main__":

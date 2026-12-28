@@ -2,7 +2,9 @@
 name = "waterfm"
 version = "0.1.0"
 architectures = ["rv", "la"]
-dependencies = ["mgba"]
+dependencies = ["microwindows"]
+build_dependencies = ["microwindows"]
+optional_dependencies = ["mgba"]
 build = "build.py"
 install_prefix = "/usr"
 allow_overwrite = []

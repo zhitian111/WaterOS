@@ -81,6 +81,11 @@ static void go_parent(void) {
 }
 
 static void launch(const char *path, int gba) {
+    const char *emulator = "/usr/bin/water-mgba";
+    if (gba && access(emulator, X_OK) < 0) {
+        snprintf(status, sizeof(status), "Cannot open .gba: install the mGBA package");
+        return;
+    }
     pid_t pid = fork();
     if (pid < 0) { snprintf(status, sizeof(status), "fork failed: %s", strerror(errno)); return; }
     if (!pid) {
@@ -88,7 +93,7 @@ static void launch(const char *path, int gba) {
          * inherit WaterFM's protocol connection: after exec it would be an
          * unowned second server client and could corrupt later cleanup. */
         for (int fd = 3; fd < 64; ++fd) close(fd);
-        if (gba) execl("/usr/bin/water-mgba", "water-mgba", path, (char *)NULL);
+        if (gba) execl(emulator, "water-mgba", path, (char *)NULL);
         else execl(path, path, (char *)NULL);
         _exit(127);
     }

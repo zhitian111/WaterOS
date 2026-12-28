@@ -1,28 +1,53 @@
 #!/usr/bin/env python3
 """Build a statically linked GNU bash for the target architecture."""
-import argparse, json, os, shutil, subprocess, urllib.request
+
+import argparse
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
-URL = "https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.download import Source, prepare_sources
+
+SOURCES = {
+    "bash": Source(
+        "bash-5.2.37.tar.gz",
+        "https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz",
+        "9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff",
+    ),
+}
+
 
 def main() -> int:
-    parser = argparse.ArgumentParser(); parser.add_argument("--context", required=True, type=Path)
-    context = json.loads(parser.parse_args().context.read_text())
-    root, work = Path(context["user_root"]), Path(context["work_dir"])
-    archive = root / "build/downloads/bash-5.2.37.tar.gz"; archive.parent.mkdir(parents=True, exist_ok=True)
-    if not archive.is_file(): urllib.request.urlretrieve(URL, archive)
-    subprocess.run(["tar", "-xzf", str(archive), "--strip-components=1", "-C", str(work)], check=True)
-    cross = context["cross_compile"]; env = os.environ.copy(); env.update(CC=cross+"gcc", AR=cross+"ar", RANLIB=cross+"ranlib", CFLAGS=" ".join(context["cflags"] + ["-O2", "-std=gnu89"]), LDFLAGS="-static")
-    prefix = Path(context["destdir"]) / "usr"; prefix.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["./configure", "--host="+context["triple"], "--prefix=/usr", "--disable-nls", "--without-bash-malloc", "--disable-readline", "--enable-static-link"], cwd=work, env=env, check=True)
-    # Bash generates a few host-side tools written in K&R C.  GCC 15 defaults
-    # reject their empty parameter-list declarations, while gnu89 remains the
-    # language mode Bash itself expects for these build-only helpers.
-    subprocess.run(["make", "-j" + str(context["jobs"]),
-                    "CC_FOR_BUILD=gcc -std=gnu89"],
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--context", required=True, type=Path)
+    context = json.loads(parser.parse_args().context.read_text(encoding="utf-8"))
+    downloads = Path(context["user_root"]) / "build/downloads"
+    work = prepare_sources(context, downloads, SOURCES)["bash"]
+    cross = context["cross_compile"]
+    env = os.environ.copy()
+    env.update(CC=f"{cross}gcc", AR=f"{cross}ar", RANLIB=f"{cross}ranlib",
+               CFLAGS=" ".join(context["cflags"] + ["-O2", "-std=gnu89"]), LDFLAGS="-static")
+    if context["arch"] == "la":
+        # Bash assumes "yes" when its configure probe cannot run on the host.
+        # Static glibc also defines getenv, so this target needs the libc version.
+        env["bash_cv_getenv_redef"] = "no"
+    destination = Path(context["destdir"])
+    (destination / "usr").mkdir(parents=True, exist_ok=True)
+    subprocess.run(["./configure", f"--host={context['triple']}", "--prefix=/usr",
+                    "--disable-nls", "--without-bash-malloc", "--disable-readline",
+                    "--enable-static-link"], cwd=work, env=env, check=True)
+    # GCC 15 defaults reject empty parameter lists in Bash's K&R host helpers.
+    subprocess.run(["make", f"-j{context['jobs']}", "CC_FOR_BUILD=gcc -std=gnu89"],
                    cwd=work, env=env, check=True)
-    subprocess.run(["make", "install", "DESTDIR="+str(context["destdir"])], cwd=work, env=env, check=True)
-    binary = Path(context["destdir"]) / "usr/bin/bash"; binary.chmod(0o755)
-    link = Path(context["destdir"]) / "bin/bash"; link.parent.mkdir(exist_ok=True); link.symlink_to("../usr/bin/bash")
+    subprocess.run(["make", "install", f"DESTDIR={destination}"], cwd=work, env=env, check=True)
+    (destination / "usr/bin/bash").chmod(0o755)
+    (destination / "bin").mkdir(exist_ok=True)
+    (destination / "bin/bash").symlink_to("../usr/bin/bash")
     return 0
-if __name__ == "__main__": raise SystemExit(main())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -52,8 +52,10 @@ def main() -> int:
     parser.add_argument("--context", required=True, type=Path)
     args = parser.parse_args()
     context = json.loads(args.context.read_text(encoding="utf-8"))
-    copy_skeleton(Path(context["user_root"]) / "rootfs/base",
-                  Path(context["destdir"]))
+    root, destination = Path(context["user_root"]), Path(context["destdir"])
+    copy_skeleton(root / "rootfs/base", destination)
+    # The memory root and disk init must agree on operator and rescue semantics.
+    shutil.copytree(root / "initramfs/lib/wateros", destination / "lib/wateros")
     return 0
 
 

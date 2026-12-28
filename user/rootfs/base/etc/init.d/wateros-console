@@ -1,0 +1,6 @@
+#!/bin/sh
+# BusyBox init keeps PID 1 and reaps children in all modes.
+case "$WATEROS_MODE" in
+    shell|run) exec /bin/sh /lib/wateros/dispatch.sh ;;
+    *) exec /sbin/getty -L ttyS0 115200 vt100 ;;
+esac

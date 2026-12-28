@@ -1,0 +1,9 @@
+[package]
+name = "ca-certificates"
+version = "2026-11-05"
+architectures = ["rv", "la"]
+default = false
+dependencies = []
+build = "build.py"
+install_prefix = "/"
+inputs = ["tools/download.py"]

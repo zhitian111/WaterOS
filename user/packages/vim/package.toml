@@ -7,5 +7,6 @@ default = true
 dependencies = ["base-layout", "busybox"]
 build = "build.py"
 install_prefix = "/usr"
-allow_overwrite = []
-inputs = []
+# Vim installs its standalone xxd at the path used by the BusyBox applet link.
+allow_overwrite = ["/usr/bin/xxd"]
+inputs = ["tools/download.py"]

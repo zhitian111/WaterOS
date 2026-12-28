@@ -343,6 +343,13 @@ def _validate_image(image: Path, block_size: int, inode_size: int) -> None:
             raise ImageError(f"{path} is not owned by root:root")
 
 
+def _check_geometry(block_size: int, inode_size: int) -> None:
+    if block_size not in (1024, 2048, 4096):
+        raise ImageError("block size must be 1024, 2048 or 4096")
+    if inode_size not in (128, 256, 512):
+        raise ImageError("inode size must be 128, 256 or 512")
+
+
 def auto_image_size_mb(staging: Path, block_size: int, inode_size: int) -> int:
     """Choose a rootfs size from the files that will be copied into it.
 
@@ -351,6 +358,7 @@ def auto_image_size_mb(staging: Path, block_size: int, inode_size: int) -> int:
     rounded up to the next power-of-two MiB tier (16, 32, 64, ...), keeping
     generated images predictable and avoiding a late ``mke2fs`` ENOSPC.
     """
+    _check_geometry(block_size, inode_size)
     payload = 0
     entries = 0
     for path in staging.rglob("*"):
@@ -364,13 +372,19 @@ def auto_image_size_mb(staging: Path, block_size: int, inode_size: int) -> int:
             link_size = stat.st_size
             if link_size > 60:
                 payload += ((link_size + block_size - 1) // block_size) * block_size
-    payload += entries * inode_size
-    margin = max(8 * 1024 * 1024, payload // 10)
-    required = max(16 * 1024 * 1024, payload + margin)
-    size = 16 * 1024 * 1024
-    while size < required:
+    # mke2fs reserves space for unused inodes too. Its small-filesystem
+    # profile can allocate one per 4 KiB and a 128 MiB image has a 16 MiB
+    # journal. Budget these before deciding how much space is left for files.
+    mib = 1024 * 1024
+    margin = max(8 * mib, payload // 10)
+    size = 16 * mib
+    while True:
+        inode_table = (size // 4096) * inode_size
+        journal = max(4 * mib, size // 8)
+        if (payload + margin + inode_table + journal <= size
+                and (entries + 16) * 16384 <= size):
+            return size // mib
         size *= 2
-    return size // (1024 * 1024)
 
 
 def resolve_image_size(staging: Path, image_size_mb: int | None,
@@ -390,10 +404,7 @@ def create_image(staging: Path, output: Path, arch: str,
     image_size_mb = resolve_image_size(staging, image_size_mb, block_size, inode_size)
     if image_size_mb < 16:
         raise ImageError("image size must be at least 16 MiB")
-    if block_size not in (1024, 2048, 4096):
-        raise ImageError("block size must be 1024, 2048 or 4096")
-    if inode_size not in (128, 256, 512):
-        raise ImageError("inode size must be 128, 256 or 512")
+    _check_geometry(block_size, inode_size)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + ".tmp")
     if temporary.exists():

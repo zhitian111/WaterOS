@@ -8,4 +8,4 @@ dependencies = ["base-layout", "busybox"]
 build = "build.py"
 install_prefix = "/usr"
 allow_overwrite = []
-inputs = []
+inputs = ["tools/download.py"]

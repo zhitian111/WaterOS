@@ -3,7 +3,11 @@
 mount_virtual_filesystems || return 1
 mount_root || return 1
 
-if [ "$WATEROS_ROOT" = disk ] && [ "$WATEROS_MODE" = auto ]; then
+# The WaterOS disk init also understands operator requests. A real root
+# switch keeps /dev and script paths visible in the guest namespace.
+if [ "$WATEROS_ROOT" = disk ] &&
+   { [ "$WATEROS_MODE" = auto ] || [ -f /newroot/etc/init.d/wateros-console ]; }; then
+    export WATEROS_ROOT=system WATEROS_DEVICE
     echo "[init] switching root to $WATEROS_DEVICE"
     exec /sbin/switch_root /newroot /sbin/init
 fi

@@ -1,0 +1,5 @@
+# 用于本地运行比赛盘。正式双架构交付始终走根 make all。
+[boot]
+mode = "auto"
+disk = "contest"
+profile = "final"

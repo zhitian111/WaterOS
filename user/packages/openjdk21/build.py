@@ -11,12 +11,13 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
-import urllib.error
-import urllib.request
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.download import Source, prepare_sources, sha256
+from tools.packaging_core.toolchain import target_library
 
 ALPINE_RELEASE = "v3.22"
 ALPINE_BASE = f"https://dl-cdn.alpinelinux.org/alpine/{ALPINE_RELEASE}"
@@ -30,26 +31,23 @@ ZLIB_URL = f"https://github.com/madler/zlib/releases/download/v1.3.2/{ZLIB_FILEN
 ZLIB_SHA256 = "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
 
 
-@dataclass(frozen=True)
-class Archive:
-    repository: str
-    filename: str
-    sha256: str
-
-    @property
-    def url(self) -> str:
-        return f"{ALPINE_BASE}/{self.repository}/riscv64/{self.filename}"
+LOONGARCH_SOURCES = {
+    "jdk": Source(LOONGSON_JDK_FILENAME, LOONGSON_JDK_URL, LOONGSON_JDK_SHA256),
+    "zlib": Source(ZLIB_FILENAME, ZLIB_URL, ZLIB_SHA256),
+}
 
 
-ARCHIVES = (
-    Archive("community", "openjdk21-jre-headless-21.0.11_p10-r0.apk",
+def alpine(repository: str, filename: str, digest: str) -> Source:
+    return Source(filename, f"{ALPINE_BASE}/{repository}/riscv64/{filename}", digest)
+
+
+RISCV_ARCHIVES = (
+    alpine("community", "openjdk21-jre-headless-21.0.11_p10-r0.apk",
             "41e1a3a1234c6cf5014d46288ed0d3c0b475e162d1384e42018eb13fbf47726c"),
-    Archive("main", "musl-1.2.5-r12.apk",
-            "6814d9cbaad929d14181ef4fbd1d65c7749df43746269b9bdb75551ba32a79db"),
-    Archive("main", "zlib-1.3.2-r0.apk",
-            "9a2761a457312f4aa1312c94d3ca8789c2f1dd51d34d992e400851c8181a6887"),
-    Archive("main", "ca-certificates-bundle-20260611-r0.apk",
-            "537dcb625ede1cb81e751dd92552b2715a35fdd72cdb43a965a055f14900d529"),
+    alpine("main", "musl-1.2.5-r13.apk",
+            "27760752b676b78f1edca22b7d933515ea9ed3596bb7378da8d2bb81c873a3e6"),
+    alpine("main", "zlib-1.4-r0.apk",
+            "56f35f130e09d26f40b8224947b5e0cef1d2ace090311e23bbcd0e5833bc2e17"),
 )
 
 JAVA_CACERTS_SHA256 = "d8688143c6107456a13d959ae23c9f375ee2b743c8bb5f59be77d9b5ac956173"
@@ -85,43 +83,6 @@ GLIBC_RUNTIME_LIBRARIES = (
     "libpthread.so.0", "libresolv.so.2", "librt.so.1", "libnss_dns.so.2",
     "libnss_files.so.2", "libgcc_s.so.1",
 )
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def download_url(url: str, sha256: str, destination: Path) -> None:
-    if destination.is_file() and sha256_file(destination) == sha256:
-        print(f"[openjdk21] cache hit: {destination.name}", flush=True)
-        return
-    destination.unlink(missing_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".part")
-    temporary.unlink(missing_ok=True)
-    print(f"[openjdk21] download: {url}", flush=True)
-    request = urllib.request.Request(url,
-                                     headers={"User-Agent": "WaterOS-userland/1"})
-    try:
-        with urllib.request.urlopen(request) as response, temporary.open("wb") as output:
-            shutil.copyfileobj(response, output, 1024 * 1024)
-        actual = sha256_file(temporary)
-        if actual != sha256:
-            raise RuntimeError(
-                f"checksum mismatch for {destination.name}: "
-                f"expected {sha256}, got {actual}"
-            )
-        os.replace(temporary, destination)
-    except (OSError, urllib.error.URLError):
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def download(archive: Archive, destination: Path) -> None:
-    download_url(archive.url, archive.sha256, destination)
 
 
 def safe_member_path(name: str) -> Path:
@@ -179,31 +140,6 @@ def extract_payload(archive: Path, destination: Path) -> None:
                 raise RuntimeError(f"unsupported APK member type: {relative}")
 
 
-def extract_tar_tree(archive: Path, destination: Path) -> None:
-    """Extract a regular tar tree while rejecting paths outside DESTDIR."""
-    with tarfile.open(archive, "r:gz") as bundle:
-        for member in bundle.getmembers():
-            relative = safe_member_path(member.name)
-            target = ensure_real_parent(destination, relative)
-            mode = member.mode & 0o7777
-            if member.isdir():
-                target.mkdir(exist_ok=True)
-                target.chmod(mode)
-            elif member.isfile():
-                source = bundle.extractfile(member)
-                if source is None:
-                    raise RuntimeError(f"cannot read tar member: {relative}")
-                with source, target.open("wb") as output:
-                    shutil.copyfileobj(source, output, 1024 * 1024)
-                target.chmod(mode)
-            elif member.issym():
-                if target.exists() or target.is_symlink():
-                    target.unlink()
-                target.symlink_to(member.linkname)
-            else:
-                raise RuntimeError(f"unsupported tar member type: {relative}")
-
-
 def copy_required(source: Path, target: Path) -> None:
     if not source.exists() and not source.is_symlink():
         raise RuntimeError(f"required runtime file is missing: {source}")
@@ -214,18 +150,13 @@ def copy_required(source: Path, target: Path) -> None:
         shutil.copy2(source, target, follow_symlinks=True)
 
 
-def build_loongarch_zlib(archive: Path, context: dict, destination: Path) -> None:
-    source = Path(context["work_dir"]) / "zlib"
-    source.mkdir(parents=True, exist_ok=True)
-    extract_tar_tree(archive, source)
-    entries = [entry for entry in source.iterdir() if entry.is_dir()]
-    if len(entries) != 1:
-        raise RuntimeError("zlib archive must contain one top-level directory")
-    build = entries[0]
+def build_loongarch_zlib(build: Path, context: dict, destination: Path) -> None:
     environment = os.environ.copy()
     cross = context["cross_compile"]
+    # zlib derives both static and shared flags from CFLAGS, defaulting to -O3.
     environment.update(CHOST="loongarch64-linux-gnu", CC=f"{cross}gcc",
-                       AR=f"{cross}ar", RANLIB=f"{cross}ranlib")
+                       AR=f"{cross}ar", RANLIB=f"{cross}ranlib",
+                       CFLAGS=" ".join(["-O3", *context["cflags"]]))
     subprocess.run(["./configure", "--prefix=/usr"], cwd=build,
                    env=environment, check=True)
     subprocess.run(["make", f"-j{context['jobs']}"], cwd=build,
@@ -238,22 +169,27 @@ def install_loongarch_glibc(context: dict, destination: Path) -> None:
     compiler = f"{context['cross_compile']}gcc"
     sysroot = Path(subprocess.run([compiler, "-print-sysroot"], check=True,
                                   text=True, capture_output=True).stdout.strip())
+    # Managed Debian sysroots can keep libraries outside GCC’s regular multilib search.
     target_lib = sysroot / "usr/loongarch64-linux-gnu/lib"
     for name in GLIBC_RUNTIME_LIBRARIES:
-        copy_required(target_lib / name, destination / "lib" / name)
-    lib64 = destination / "lib64"
-    lib64.mkdir(parents=True, exist_ok=True)
-    (lib64 / "ld-linux-loongarch-lp64d.so.1").symlink_to(
-        "../lib/ld-linux-loongarch-lp64d.so.1"
-    )
+        source = target_library(context, name, target_lib / name)
+        copy_required(source, destination / "lib" / name)
     (destination / "lib/ld.so.1").symlink_to("ld-linux-loongarch-lp64d.so.1")
 
 
-def install_loongarch_jdk(archive: Path, context: dict, destination: Path) -> None:
-    extracted = Path(context["work_dir"]) / "loongson-jdk"
-    extracted.mkdir(parents=True, exist_ok=True)
-    extract_tar_tree(archive, extracted)
-    source = extracted / "jdk-21.0.11"
+def link_loongarch_runtime(destination: Path) -> None:
+    """Expose the same files to Debian and Arch Linux LoongArch loaders."""
+    # The JDK requests its interpreter in /lib64. Arch's loader searches only
+    # /usr/lib64 without ld.so.cache. Keep aliases local to this package.
+    libraries = [destination / "lib" / name for name in GLIBC_RUNTIME_LIBRARIES]
+    libraries.append(destination / "usr/lib/libz.so.1")
+    for directory in (destination / "lib64", destination / "usr/lib64"):
+        directory.mkdir(parents=True, exist_ok=True)
+        for source in libraries:
+            (directory / source.name).symlink_to(os.path.relpath(source, directory))
+
+
+def install_loongarch_jdk(source: Path, destination: Path) -> None:
     target = destination / "usr/lib/jvm/java-21-openjdk"
     target.mkdir(parents=True, exist_ok=True)
     copy_required(source / "release", target / "release")
@@ -291,7 +227,7 @@ def install_test_classes(package: Path, destination: Path) -> None:
 
 def install_java_truststore(package: Path, destination: Path) -> None:
     source = package / "assets/cacerts"
-    actual = sha256_file(source)
+    actual = sha256(source)
     if actual != JAVA_CACERTS_SHA256:
         raise RuntimeError(
             f"Java truststore checksum mismatch: expected {JAVA_CACERTS_SHA256}, got {actual}"
@@ -334,23 +270,16 @@ def main() -> int:
     package = Path(context["package_dir"])
     destination = Path(context["destdir"])
     downloads = Path(context["user_root"]) / "build/downloads/openjdk21"
-    downloads.mkdir(parents=True, exist_ok=True)
     if context["arch"] == "rv":
-        for archive in ARCHIVES:
-            local = downloads / archive.filename
-            download(archive, local)
-            extract_payload(local, destination)
+        archives = [source.fetch(downloads) for source in RISCV_ARCHIVES]
+        for archive in archives:
+            extract_payload(archive, destination)
     else:
-        jdk = downloads / LOONGSON_JDK_FILENAME
-        zlib = downloads / ZLIB_FILENAME
-        ca_bundle = downloads / ARCHIVES[-1].filename
-        download_url(LOONGSON_JDK_URL, LOONGSON_JDK_SHA256, jdk)
-        download_url(ZLIB_URL, ZLIB_SHA256, zlib)
-        download(ARCHIVES[-1], ca_bundle)
-        extract_payload(ca_bundle, destination)
-        install_loongarch_jdk(jdk, context, destination)
+        trees = prepare_sources(context, downloads, LOONGARCH_SOURCES)
+        install_loongarch_jdk(trees["jdk"], destination)
         install_loongarch_glibc(context, destination)
-        build_loongarch_zlib(zlib, context, destination)
+        build_loongarch_zlib(trees["zlib"], context, destination)
+        link_loongarch_runtime(destination)
 
     jvm_root = destination / "usr/lib/jvm"
     default_jvm = jvm_root / "default-jvm"
@@ -413,8 +342,6 @@ def main() -> int:
             or os.readlink(cacerts_link) != "/etc/ssl/certs/java/cacerts"
             or not (destination / "etc/ssl/certs/java/cacerts").is_file()):
         raise RuntimeError("OpenJDK default Java truststore is unavailable")
-    if not (destination / "etc/ssl/certs/ca-certificates.crt").is_file():
-        raise RuntimeError("system CA certificate bundle is unavailable")
     return 0
 
 

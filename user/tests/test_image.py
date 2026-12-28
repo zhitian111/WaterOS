@@ -89,6 +89,17 @@ class Ext4IntegrationTests(unittest.TestCase):
             self.assertGreaterEqual(size, 32)
             self.assertEqual(size & (size - 1), 0)
 
+    def test_auto_size_budgets_unused_inodes_and_journal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            staging = Path(temporary)
+            # The LA developer image fills a 128 MiB filesystem before all
+            # its 113 MiB of userspace can be installed.
+            with (staging / "payload").open("wb") as stream:
+                stream.truncate(113 * 1024 * 1024)
+            self.assertEqual(image.auto_image_size_mb(staging, 4096, 256), 256)
+            with self.assertRaises(image.ImageError):
+                image.auto_image_size_mb(staging, 4096, 4096)
+
     def test_disk_image_appends_raw_filesystem_partition(self) -> None:
         if shutil.which("sfdisk") is None:
             self.skipTest("sfdisk is required")

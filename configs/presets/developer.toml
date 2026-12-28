@@ -1,0 +1,5 @@
+[user]
+packages = ["base-layout", "busybox", "bash", "vim", "git"]
+
+[boot]
+mode = "shell"

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,11 +37,12 @@ def validate_static(binary: Path, readelf: str, machine: str) -> None:
         raise RuntimeError(f"{binary.name} is not statically linked")
 
 
-def is_arch_linux() -> bool:
-    try:
-        return "ID=arch" in Path("/etc/os-release").read_text(encoding="utf-8")
-    except OSError:
-        return False
+def export_client(src: Path, export: Path) -> None:
+    """Expose only the patched client ABI, separate from the guest filesystem."""
+    for name in ("include/nano-X.h", "include/mwtypes.h", "lib/libnano-X.a"):
+        target = export / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / name, target)
 
 
 def main() -> int:
@@ -64,19 +66,22 @@ def main() -> int:
     cross = context["cross_compile"]
     # Microwindows' Makefile.rules clears config-file LDFLAGS, therefore the
     # static-link requirement must be a make command-line assignment.
-    nano_extra = "-DWATEROS_NANOX=1"
-    if (context["arch"] == "rv" and is_arch_linux() and
-            Path("/usr/riscv64-linux-gnu/include/linux/fb.h").is_file()):
-        nano_extra += " -isystem /usr/riscv64-linux-gnu/include"
+    nano_extra = ["-DWATEROS_NANOX=1", *context["cflags"]]
+    # Arch 分装的 RV musl 工具链可能缺 Linux UAPI。优先使用编译器自己的
+    # sysroot，避免本机安装的 glibc 头文件覆盖 Buildroot 的 musl 头文件。
+    linux_headers = Path("/usr/riscv64-linux-gnu/include")
+    if context["arch"] == "rv" and (linux_headers / "linux/fb.h").is_file():
+        nano_extra.extend(["-idirafter", str(linux_headers)])
     command = ["make", f"-j{context['jobs']}", "ARCH=LINUX-NATIVE",
                f"NATIVETOOLSPREFIX={cross}",
-               "LDFLAGS=-static", f"EXTRAFLAGS={nano_extra}"]
+               "LDFLAGS=-static", f"EXTRAFLAGS={shlex.join(nano_extra)}"]
     # The top-level `default` target appends an empty `LIBNAME` as `/lib/` in
     # this upstream snapshot, which GNU make treats as an unbuildable target.
     # Build its meaningful prerequisites explicitly: output directories plus
     # the core/server subdirectories. This keeps the vendor source untouched.
     run([*command, str(src / "bin"), str(src / "lib"), "subdirs"], cwd=src, env=env)
     run([*command, "-C", "demos/nanox", "all"], cwd=src, env=env)
+    export_client(src, Path(context["export_dir"]))
 
     # contrib/doom 使用的是较老的 C89 风格源码，不能跟随现代 GCC 默认的
     # gnu17 方言。RISC-V 的 musl 头文件不声明历史 BSD 宏
