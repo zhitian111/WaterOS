@@ -22,37 +22,41 @@ package，将其组合成 rootfs staging，然后生成可由 QEMU 直接挂载�
 
 ## 最快用法
 
-以下命令均在仓库的 `user/` 目录执行：
+在仓库根目录用 [wos](../docs/tools/wos.md) 选择板型和预设。输出位置见命令打印的构建计划。
+
+```bash
+./wos build image --board qemu-rv --preset desktop
+./wos build disk --board la2k --preset minimal
+```
+
+只开发用户包时，仍可在 `user/` 目录使用 Make。首次构建可从最小镜像开始。
 
 ```bash
 cd /path/to/WaterOS/user
 
-# 首次使用：安装目标架构的本地交叉工具链
+# 首次使用时安装目标架构的本地交叉工具链，已有工具链可直接运行 make doctor
 make setup ARCH=rv
-# 或：make setup ARCH=la
+# 或 make setup ARCH=la
 
 # Arch Linux：安装 riscv64-gnu-toolchain-musl-bin 后可直接构建；
 # 构建器会自动配对它的 musl GCC 与 GNU binutils。
 # LoongArch 安装 loongarch64-linux-gnu-gcc-libc 后同样可直接构建。
 
-# 构建当前架构支持的全部 package，并生成 EXT4 镜像
-make image ARCH=rv
-# 跳过 mGBA；依赖 mGBA 的 waterfm 也会自动跳过
-make image ARCH=rv SKIP_PACKAGE=mgba
-# 构建指定的Package组合
-make image ARCH=rv PACKAGE=graphics
-# 启动
+make image ARCH=rv PACKAGE=minimal
 cd ../os
-make shell ARCH=rv PROFILE=pre \
-  SDCARD=../user/build/images/wateros-rv.ext4
+make shell ARCH=rv PROFILE=pre SDCARD=../user/build/images/wateros-rv.ext4
 ```
 
-部分模块构建需要更新子模块
+`make image` 默认选择 `PACKAGE=all`。其中只有 mGBA 依赖
+[`user/vendor/mgba`](../.gitmodules) 子模块，可在仓库根目录初始化。
+若只需桌面和文件管理器，选择 `PACKAGE=desktop` 即可。默认组合也可用
+`SKIP_PACKAGE=mgba` 跳过模拟器并保留 WaterFM。
 
 ```bash
 git submodule update --init --recursive user/vendor/mgba
 ```
 
+以下 Make 命令和产物路径均以 `user/` 为基准，另行注明的除外。
 默认产物为：
 
 ```text
@@ -70,7 +74,10 @@ build/images/wateros-rv.ext4.sha256
 物理板需要带分区表的整盘镜像时，使用 `make image DISK=1` 或 `make disk`，会在同一目录
 额外产出 `wateros-<arch>.img`（GPT 默认；可用 `PARTITION_TABLE=mbr` 切换）。该镜像
 由 `user/tools/root_image.py` 构建并校验（分区表 + `e2fsck -fn`），
-rootfs 分区内容与 staging 树一致；raw `.ext4` 仍保留供 QEMU 使用。
+rootfs 分区内容与 staging 树一致，裸 `.ext4` 仍保留供 QEMU 使用。
+即使传入 `make disk OUTPUT=board.img`，构建器也会把裸文件系统写入 `board.ext4`，
+把整盘写入 `board.img`。`board.ext4.sha256` 和 `board.ext4.manifest.json` 仅描述裸文件系统。
+旧版本若留下 `board.img.sha256`，请勿用它校验整盘。
 
 需要把已有的无分区文件系统一起写入整盘时，使用 `FILESYSTEM_IMAGES` 指定逗号分隔的
 镜像路径，使用 `FILESYSTEM_TYPES` 按相同顺序指定分区类型。例如：
@@ -89,43 +96,53 @@ make disk ARCH=la PACKAGE=minimal IMAGE_SIZE_MB=64 \
 P1/P2/P3/P4 启动布局保持不变，附加镜像从 P5 开始；该组合应使用 GPT，因为 VF2 的
 MBR 布局已经占满 4 个主分区。
 
-VisionFive 2 需要传 `BOOT_DIR`（任务 14 的 `jh7110_bootdir` 素材目录，含
+VisionFive 2 需要传 `BOOT_DIR`（由内核的 `jh7110_bootdir` 生成，含
 uImage、`extlinux/extlinux.conf`、`uEnv.txt`、可选 DTB）：此时整盘镜像采用
 官方镜像同款分区编号（P1/P2 固件占位、P3 FAT 启动分区、P4 ext4 rootfs），
 出厂 U-Boot 的 `bootpart=3`/`rootpart=4` 默认值无需改动即可自动启动。
-`BOOT_SIZE_MB` 控制 P3 容量，默认 64。
+`BOOT_SIZE_MB` 控制 P3 容量，默认 64 MiB。仓库根目录的
+`make -C os vf2_img_latest` 先准备启动目录，再调用用户态的 `vf2_disk_latest`。
+每次调用都会重新组盘，反映包选择、启动配置和附加文件系统的变化，未变的包复用构建缓存。
+龙芯 2K1000 使用 `BOOT_LAYOUT=boot-root`，P1 为 FAT 启动分区，P2 为 EXT4 根文件系统。
 
 ## Make 参数
 
-运行 `make help` 可以查看当前入口和默认值。
+运行 `make help` 可以查看当前入口和默认值。`python3 tools/userland.py presets` 从共享清单
+列出包组合。整盘文件在新镜像通过校验后才替换，重新组盘失败时保留上一次的 `.img`。
+裸 EXT4 和整盘分别发布，失败时请按构建日志核实版本。
 
 
 | 参数            | 默认值                             | 作用                              |
 | ----------------- | ------------------------------------ | ----------------------------------- |
 | `ARCH`          | `rv`                               | 目标架构，可选`rv`、`la`          |
 | `PACKAGE`       | `all`                              | 要组合的 package 预设或自定义列表 |
+| `SKIP_PACKAGE`  | 空 | 逗号分隔的排除项，同时跳过必须依赖它们的包 |
 | `IMAGE_SIZE_MB` | `auto`                             | EXT4 镜像容量，单位 MiB；默认按所选 package 内容自动计算 |
 | `DISK`          | `0`                                | 置 `1` 额外产出带分区表的整盘镜像 `.img` |
 | `PARTITION_TABLE`| `gpt`                             | 整盘镜像分区表：`gpt` 或 `mbr`     |
 | `DISK_SIZE_MB`  | 空（无附加镜像时沿用 `IMAGE_SIZE_MB`） | 整盘镜像容量，单位 MiB             |
 | `FILESYSTEM_IMAGES` | 空                           | 逗号分隔的无分区文件系统镜像，依次写入 P2、P3… |
 | `FILESYSTEM_TYPES`  | 空                           | 与 `FILESYSTEM_IMAGES` 对应的分区类型列表 |
-| `BOOT_DIR`      | 空                                | 传入后启用 VisionFive 2 布局：P3 FAT 启动分区内容（P4 rootfs） |
-| `BOOT_SIZE_MB`  | `64`                              | VisionFive 2 P3 启动分区容量，单位 MiB |
+| `BOOT_DIR`      | 空                                | 整盘镜像的 FAT 启动分区素材目录 |
+| `BOOT_LAYOUT`   | `vf2` | 有启动分区时选 `vf2` 或 `boot-root` |
+| `BOOT_SIZE_MB`  | `64`                              | FAT 启动分区容量，单位 MiB |
 | `BLOCK_SIZE`    | `4096`                             | EXT4 块大小                       |
 | `INODE_SIZE`    | `256`                              | EXT4 inode 大小                   |
 | `JOBS`          | 宿主 CPU 数                        | 并行编译任务数                    |
 | `OUTPUT`        | `image` 默认 `build/images/wateros-<arch>.ext4`，`initramfs` 默认 `build/images/initramfs-<arch>.cpio` | 自定义输出路径 |
 | `BASE_IMAGE`    | 无                                 | `overlay` 使用的基础镜像          |
 
-`PACKAGE` 提供以下预设：
+Make 和 wos 共用[预设目录](../configs/presets/)。`PACKAGE` 收到单个名称时优先匹配真实包，
+否则读取同名 TOML 的 `[user].packages` 数组。预设只展开一次。逗号分隔的列表直接填写包名。
+`PACKAGE=all` 单独按包元数据展开。
 
 | 选项 | 实际内容 | 适用场景 |
 | --- | --- | --- |
-| `all` | 当前架构支持的全部 package | 默认完整用户空间 |
+| `all` | 当前架构默认启用的包及其依赖 | 默认完整用户空间 |
 | `minimal` | `base-layout,busybox` | 最小静态 shell/rootfs |
 | `operator` | minimal + `operator-tools` | shell 与现场诊断工具 |
 | `graphics` | `microwindows` 及其依赖 | 双架构 Nano-X、演示程序与 Doom |
+| `desktop` | `microwindows,waterfm` 及其依赖 | Nano-X 桌面与文件管理器 |
 | `jvm` | `openjdk21` 及其依赖 | 双架构 OpenJDK 21 headless 运行时 |
 | `minecraft` | `minecraft-server` 及其依赖 | Minecraft Java 服务端与 OpenJDK 21 |
 | `developer` | bash、Vim tiny、Git（HTTPS）及基础依赖 | 现场开发与代码拉取 |
@@ -324,9 +341,10 @@ ls -l /dev/ptmx /dev/pts
 `nxterm` 内默认执行 `/bin/sh`，支持多个独立窗口、canonical/raw 模式、`poll/select`、
 Ctrl-C、Ctrl-Z 和 shell 作业控制。
 
-默认完整镜像还会在 `nxlaunch` 提供 `Files` 按钮，用于启动 `/usr/bin/waterfm`。
-`waterfm` 会被 `PACKAGE=all` 或 `PACKAGE=waterfm` 选中；精简的 `PACKAGE=graphics`
-只包含 Nano-X、Doom 和终端，不包含文件管理器，此时 `Files` 按钮会自动隐藏。
+`PACKAGE=graphics` 提供 Nano-X、演示程序、Doom 和终端。`PACKAGE=desktop` 或
+`PACKAGE=waterfm` 还提供 `Files` 按钮和文件管理器。WaterFM 仅在打开 `.gba` 文件时
+才使用模拟器，未安装时会提示安装 mGBA。要同时安装两个应用，可在初始化子模块后执行
+`make image ARCH=rv PACKAGE=waterfm,mgba JOBS=4`。LoongArch 使用 `ARCH=la`。
 
 可以在 `nxlaunch` 中点击 Doom，也可以从串口启动：
 
@@ -423,11 +441,14 @@ make setup ARCH=la
 ```
 
 工具链分别安装到 `build/toolchains/rv/`、`build/toolchains/la/`，后续构建会自动发现。
-`setup` 是显式联网步骤，不会运行 `sudo`；`build` 和 `image` 本身不会下载依赖。
+`setup` 会下载工具链，不会运行 `sudo`。部分 package 在 `build` 或 `image` 阶段下载源码或运行库，并缓存于 `build/downloads/`。
 
 - RV 下载并校验仓库锁定的 Bootlin 静态 musl 工具链归档；
 - LA 在 Debian/Ubuntu 上通过 `apt-get download` 下载交叉编译器 deb，再解包到
-  `user/build`，不会安装宿主软件包。LA 产物静态链接 glibc，镜像仍不需要动态加载器。
+  `user/build`，不会安装宿主软件包。BusyBox 静态链接 glibc，OpenJDK 等动态程序自行提供对应运行库。
+
+`WATEROS_USER_CFLAGS` 按 shell 参数拆分，追加到架构的 `cflags`，传给工具链探针和各包的构建上下文。
+例如 2K1000 构建会附加 `-mstrict-align`，与默认 LoongArch 包使用不同缓存键。
 
 已经持有仓库锁定的工具链归档时可以离线安装：
 
@@ -453,8 +474,8 @@ LA_CROSS_COMPILE=/opt/la/bin/loongarch64-linux-gnu- \
 - GNU Make、patch；
 - e2fsprogs 提供的 `mke2fs`、`debugfs`、`e2fsck`、`dumpe2fs`。
 
-非 Debian/Ubuntu 宿主无法使用 LA 的 deb 解包后端，此时需自行提供带静态 libc 的
-LoongArch 工具链并设置 `LA_CROSS_COMPILE`。
+Arch Linux 的系统工具链可自动探测。其他无法使用 LA 的 deb 解包后端的宿主，
+可自行提供带静态 libc 的 LoongArch 工具链并设置 `LA_CROSS_COMPILE`。
 
 ### macOS 与 Docker Desktop
 
@@ -472,7 +493,7 @@ docker run --rm --platform linux/amd64 \
       --no-install-recommends build-essential e2fsprogs make patch \
       ca-certificates xz-utils file
     make setup ARCH=rv
-    make image ARCH=rv JOBS=2
+    make image ARCH=rv PACKAGE=base-layout,busybox JOBS=2
   '
 ```
 
@@ -481,64 +502,113 @@ docker run --rm --platform linux/amd64 \
 
 ## Package 模型
 
-每个 package 位于独立目录：
+每个包在 `packages/<name>/` 中提供 `package.toml` 和构建脚本，按需添加配置、补丁、脚本和资源。
+[入口工具](tools/userland.py) 负责组装构建计划。[依赖解析](tools/packaging_core/dependencies.py)、
+[工具链探测](tools/packaging_core/toolchain.py)、[构建缓存](tools/packaging_core/cache.py)
+和[安装清单](tools/packaging_core/install.py) 分别维护各自的规则。
 
-```text
-packages/<name>/
-├── package.toml
-├── build.py
-├── config/
-├── patches/
-└── scripts/
+### 声明依赖
+
+以 [WaterFM 的包描述](packages/waterfm/package.toml) 为例，下面三项都属于 `[package]`。
+
+| 字段 | 示例 | 在构建与安装中的作用 |
+| --- | --- | --- |
+| `dependencies` | `["microwindows"]` | 运行时需要 Nano-X，合并根文件系统时先安装它。 |
+| `build_dependencies` | `["microwindows"]` | 编译需要 Nano-X 的头文件和静态库。单独声明构建依赖不会安装该包。 |
+| `optional_dependencies` | `["mgba"]` | 记录可选集成。不会自动选择该包，也不会因其被排除而移除当前包。 |
+
+必需依赖按架构检查、去重并检测循环。`SKIP_PACKAGE` 沿必需依赖级联排除。
+`default = false` 会让包退出 `all` 的顶层选择，仍可显式选择或被其他包依赖。
+例如 Git、Pacman 和 OpenJDK 共享 `ca-certificates`。
+
+`plan_packages` 默认只读元数据，可在子模块和交叉编译器尚未准备时检查两个顺序。
+
+```bash
+python3 -B - <<'PYTHON'
+from tools import userland
+plan = userland.plan_packages(("waterfm",), "rv")
+print("build", [pkg.name for pkg in plan.build_order])
+print("install", [pkg.name for pkg in plan.install_order])
+PYTHON
 ```
 
-目录只需包含实际用到的子项。`package.toml` 声明：
+### 构建脚本与缓存
 
-- 名称与版本；
-- 支持架构；
-- package 依赖；
-- vendored 源码位置；
-- 构建入口；
-- 安装前缀和允许覆盖的路径。
+1. 构建器根据架构及编译参数、工具链版本、包目录、`source`、`inputs` 和直接构建依赖的缓存键选择产物。
+   修改 Nano-X 补丁会使两个客户端的缓存失效。仅更新运行依赖的源码时，消费者仍可复用缓存。
+2. 包脚本通过 `--context` 读取 JSON。用 `work_dir` 编译，把客体文件装入 `destdir`。
+   向其他包提供的编译期文件写到 `export_dir`，消费者通过 `context["build_dependencies"][包名]`
+   只读访问。[Microwindows](packages/microwindows/build.py) 只需编译一次，即可向两个客户端
+   导出头文件和 `lib/libnano-X.a`。这些文件留在宿主缓存中。
+3. 合并时只读取安装列表中的 `destdir`。同路径冲突默认报错。内容相同的普通文件可共享，
+   `allow_overwrite` 声明允许替换的路径，`preserve_existing` 声明优先保留已有文件的路径。
+   客体的 `/var/lib/wateros/packages.json` 记录安装包和输入输出摘要。
 
-构建器会：
+内核 initramfs 和磁盘镜像共用 `build/packages/<架构>/<包名>/` 下的包缓存。
+构建器持有该目录的 `.build.lock` 时复查完成标记及导出摘要。导出目录缺文件会重新构建，
+切换到新版缓存键后的第一次构建也会重新编译。
 
-1. 解析依赖、拓扑排序并拒绝依赖环；
-2. 根据架构、工具链、源码、patch 和配置计算缓存键；
-3. 按架构和包名加文件锁，在锁内复查完成标记，已有结果可直接复用；
-4. 未命中时将源码复制到 `build/work`，按文件名顺序应用 `patches/*.patch`；
-5. 运行 package 的 `build.py`，安装到独立 `DESTDIR`，成功后发布完成标记；
-6. 合并 package 输出，同一路径冲突默认报错；
-7. 写入 `/var/lib/wateros/packages.json` 和宿主侧 manifest。
+默认合并到 `build/staging/<架构>/rootfs`，清单写入 `build/manifests/wateros-<架构>.json`。
+同架构并行组装不同镜像时，让每次调用使用独立的 `WATEROS_USER_BUILD_ID` 与 `OUTPUT`。
+设定 ID 后，合并目录变为 `build/staging/<架构>/<ID>/rootfs`，清单名变为
+`wateros-<架构>-<ID>.json`。ID 使用单个目录名，保留 `rootfs` 给默认构建。
+工具链安装、清理缓存和写入同一目标要与其他构建错开。
 
-内核的 initramfs 和镜像构建共用这套缓存。锁文件位于 `build/packages/<架构>/<包名>/.build.lock`，
-与可删除的缓存键目录分开。锁只保护单包构建，清理和写入同一个镜像仍需与构建错开。
+### 来源与离线验证
 
-新增用户程序时只需增加 package。只要它在 `package.toml` 中声明支持目标架构且未设置
-`default = false`，默认的 `PACKAGE=all` 就会自动发现，无需修改镜像生成器或新增组合
-配置文件。大体积或需要显式许可确认的 package 可设为非默认，并通过名称或预设选择。
+- 仓内源码用 `source` 指向相对 `user/` 的路径。构建器复制工作树到 `build/work/`，
+  再按文件名顺序应用包目录的 `patches/*.patch`。包目录和源码树之外的输入列在 `inputs`。
+- 联网下载复用 [tools/download.py](tools/download.py)，并把它列入包的 `inputs`。
+  [Vim](packages/vim/build.py) 展示了如何固定多个归档的 URL 和摘要。`prepare_sources`
+  先校验归档，再分别解包并应用 `patches/<来源名>/*.patch`。下载到临时文件并通过摘要校验后，
+  才原子替换缓存文件。下载许可的确认仍由具体包负责。
+- 已有工具链时可用 `WOS_OFFLINE=1` 禁止包下载器联网。需要下载的输入若缺失或摘要不符，
+  错误会给出缓存路径、预期摘要及来源。有完整包缓存的命中不需要访问下载目录。
+  安装工具链和初始化 Git 子模块是独立步骤。
 
-当前 package：
+```bash
+WOS_OFFLINE=1 make test
+WOS_OFFLINE=1 WATEROS_USER_BUILD_ID=check-rv make image ARCH=rv PACKAGE=minimal \
+  OUTPUT=build/images/check-rv.ext4
+e2fsck -fn build/images/check-rv.ext4
+```
+
+### 包清单
 
 | 名称 | 作用 | 架构 |
 | --- | --- | --- |
 | `base-layout` | 目录、账号、环境与基础配置 | RV、LA |
 | `busybox` | 静态 shell 与常用 applet | RV、LA |
+| `ca-certificates` | Git、Pacman 和 OpenJDK 共用的系统 CA 证书 | RV、LA（随依赖引入） |
 | `operator-tools` | WaterOS 现场诊断脚本 | RV、LA |
 | `microwindows` | Nano-X、演示程序、Doom | RV、LA |
 | `mgba` | mGBA 模拟器及示例 ROM | RV、LA |
 | `waterfm` | Nano-X 文件管理器 | RV、LA |
 | `openjdk21` | OpenJDK 21 headless、zlib 与 JVM 冒烟探针 | RV、LA |
+| `bash` | Bash shell | RV、LA |
+| `git` | 带 HTTPS 支持的 Git | RV、LA |
+| `pacman` | 包安装工具与 musl 加载器 | RV |
+| `vim` | 终端版 Vim 和独立的 `xxd`，替换同路径的 BusyBox applet 链接 | RV、LA |
 | `minecraft-server` | Minecraft Java 1.21.11 服务端与启动验收脚本 | RV、LA（显式选择） |
 
 `base-layout` 创建 `/dev`、`/proc`、`/tmp` 等目录。VFS 提供 devfs，
 内存根上的 `/init` 负责挂载 proc 与 sysfs。自动换根后，盘上的 BusyBox init
-读取 `/etc/inittab`，运行 `/etc/init.d/rcS` 并启动 getty。
+读取 `/etc/inittab` 并运行 `/etc/init.d/rcS`。[控制台入口](rootfs/base/etc/init.d/wateros-console)
+在自动模式启动 getty。自建系统盘在 `shell` 与 `run` 模式也执行 `switch_root`，通过
+`base-layout` 安装的[共享脚本](initramfs/lib/wateros/)读取 `/etc/profile` 与包环境配置，
+启动终端或执行脚本，保留 VFS 的
+`/dev` 和盘内绝对路径。旧系统盘缺少控制台入口时，显式的调试模式仍采用 `chroot`。
+升级早期启动脚本后应一起重建内核和自建盘。
 
 ## OpenJDK 21
 
+LoongArch 镜像在 `/lib64` 和 `/usr/lib64` 为 glibc 运行库及 zlib 提供相对链接。
+只搜索 `/usr/lib64` 的加载器也能找到这些库。在仓库根目录可执行
+`./wos run --board qemu-la --preset jvm --mode shell`，进入串口后运行
+`wos-jvm-smoke version` 和 `wos-jvm-smoke hello`。
+
 `openjdk21` 在 RISC-V 使用 Alpine v3.22 的 musl 二进制包，在 LoongArch 使用龙芯发布的
-新世界 glibc 2.34+ 版本，并为后者从受管交叉工具链安装匹配的 glibc 运行库、交叉构建
+新世界 glibc 2.34+ 版本，并为后者从所选交叉工具链安装匹配的 glibc 运行库、交叉构建
 zlib。所有下载文件均校验 SHA-256。当前选择 Java 21 LTS；包内包含 `java`/HotSpot
 运行时，不包含 `javac`，适合验证 WaterOS 的 Linux ABI 与运行现有 JAR/class。
 
@@ -576,9 +646,10 @@ wos-jvm-smoke strict                  # 不含外网的严格完整 JVM 验收
 冒烟测试固定使用 Serial GC、128 MiB 最大堆，并关闭 compressed ordinary/class pointers，
 覆盖版本输出、class 装载、解释执行、
 线程、分配/GC 和默认 JIT。联网探针额外覆盖 Java 信任库加载、DNS、TCP 443、TLS
-握手和 HTTPS 响应。镜像安装 Alpine `ca-certificates-bundle` 的系统 PEM，并安装由同一
-证书集合生成的 JKS 到 `/etc/ssl/certs/java/cacerts`；APK、JKS 和预编译探针均在构建时
-校验 SHA-256。
+握手和 HTTPS 响应。`ca-certificates` package 安装固定版本的系统 PEM 到
+`/etc/ssl/certs/ca-certificates.crt`。OpenJDK 将仓库中的 Java
+信任库安装到 `/etc/ssl/certs/java/cacerts`。系统 PEM、APK、JKS 和预编译探针均在构建时
+校验 SHA-256。[系统 PEM 来源](https://curl.se/docs/caextract.html)
 
 应用探针以可执行 JAR 形式运行，覆盖 JAR manifest、classloader/resource、反射、UTF-8、
 临时目录、1 MiB FileChannel 读写、文件锁、mmap/msync、原子 rename、`ProcessBuilder`
@@ -685,17 +756,6 @@ P2 是 EXT4 根文件系统。U-Boot 从 `scsi 0:1` 加载并执行 `boot.scr`�
 显式设置 `LA_CROSS_COMPILE` 时仍以环境变量为准；仓库中已经准备好的托管工具链也优先于
 Arch 系统工具链。
 
-构建当前图形用户空间（Nano-X、mGBA 与 WaterFM，且避开 OpenJDK）使用：
-
-```bash
-make image ARCH=rv PACKAGE=waterfm JOBS=4
-```
-
-将 `ARCH=rv` 改为 `ARCH=la` 即可构建 LoongArch 图形用户空间；两个架构都会安装
-`/usr/bin/start-nanox`，并由启动器根据实际安装的 `waterfm`/`water-mgba` 保留对应菜单项。
-`PACKAGE=waterfm` 会自动包含 `mgba`、Nano-X 和它们的基础依赖。显式设置
-`RV_CROSS_COMPILE` 或 `LA_CROSS_COMPILE` 时仍完全由对应环境变量接管。
-
 ## Minecraft Java 服务端
 
 `minecraft-server` 固定使用 Mojang 官方 Minecraft Java 1.21.11 server.jar，并校验官方
@@ -784,6 +844,9 @@ C2。LoongArch 保留正常分层 JIT，`wos-jvm-smoke jit-strict` 也继续独�
 
 ## EXT4 生成规则
 
+`IMAGE_SIZE_MB=auto` 按文件占用块数、目录和条目数估算容量，为预分配的 inode 表、
+EXT4 日志和文件增长预留空间，选择从 16 MiB 开始的二次幂档位。显式指定容量时仍按指定值创建。
+
 镜像通过 `mke2fs -d <staging>` 直接生成，不需要 root、loop mount 或分区表。为适配
 WaterOS 当前的 `another_ext4` 后端，生成器会：
 
@@ -800,14 +863,16 @@ WaterOS 当前的 `another_ext4` 后端，生成器会：
 
 ```text
 user/
-├── Makefile              # 推荐入口
+├── Makefile              # 用户态兼容入口
+├── AGENTS.md             # 包扩展和离线验证导航
 ├── README.md
 ├── configs/              # 架构和交叉工具链配置
 ├── initramfs/            # 内核启动时最先使用的脚本和配置
 ├── rootfs/base/          # 架构无关基础文件
 ├── packages/             # package 元数据、配置、patch 和构建脚本
 ├── vendor/               # 固定版本上游源码及许可证
-├── tools/                # package 编排、工具链安装、initramfs 和 EXT4 工具
+├── tools/                # 用户态命令行、下载、工具链安装、initramfs 和 EXT4 工具
+│   └── packaging_core/   # 依赖解析、交叉工具链探测、构建缓存和安装清单
 ├── tests/                # Python 单元测试和镜像集成测试
 └── build/                # 工具链、缓存、staging 和镜像，不提交
 ```

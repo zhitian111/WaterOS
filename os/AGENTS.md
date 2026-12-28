@@ -4,6 +4,10 @@
 从[按任务定位源码与回归](../docs/agents/README.md)挑选相关行，核实定义、调用者及有效 feature。
 索引存在时先用 CodeGraph，索引滞后时用当前源码校正。
 
+- 从 `os/` 运行 `../wos plan --board qemu-rv --preset minimal --json` 查看最终内核、用户 ABI、
+  包依赖、命令与产物。自动化使用 `--no-local` 或显式预设。新增组合优先改[预设](../configs/presets/)，
+  新平台核对[板卡清单](../configs/platforms/)、[内核配方](scripts/wos_build/kernel.py)与
+  [用户态工具链](../user/AGENTS.md)。构建入口和验证见[构建指南](../docs/tools/wos.md)。
 - 命令从 `os/` 执行。`make help` 查看目标，`make doctor-build ARCH=rv` 只检查环境。
   工具链由 [rust-toolchain.toml](rust-toolchain.toml) 固定，首次准备见[构建文档](../docs/tools/makefile.md)。
 - 修改跨组件契约前读[设计决策](../docs/decisions/README.md)和本组件 README。

@@ -7,6 +7,8 @@
 
 ## 按目的选择
 
+- [配置平台、构建用户包和内核、制作镜像](wos.md)，从仓库根目录运行 `./wos` 或 `./wos plan --json`。
+
 - [选择平台与堆，迁移旧配置](../tasks/kernel-design/07-config.md)，使用 `make configure` 和 `python3 -B scripts/config/test_features.py`。
 - [检查组件依赖方向](../decisions/README.md#组件依赖检查)，使用 `python3 scripts/maintenance/check_dependencies.py`。
 - [检查组件和离线开发文档](./scripts/README.md)，使用 `scripts/maintenance/check_offline_docs.py`。

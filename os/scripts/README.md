@@ -2,9 +2,8 @@
 
 [项目首页](../../README.md) · [内核工程](../README.md) · [工具文档](../../docs/tools/README.md)
 
-`os/scripts/` 保存 WaterOS 的构建配置、QEMU 运行、调试、测试和维护工具。日常构建与
-运行应优先使用 [`../Makefile`](../Makefile) 提供的统一目标；直接运行脚本主要用于专项
-测试、性能分析或维护底层工具。
+`os/scripts/` 保存 WaterOS 的构建配置、QEMU 运行、调试、测试和维护工具。日常构建从
+[`../wos`](../../docs/tools/wos.md) 或 [Makefile](../Makefile) 进入，二者共用内核配方。
 
 除特别说明外，下文命令均从 `os/` 目录执行。
 
@@ -12,6 +11,7 @@
 
 ```text
 scripts/
+├── wos_build/         # 交互菜单、TOML、内核配方、构建计划与执行
 ├── analysis/          # ELF 依赖与 Linux syscall 静态审计
 ├── competition/       # 比赛平台认证与提交环境辅助工具
 ├── config/            # Cargo feature 树的导出、转换和应用
@@ -31,6 +31,12 @@ scripts/
 ```
 
 ## 推荐入口
+
+`../wos plan --board qemu-rv --preset minimal --json` 只读解析，
+`../wos test qemu --board qemu-la --no-local --case fd` 使用独立的测试 ELF。
+`testing/kernel_design_smoke.py` 和 `testing/initramfs_smoke.py` 可传 `--kernel PATH`
+复用 auto 内核，`debug/wateros_debug.py run` 和 `server` 可传 `--kernel PATH` 复用 GDB 内核。
+`setup/environment.py --board vf2` 或 `--board la2k` 只检查对应板卡的编译与组盘环境。
 
 | 场景 | 命令 |
 |:--|:--|
@@ -278,14 +284,16 @@ Rust 定义和[回归目录](../../docs/workflows/kernel-design.md)中的 C 用�
 包括尚未提交的修改。它覆盖同名文件，保留目标中的额外文件，不执行提交或推送。
 复制前应检查两边的工作区。Git 已跟踪的输入缺失时，脚本会在复制前报错。
 
-`os/` 下的跟踪文件全部导出。`user/` 仅复制内核构建内嵌 initramfs 所需的脚本、
+`os/` 下的跟踪文件和 Make 所需的板卡清单一起导出。`user/` 仅复制内核构建内嵌 initramfs 所需的脚本、
 配置、BusyBox 包和源码，保留上游许可证和来源说明。
 
 ```text
+configs/platforms/
 user/initramfs/
 user/configs/architectures.toml
 user/tools/initramfs.py
 user/tools/userland.py
+user/tools/packaging_core/
 user/packages/busybox/
 user/vendor/busybox/
 user/vendor/BUSYBOX_SOURCE.md

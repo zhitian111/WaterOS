@@ -2,9 +2,9 @@
 
 [项目首页](../../README.md) · [工具总览](./README.md) · [脚本指南](./scripts/README.md)
 
-`os/Makefile` 是 WaterOS 面向开发者的统一操作入口。它负责把架构、镜像配置、运行模式、
-镜像和诊断选项转换为一致的 Cargo features 与 QEMU 参数。正常情况下，不需要手工拼接
-`cargo build --features ...`，也不需要直接复制完整 QEMU 命令。
+仓库根目录的 [`./wos`](wos.md) 负责跨平台配置和用户镜像。`os/Makefile` 保留开发兼容目标、
+板级启动文件制作和固定比赛交付流程。命令行与 Make 共用[内核配方](../../os/scripts/wos_build/kernel.py)。
+Make 不读取 `configs/local.toml`。`make kernel` 与 `make build` 使用相同参数构建所选平台。
 
 ## 快速入口
 
@@ -53,12 +53,13 @@ syscall 的 `impl-kernel/self_test` 还会开启 `mm/self_test`，用真实页�
 一次标准调用可以分成四步：
 
 1. `validate-config` 检查 `ARCH`、`PROFILE`、`MODE`、`SMP`、磁盘和调试参数；
-2. 根据 `ARCH` 选择 Cargo target、平台 feature 和唯一的编译期日志上限，根据 `PROFILE`
+2. 按架构或板级目标查找[平台清单](../../configs/platforms/)，据此选择 Cargo target 和平台 feature，根据 `PROFILE`
    选择默认镜像和产物名；
-3. 组合堆分配器、operator 模式、额外能力和 GDB feature；
+3. `python3 -B -m scripts.wos_build.kernel` 组合堆分配器、operator 模式、额外能力和 GDB feature；
 4. 构建命名明确的内核产物，并在需要时交给统一 QEMU 或调试入口。
 
-可以通过 `make show-config` 查看第一至第三步最终解析出的结果。排查“用了哪个镜像”、
+开发目标从 Cargo 本次构建的临时 `--artifact-dir` 取得 ELF，兼容 `GDB_BUILD=1`。
+可以通过 `make show-config` 查看 Make 解析的参数。排查“用了哪个镜像”、
 “为什么启用了某个模式”或“当前会生成哪个内核”时，应先运行它。
 
 ## 参数如何传播
@@ -114,6 +115,15 @@ kernel-la-pre       kernel-la-final
 确保 `os/` 顶层匹配 `kernel-*` 的文件只有 `kernel-rv` 与 `kernel-la`。
 在[仓库根目录](../../Makefile)执行 `make all` 还会将这两个文件复制到根目录。
 
+比赛构建使用 `--locked --target-dir ./target`，固定从本次构建的 release 目录复制。
+开发构建的 `out/` 不受 `make clean` 管理，清理单一配置使用 [wos](wos.md)。
+
+### VisionFive 2
+
+`make vf2_img_latest` 生成启动目录，再调用用户侧 `vf2_disk_latest` 重新组盘。
+软件包按输入缓存，替换配置文件或附加分区也会反映到新镜像。缺少 `mkimage` 时
+不复用旧 `boot.scr`，需要使用板上手动启动方式。`./wos build disk --board vf2` 可隔离多组配置。
+
 ### Loongson 2K1000LA 真机
 
 2K1000LA 的 LA264 核关闭非对齐访问能力，并使用 large code model；`la2k_check` 和
@@ -155,7 +165,7 @@ Makefile 根据架构与镜像配置选择四个默认镜像变量，也允许�
 
 ## Feature 配置工具
 
-标准构建由 Makefile 组合一个板级 profile 和一种堆。QEMU 通过 `HEAP_ALLOCATOR_FEATURE`
+标准开发构建由共享内核配方组合一个板级 profile 和一种堆。QEMU 通过 `HEAP_ALLOCATOR_FEATURE`
 选择堆，实体板 profile 自带 TLSF。`EXTRA_FEATURES=self_test` 复用已选的堆。
 [平台与旧配置迁移](../tasks/kernel-design/07-config.md)列出直接使用 Cargo 的参数。
 
@@ -165,6 +175,9 @@ Makefile 根据架构与镜像配置选择四个默认镜像变量，也允许�
 详细说明见 [配置工具与还原范围](../../os/scripts/README.md#configfeature-配置)。
 
 ## 扩展 Makefile
+
+新场景请先检查能否用[共享预设](../../configs/presets/)表达。新的板级编译参数放在
+[平台声明](../../configs/platforms/)，保留 Make 中独有的硬件打包步骤。
 
 新增用户可见能力时，优先遵循以下边界：
 

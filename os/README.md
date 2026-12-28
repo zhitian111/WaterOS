@@ -29,6 +29,18 @@ features 在编译期选择架构、平台与组件实现。`pre`/`final` 构建
 
 ## 快速开始
 
+在 `os/` 中运行 [`../wos`](../docs/tools/wos.md) 打开菜单。下列命令按同一份
+[板卡清单](../configs/platforms/) 选择内核平台、用户 ABI 和镜像格式。
+
+```bash
+../wos plan --board qemu-rv --preset minimal
+../wos check --board qemu-la --no-local
+../wos build disk --board vf2 --preset minimal
+../wos build disk --board la2k --preset minimal
+```
+
+开发产物位于 `../out/`。需要 `os/kernel-*` 命名的兼容产物时仍用下列 Make 目标。
+
 下面的命令均在 `os/` 目录执行。先准备 Rust 和[用户空间工具链](../user/README.md#工具链)，
 构建脚本会从仓库里的 BusyBox 源码和 `user/initramfs/` 生成内嵌归档。
 
@@ -176,29 +188,16 @@ make run ARCH=la PROFILE=pre EXTRA_FEATURES=gui
 
 ### 用户态 Nano-X
 
-Nano-X 与内核 GUI 是两种互斥的 framebuffer 使用方式。先在仓库根目录构建用户镜像，
-再通过 `user-graphics` 向用户态暴露 fbdev/evdev：
+桌面预设会开启 `user-graphics` 和 QEMU 的 GPU、键盘、平板设备，并选择带
+Microwindows、WaterFM 的系统盘。不要同时启用 `gui` 或 `display-demo`。
 
 ```bash
-make -C ../user image ARCH=rv
-make shell ARCH=rv PROFILE=pre \
-  SDCARD=../user/build/images/wateros-rv.ext4 \
-  EXTRA_FEATURES=user-graphics
+../wos run --board qemu-rv --preset desktop
+../wos run --board qemu-la --preset desktop
 ```
 
-LoongArch 使用相同流程，只需切换架构和镜像：
-
-```bash
-make -C ../user setup ARCH=la
-make -C ../user image ARCH=la
-make shell ARCH=la PROFILE=pre \
-  SDCARD=../user/build/images/wateros-la.ext4 \
-  EXTRA_FEATURES=user-graphics
-```
-
-不要同时启用 `gui` 和 `user-graphics`。完整说明见
-[`Nano-X 支持文档`](../docs/todo/kasss's_todo_list/nanox.md)与
-[`用户空间构建说明`](../user/README.md#nano-x-与-doom)。
+选其中一个命令启动，再在串口执行 `start-nanox`。无显示器时可加 `--display none`。
+包依赖和游戏资源见[用户空间构建说明](../user/README.md#nano-x-与-doom)。
 
 ### 调试与停滞分析
 
@@ -233,6 +232,9 @@ make run ARCH=rv PROFILE=final \
 ```
 
 ## 工程结构
+
+[`scripts/wos_build/`](scripts/wos_build/) 负责配置、构建和运行计划。内核各组件的
+Cargo 依赖仍由各自清单维护，用户包依赖规则见[用户态维护导航](../user/AGENTS.md)。
 
 ```text
 os/

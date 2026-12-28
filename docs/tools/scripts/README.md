@@ -8,7 +8,8 @@ Makefile 还是直接调用脚本；完整文件清单、参数示例和副作�
 
 ## 先选择入口
 
-日常开发优先从 `os/` 执行 Makefile 目标：
+优先在仓库根运行 [`./wos`](../wos.md)。`./wos plan --json` 可查看工作目录、
+命令与环境增量。已有 Make 工作流仍可从 `os/` 执行。
 
 ```bash
 cd os
@@ -63,7 +64,7 @@ Makefile 的目标、参数传播和扩展方式见 [`../makefile.md`](../makefi
 - `config/rust-analyzer-apply-config.bash` 会写入编辑器配置；
 - `maintenance/update*.sh` 会执行 `git add --all`；
 - `make export` 会覆盖 `~/project/WaterOS_gitlab/os/` 和 `~/project/WaterOS_gitlab/user/` 的同名文件。
-  `user/` 仅同步内嵌 initramfs 的构建输入。先用 `bash scripts/maintenance/export-to-gitlab.bash --help`
+  一同导出 `configs/platforms/`，`user/` 仅同步内嵌 initramfs 的构建输入。先用 `bash scripts/maintenance/export-to-gitlab.bash --help`
   核对路径和范围。脚本会复制已跟踪文件的未提交修改，详见[导出说明](../../../os/scripts/README.md#setupmaintenance-与-competition)。
 - `setup/` 中部分脚本会调用 `sudo`、访问网络或启动 Docker；
 - `competition/` 的本地配置可能包含认证信息，不得提交。

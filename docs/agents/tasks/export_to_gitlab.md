@@ -84,16 +84,18 @@ git -C "$TARGET_REPO" branch \
 却无法编译。
 
 [内核构建脚本](../../../os/build.rs) 会调用 `../user/tools/initramfs.py`。
-只同步下列 `user/` 路径，保留 BusyBox 许可证和来源记录。其他用户软件包、工具链、
+Make 开发目标还会读取 `configs/platforms/`。只同步下列构建输入，保留 BusyBox 许可证和来源记录。其他用户软件包、工具链、
 预构建 cpio、`user/build/` 和完整磁盘镜像均不在范围内。源提交清单和目标索引清单
 使用相同路径与排除规则，避免把目标现有的其他 `user/` 文件纳入删除清单。
 
 ```bash
 INITRAMFS_INPUTS=(
+  configs/platforms
   user/initramfs
   user/configs/architectures.toml
   user/tools/initramfs.py
   user/tools/userland.py
+  user/tools/packaging_core
   user/packages/busybox
   user/vendor/busybox
   user/vendor/BUSYBOX_SOURCE.md

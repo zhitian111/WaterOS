@@ -1,33 +1,37 @@
 # 卡死与异常调试流程
 
-适用于 QEMU 下的卡死、无进度、疑似死锁和异常 trap。详细命令及故障注入模式见
-[`../tools/debugging.md`](../tools/debugging.md)。
+适用于 QEMU 下的卡死、无进度、疑似死锁和异常 trap。构建参数见
+[wos](../tools/wos.md)，采样命令和故障注入见[调试工具](../tools/debugging.md)。
 
 ## 1. 固定复现条件
 
-记录架构（`rv` 或 `la`）、profile、SMP 数、镜像、workload、首个异常日志和提交号。
-先用不写回基础镜像的入口复现：
+记录平台、内核特性、SMP 数、镜像、工作负载、首个异常日志和提交号。
+以 RISC-V 决赛盘 `os/sdcard-rv-pub.img` 为例，在仓库根目录预览并启动调试。
 
 ```bash
-cd os
-make debug ARCH=rv PROFILE=final SMP=8
+./wos --no-local debug --board qemu-rv --preset competition --smp 8 --dry-run
+./wos --no-local debug --board qemu-rv --preset competition --smp 8
 ```
 
-需要手动控制时，在终端一启动服务：
+`debug` 选择 `gdb` 编译配置，启用帧指针，把生成的 ELF 交给
+[调试脚本](../../os/scripts/debug/wateros_debug.py)启动 QEMU 快照并自动监测。
+`competition` 预设选择决赛盘，换盘可用 `--sdcard`。LoongArch 选择 `--board qemu-la`。
+
+需要手动控制时，在终端一用 Make 的双终端入口启动服务。
 
 ```bash
-make debug-server ARCH=rv PROFILE=final SMP=8
+make -C os debug-server ARCH=rv PROFILE=final SMP=8
 ```
 
-在终端二连接并采样：
+在终端二按需选择连接、单次采样或持续监测。
 
 ```bash
-make gdb
-make snapshot
-make watch
+make -C os gdb
+make -C os snapshot
+make -C os watch
 ```
 
-`ARCH=la` 可替换为 LoongArch；只有需要保留 guest 写入时才传 `WRITE_DISK=1`。
+手动入口用 `ARCH=la` 切换架构。需要保留客体写入时，在镜像副本上使用 Make 的 `WRITE_DISK=1`。
 
 ## 2. 捕获可复现现场
 

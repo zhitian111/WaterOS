@@ -4,8 +4,10 @@
 
 ## 0. 推荐入口
 
-WaterOS 使用 `os/Makefile` 作为操作者入口，并由
-`os/scripts/debug/wateros_debug.py` 完成构建、启动、监测和归档现场。
+在仓库根目录用 [`./wos debug --preset debug --board qemu-rv`](wos.md) 构建调试内核和系统盘，
+或用下文的 Make 入口调试指定镜像。`os/scripts/debug/wateros_debug.py` 的 `run`、`server`
+接受 `--kernel PATH`，会检查指定 ELF 的诊断 ABI 后直接启动，故障注入需在构建时启用。
+`wos` 把本次编译的 ELF 路径直接交给 `run`，保留现有监测与归档流程。
 `gdb_remote_snapshot.py` 只保留 Remote packet/register/memory 底层模块，不再提供
 独立 CLI；本文后半部分的旧命令仅作为历史排障案例，新的脚本或自动化不得调用它。
 

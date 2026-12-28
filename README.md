@@ -154,6 +154,8 @@ WaterOS 由一组职责独立的 `wateros-*` 组件组成。顶层 `wateros` cra
 
 ```text
 WaterOS/
+├── wos                       # 交互配置、命令行与构建计划
+├── configs/                  # 板卡清单与内核、用户态共享预设
 ├── README.md                 # 项目首页与使用入口
 ├── LICENSE                   # MIT 开源许可证
 ├── docs/                     # 项目文档
@@ -186,6 +188,7 @@ WaterOS/
     ├── src/                  # 内核入口、Trap 处理与 PID 1 发布
     ├── components/           # WaterOS 内核组件
     ├── scripts/              # 构建、运行、测试和诊断工具
+    │   ├── wos_build/        # 配置校验、构建计划与执行
     │   ├── competition/      # 比赛平台与提交环境辅助工具
     │   ├── config/           # Cargo feature 配置工具
     │   ├── debug/            # 调试会话、停滞分析与符号工具
@@ -281,7 +284,18 @@ os/components/
 
 ## 快速开始
 
-WaterOS 的构建与运行统一由 `os/Makefile` 管理。下面的命令均在 `os/` 目录执行。
+在仓库根目录运行 [`./wos`](docs/tools/wos.md) 进入菜单，或直接使用同一套命令行。
+只查看构建计划需要 Python 3.11 及以上版本。准备好下面列出的系统工具后可以启动最小系统。
+
+```bash
+./wos plan --board qemu-rv --preset minimal
+./wos setup --board qemu-rv --no-local
+./wos run --board qemu-rv --preset minimal --mode shell
+```
+
+`--board` 可选 `qemu-rv`、`qemu-la`、`vf2` 和 `la2k`。实体板使用 `build disk` 生成整盘文件。
+`./wos configure --board qemu-la --preset desktop` 可保存本地配置，之后运行 `./wos run` 即可复用。
+原有 Make 开发命令保持可用，比赛提交仍从仓库根执行 `make all`。
 
 ### 环境准备
 
@@ -341,24 +355,22 @@ make shell ARCH=rv PROFILE=pre SMP=8 SDCARD=/path/to/rootfs.img
 
 ### 构建自有用户镜像
 
-`user/` 是仓库内的普通目录，可构建双架构静态 BusyBox rootfs，也可组合 Nano-X 等
-用户程序；根目录和 `os/` 的常规内核构建不会隐式构建它：
+用户包、启动脚本和构建规则随主仓库维护。只构建内核时会生成内嵌 initramfs，
+构建完整系统时再按所选包生成磁盘镜像。以下命令从仓库根目录运行。
 
 ```bash
-make -C user setup ARCH=rv
-make -C user doctor ARCH=rv
-make -C user image ARCH=rv
-
-cd os
-make shell ARCH=rv PROFILE=pre \
-  SDCARD=../user/build/images/wateros-rv.ext4
+./wos build image --board qemu-rv --preset minimal
+./wos run --board qemu-la --preset desktop
 ```
+
+桌面预设会同时启用用户图形设备。进入串口 Shell 后执行 `start-nanox`。
+仅开发用户态时也可以用 `make -C user image ARCH=rv PACKAGE=minimal`。
 
 完整的 package 组合、工具链和镜像说明见 [`user/README.md`](./user/README.md)。
 
 ## 构建配置
 
-Makefile 根据参数选择平台和堆。公共依赖由 `os/Cargo.toml` 统一配置，
+[开发构建](docs/tools/wos.md)与 Make 兼容目标共用[平台清单](configs/platforms/)和[内核配方](os/scripts/wos_build/kernel.py)。公共依赖由 `os/Cargo.toml` 统一配置，
 板级 feature 选择驱动、平台、MM 后端和日志级别。Cargo 默认使用 RISC-V QEMU
 和 `heap-tlsf`。关闭默认项后，QEMU 要显式指定一个平台和一种堆。
 `self_test` 复用选定的堆，并在 VFS 启用 API 自检及临时 ramfs 验证。[配置迁移指南](./docs/tasks/kernel-design/07-config.md)列出了已移除的开关。
@@ -369,7 +381,8 @@ init 时由[用户态队列](./user/initramfs/lib/wateros/competition.sh)识别�
 两个 QEMU profile 的编译期日志上限均为 `Error`。该选择通过 `wateros-runtime` 转发到 `log/max_level_*`，更详细的日志宏及其参数
 求值不会进入最终内核；运行期间不再改变日志级别。
 
-Makefile 提供统一的 `make <目标> 参数=值` 接口。例如：
+以下参数表用于 `os/` 下的 Make 兼容命令。`./wos` 的 `--stage` 对应 Make 的 `PROFILE`，
+`--profile` 选择 `release` 或 `gdb` 编译配置。
 
 ```bash
 make run ARCH=la PROFILE=final SMP=4 SDCARD=/path/to/rootfs.img
@@ -570,6 +583,13 @@ BusyBox 1.33.1（同时用于内核内嵌的 initramfs），以及以 MPL-1.1 �
 版本和补丁基线见 [`BUSYBOX_SOURCE.md`](./user/vendor/BUSYBOX_SOURCE.md) 与
 [`MICROWINDOWS_SOURCE.md`](./user/vendor/MICROWINDOWS_SOURCE.md)，许可证原文分别保留在
 对应源码目录中。
+
+mGBA 的上游源码保留为 `user/vendor/mgba` 子模块，移植代码和补丁由主仓库管理。
+最小系统与桌面预设无需拉取 mGBA。完整包和下载来源见[用户空间说明](user/README.md#包清单)。
+
+用户镜像中的 Git、Pacman 和 OpenJDK 共用由 curl 发布的 Mozilla CA 证书集。构建器下载
+固定版本、校验 SHA-256，并按 Mozilla Public License 2.0 分发该证书集。
+[上游来源与许可证](https://curl.se/docs/caextract.html)
 
 <details>
 <summary><strong>完整第三方依赖与许可证</strong></summary>

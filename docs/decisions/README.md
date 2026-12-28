@@ -25,12 +25,15 @@
 [TaskRegistry](../../os/components/wateros-task/task-scheduler/scheduler-api/api-v0/src/registry.rs)
 仍持有具体 TCB 并使用架构能力，所以仅该包允许这两条额外路径。
 新增跨组件依赖前先确认谁负责维护状态。确需改变方向时同步本页和脚本中的 `ALLOWED`，
-用 `python3 -B scripts/maintenance/check_dependencies.py` 验证，再运行 `make test-host`。
+在 `os/` 用 `python3 -B scripts/maintenance/check_dependencies.py` 验证，再到仓库根目录运行 `./wos test host`。
 
 ## 2. 启动机制与比赛策略分离
 
 内核准备 ramfs 和归档，启动用户态 `/init`。磁盘是否存在、换根还是运行比赛队列，由
 [早期脚本](../../user/initramfs/etc/init.sh)及其调用的脚本判断。这样更换题目或根目录布局无需重写内核分支。
+自建系统盘提供 [wateros-console](../../user/rootfs/base/etc/init.d/wateros-console)，让 `shell`、`run`
+和 `auto` 都能换根并保留盘内 init 为 PID 1。诊断模式和内存根共用[分发脚本](../../user/initramfs/lib/wateros/dispatch.sh)，
+避免在 chroot 下重复解释路径或找不到设备。没有该入口的旧系统盘仍用 chroot 处理诊断模式。
 代价是默认构建需要 Linux 交叉工具链生成静态 BusyBox，离线可传预制归档。
 修改后验证[无盘、外部归档、换根与队列顺序](../workflows/initramfs.md)。不能根据 `pre/final` 猜磁盘内容。
 
@@ -78,3 +81,12 @@ fork、线程 clone、exec、退出、回收各自处理哪些资源，查[生�
 对象锁外通知。多路复用复查所有监视项，按原截止时间决定是否继续挂起。
 代价是共享事件源会唤醒无关观察者。旧后端未承诺可靠通知时，`poll_rescan_ticks` 保留有限复查，
 避免因一个未接入的设备而无限睡眠。回归用 `ipc net lifecycle`。
+
+## 8. 开发构建与比赛交付共用内核参数
+
+[wos](../tools/wos.md) 的菜单和命令行使用同一份[构建计划](../../os/scripts/wos_build/plan.py)。
+[平台清单](../../configs/platforms/)关联裸机目标和用户 ABI，Cargo 管内核依赖，用户包工具管编译依赖与安装顺序。
+开发产物分配置放在 `out/`。比赛入口保留根 `make all` 和固定文件名，不读取开发者的 `configs/local.toml`。
+两条路径通过 [kernel.py](../../os/scripts/wos_build/kernel.py) 生成 Cargo 参数。
+修改平台或特性时，先运行[宿主测试](../workflows/host-tests.md)检查参数一致性，
+再按[交付 CI](../../.github/workflows/kernel.yml) 核对两份 ELF。只看计划无法验证工具链和最终产物。

@@ -1,30 +1,35 @@
-# 在宿主机运行内核单元测试
+# 在宿主机运行内核和用户空间测试
 
-[测试入口](../../os/scripts/testing/host_tests.py) · [测试工程](../../os/scripts/testing/host/) · [双架构用户态回归](kernel-design.md)
+[wos](../tools/wos.md) · [内核测试工程](../../os/scripts/testing/host/) · [用户空间测试](../../user/tests/) · [双架构客体回归](kernel-design.md)
 
 ## 第一次运行
 
-在 `os/` 执行。需要 Python 3.11 及以上版本、Rust 宿主工具链和系统链接器。
-可用 `make setup-rust` 安装 [rust-toolchain.toml](../../os/rust-toolchain.toml) 指定的工具链。
-`another-ext4` 组另需 e2fsprogs 的 `mke2fs`，测试在临时目录创建磁盘文件，不需要 root 或挂载到宿主机。
-脚本设置 `RUSTUP_AUTO_INSTALL=0`，避免 rustup 在离线运行时自动安装工具链。
+在仓库根目录执行。需要 Python 3.11 及以上版本、系统编译器和链接器。
+内核的 `another-ext4` 组需要 `mke2fs`。要覆盖用户空间的图形、补丁和镜像测试，
+按[宿主 CI](../../.github/workflows/host-tests.yml) 准备 `cc`、`patch`、e2fsprogs、
+fdisk、dosfstools 和 mtools。测试使用临时文件，无需 QEMU、交叉编译器或现成磁盘。
 
 ```sh
-python3 scripts/testing/host_tests.py --help
-python3 scripts/testing/host_tests.py --list
-python3 scripts/testing/host_tests.py --fetch
-python3 scripts/testing/host_tests.py
+# 首次联网准备，已运行 ./wos setup 的机器可跳过
+make setup-rust
+(cd os && cargo fetch --locked && python3 scripts/testing/host_tests.py --fetch)
+
+./wos --no-local test host --offline
+./wos --no-local test user --offline
 ```
 
-`--fetch` 仅预取全部宿主测试依赖，需允许 Cargo 访问其配置的注册表。缓存齐全时直接执行最后一条。
-即使只跑一组，首次准备也使用同一套依赖。运行时不需要 QEMU、交叉 C 编译器、已有磁盘镜像或内核产物。
-`make test-host` 依次执行[组件依赖检查](../decisions/README.md#组件依赖检查)、Rust 测试、Python 测试、feature 契约检查和离线文档审计。
-其中 feature 检查读取完整内核依赖图，需要额外执行一次 `cargo fetch --locked`。
-如果已经运行过 `make setup ARCH=rv` 或 `make setup ARCH=la`，两套依赖均已预取。
+`test host` 在 `os/` 运行 `make test-host`，依次执行[组件依赖检查](../decisions/README.md#组件依赖检查)、
+Rust 测试、Python 测试、feature 契约检查和离线文档审计。
+`test user` 在 `user/` 运行 `make test`，执行该目录的完整 Python 测试套件。
+只跑内核 Rust 组时，用[宿主脚本](../../os/scripts/testing/host_tests.py)的 `--fetch` 预取测试依赖即可。
+完整的 feature 检查还需 `cargo fetch --locked` 获取内核依赖。
 
 ## 按改动选择测试组
 
+以下脚本和冷启动示例均在 `os/` 执行。Rust 工具链版本由 [rust-toolchain.toml](../../os/rust-toolchain.toml) 固定。
+
 ```sh
+python3 scripts/testing/host_tests.py --list
 python3 scripts/testing/host_tests.py --case process
 python3 scripts/testing/host_tests.py --case abi --case elf
 python3 scripts/testing/host_tests.py --case mm --case syscall --case driver
@@ -99,16 +104,16 @@ CARGO_NET_OFFLINE=true make test-host
 
 ## 持续集成
 
-[宿主工作流](../../.github/workflows/host-tests.yml)在 PR、推送到 main 或手动触发时运行。
-除 `make test-host` 外，还从 `user/` 执行 `python3 -m unittest tests.test_package_cache`，
-验证 initramfs 与镜像构建共享的包缓存能处理并发首次构建和失败重试。
-[内核工作流](../../.github/workflows/kernel.yml)在相同触发条件以及每周定时执行双架构检查和交付构建。
-准备阶段联网取得交叉编译器及 Cargo 依赖，随后设置 `CARGO_NET_OFFLINE=true` 和
-`RUSTUP_AUTO_INSTALL=0`，检查普通配置与 `self_test,user-graphics`。在新检出目录
-执行根 `make all` 并核对 ELF、交付文件名、文件内容及 Git 差异。
-这些开关约束 Cargo 和 rustup，不会隔离网络设备。
+[宿主工作流](../../.github/workflows/host-tests.yml)在 PR、推送到 main 或手动触发时运行上述两套离线测试。
+[内核工作流](../../.github/workflows/kernel.yml)在相同触发条件以及每周定时执行交付检查。
+联网准备交叉编译器和 Cargo 缓存后，单独检查 RISC-V 的 Cargo 默认配置，
+再用 `./wos --no-local check` 对两种 QEMU 平台检查普通配置和 `self_test,user-graphics` 组合。
+最后在仓库根目录执行 `make all`，核对 `kernel-rv` 和 `kernel-la` 的文件名、ELF 信息及与 Cargo 产物的一致性。
+两个工作流都检查已跟踪文件的差异。`--offline` 关闭依赖下载，不隔离主机网络。
 
 每周一北京时间 03:23（周日 19:23 UTC）和手动触发时额外并行运行 RISC-V、LoongArch 两个任务。
-每个任务校验并缓存指定版本的 QEMU，测试双核自检内核，再分别在双核与八核运行
-[用户回归](kernel-design.md)与[启动回归](initramfs.md)。失败时从首个串口断言和
+每个任务复用缓存，未命中时校验并构建 QEMU 11.0.2。先以 `--smp 2 --features self_test`
+运行 `test qemu`，再分别在双核与八核上运行普通内核的
+[八组接口回归](kernel-design.md)与[五个启动场景](initramfs.md)。最后用 `minimal` 系统盘运行 `/etc/init.d/rcS`，
+校验自建盘换根标记和脚本退出码。失败时从首个串口断言和
 `[smoke]` 用例名定位，在本地用相同架构和核数复查。
