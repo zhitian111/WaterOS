@@ -1,0 +1,6 @@
+name = "VisionFive 2 · JH7110"
+arch = "rv"
+feature = "jh7110-visionfive2"
+runner = "uboot"
+layout = "vf2"
+boot_size_mb = 64

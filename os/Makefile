@@ -9,7 +9,7 @@ BUILD_NUM = $(shell git rev-list --count HEAD 2>/dev/null || echo "0")
 .PHONY: setup-rust setup doctor-build test-host test-qemu test-boot test
 .PHONY: help show-config version stat clean check build run boot shell debug debug-server
 .PHONY: snapshot watch gdb doctor validate-config all all_start_info kernel configure fmt
-.PHONY: apply_features apply_features_la revert_features flush_img export rv_user_mode_bin
+.PHONY: apply_features apply_features_la revert_features flush_img export
 .PHONY: rv_check rv_elf_info rv_obj_dump rv_pc_watch rv_symbol_at
 .PHONY: kernel-rv kernel-rv-best kernel-rv-pre kernel-rv-final kernel-rv-final-log
 .PHONY: kernel-rv-final-debug kernel-rv-strip-image
@@ -33,15 +33,6 @@ COLOR_ANSI_CLEAR := \033[0m
 
 VERSION := v$(COLOR_ANSI_GREEN)$(VERSION_BASE)$(COLOR_ANSI_CLEAR)-$(COLOR_ANSI_PURPLE)$(STAGE)$(COLOR_ANSI_CLEAR).$(BUILD_NUM)+$(COLOR_ANSI_YELLOW)$(BRANCH)$(COLOR_ANSI_CLEAR)
 
-user_mode_program_root_dir = ../wateros_user_mode_program
-
-common_dependencies = $(shell find . -name "*.rs") \
-					  $(shell find . -name "*.ld")  \
-					  $(shell find . -name "*.S") \
-					  $(shell find . -name "*.toml")
-
-kernel_rv_dependencies = $(common_dependencies)
-
 COMMA := ,
 empty :=
 space := $(empty) $(empty)
@@ -57,7 +48,6 @@ FILESYSTEM_IMAGES_ABS := $(subst $(space),$(COMMA),$(strip $(FILESYSTEM_IMAGES_A
 # 执行 `make show-config` 可查看选择内核、镜像后的最终生效值。
 ARCH ?= rv
 PROFILE ?= pre
-CONFIG_KEY := $(ARCH)-$(PROFILE)
 
 # 各架构、各镜像 profile 使用的默认根文件系统镜像。PROFILE 只选择镜像和
 # 产物名。pre/final 编译同一内核，用户态 /init 按根卷内容选择启动流程。
@@ -92,61 +82,18 @@ GRAPHICS_BACKEND ?= auto
 GDB_BUILD ?= 0
 GDB_FAULTS ?= $(FAULTS)
 GDB_SUFFIX := $(if $(filter 1,$(GDB_BUILD)),-gdb,)
-GDB_FAULT_FEATURE := $(if $(filter 1,$(GDB_FAULTS)),$(COMMA)gdb-fault-injection,)
-GDB_FEATURE_SUFFIX := $(if $(filter 1,$(GDB_BUILD)),$(COMMA)gdb-debug$(GDB_FAULT_FEATURE),)
-EXTRA_FEATURE_SUFFIX := $(if $(strip $(EXTRA_FEATURES)),$(COMMA)$(EXTRA_FEATURES),)
 OPERATOR_FEATURE := $(if $(filter shell,$(MODE)),operator-shell,$(if $(filter run,$(MODE)),operator-run,))
-OPERATOR_FEATURE_SUFFIX := $(if $(strip $(OPERATOR_FEATURE)),$(COMMA)$(OPERATOR_FEATURE),)
-CARGO_PROFILE_ARG := $(if $(filter 1,$(GDB_BUILD)),--profile gdb,--release)
-GDB_FRAME_FLAGS := $(if $(filter 1,$(GDB_BUILD)),-C force-frame-pointers=yes,)
-GDB_BUILD_ID ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)-$(shell date +%s)
 HEAP_ALLOCATOR_FEATURE ?= heap-tlsf
-operator_env = WATEROS_OPERATOR_SHELL="$(GUEST_SHELL)" WATEROS_OPERATOR_SCRIPT="$(SCRIPT)"
-cargo_env = $(if $(filter 1,$(GDB_BUILD)),WATEROS_DEBUG_BUILD_ID="$(GDB_BUILD_ID)" WATEROS_DEBUG_FRAME_POINTERS=1 RUSTFLAGS="$(strip $(RUSTFLAGS) $(GDB_FRAME_FLAGS))",)
-# Loongson 2K1000 经 U-Boot 在高 cached 段（VSEG=9）执行，不能使用
-# LoongArch small code model 的 32 位 PC 相对寻址；此处固定为 large。
-# 2K1000 的 LA264 核不支持硬件非对齐访问，关闭默认 `ual`，避免 LLVM
-# 为 `starts_with`/字符串比较等优化出 `ld.w` 非对齐内存访问。
-la2k_rustflags = $(strip $(RUSTFLAGS) -C code-model=large -C target-feature=-ual)
-# 2K1000 关闭 `ual` 后必须连 `core`/`alloc` 一起重编；否则预编译的
-# `core::fmt` 仍包含非对齐 `ldx.h`，在 LA264 上触发 ALE。
-la2k_build_std_flags = -Z build-std=core,alloc
-cargo_build = $(operator_env) $(cargo_env) cargo build
-
-kernel_rv_flag := $(CARGO_PROFILE_ARG) --target riscv64gc-unknown-none-elf \
-                  --no-default-features \
-                  --features qemu-riscv64-opensbi,$(HEAP_ALLOCATOR_FEATURE)$(EXTRA_FEATURE_SUFFIX)$(OPERATOR_FEATURE_SUFFIX)$(GDB_FEATURE_SUFFIX)
-kernel_rv_pre_flag := $(kernel_rv_flag)
-kernel_rv_final_flag := $(kernel_rv_flag)
-kernel_rv_final_log_flag := $(CARGO_PROFILE_ARG) --target riscv64gc-unknown-none-elf \
-                            --no-default-features \
-                            --features qemu-riscv64-opensbi,stall-debug,$(HEAP_ALLOCATOR_FEATURE)$(EXTRA_FEATURE_SUFFIX)$(OPERATOR_FEATURE_SUFFIX)$(GDB_FEATURE_SUFFIX)
-kernel_rv_final_debug_flag := $(CARGO_PROFILE_ARG) --target riscv64gc-unknown-none-elf \
-                              --no-default-features \
-                              --features qemu-riscv64-opensbi,dashboard-debug,$(HEAP_ALLOCATOR_FEATURE)$(EXTRA_FEATURE_SUFFIX)$(OPERATOR_FEATURE_SUFFIX)$(GDB_FEATURE_SUFFIX)
-
-kernel_rv_build_artifact_path := ./target/riscv64gc-unknown-none-elf/$(if $(filter 1,$(GDB_BUILD)),gdb,release)
-
-kernel_la_flag := $(CARGO_PROFILE_ARG) --target loongarch64-unknown-none \
-                  --no-default-features \
-                  --features qemu-loongarch64-virt,$(HEAP_ALLOCATOR_FEATURE)$(EXTRA_FEATURE_SUFFIX)$(OPERATOR_FEATURE_SUFFIX)$(GDB_FEATURE_SUFFIX)
-kernel_la_pre_flag := $(kernel_la_flag)
-kernel_la_final_flag := $(kernel_la_flag)
-
-kernel_la_build_artifact_path := ./target/loongarch64-unknown-none/$(if $(filter 1,$(GDB_BUILD)),gdb,release)
+# 兼容 Make 调用与 wos 共用内核配方。用户输入以环境变量传递，避免拼接 Cargo 命令。
+export MODE SCRIPT GUEST_SHELL EXTRA_FEATURES HEAP_ALLOCATOR_FEATURE GDB_BUILD GDB_FAULTS
+kernel_recipe := python3 -B -m scripts.wos_build.kernel
 GDB_PORT ?= $(PORT)
 GDB_WAIT ?= $(START_PAUSED)
 LA_GDB_ELF ?= ./kernel-la-pre-gdb
 
-SELECTED_BUILD_TARGET := $(if $(filter rv-pre,$(CONFIG_KEY)),kernel-rv-pre,\
-                         $(if $(filter rv-final,$(CONFIG_KEY)),kernel-rv-final,\
-                         $(if $(filter la-pre,$(CONFIG_KEY)),kernel-la-pre,\
-                         $(if $(filter la-final,$(CONFIG_KEY)),kernel-la-final,))))
-SELECTED_CHECK_TARGET := $(if $(filter rv,$(ARCH)),rv_check,$(if $(filter la,$(ARCH)),la_check,))
-SELECTED_RV_FLAG := $(if $(filter final,$(PROFILE)),$(kernel_rv_final_flag),$(kernel_rv_pre_flag))
-SELECTED_LA_FLAG := $(if $(filter final,$(PROFILE)),$(kernel_la_final_flag),$(kernel_la_pre_flag))
+SELECTED_BUILD_TARGET := kernel-$(ARCH)-$(PROFILE)
+SELECTED_CHECK_TARGET := $(ARCH)_check
 SELECTED_KERNEL := ./kernel-$(ARCH)-$(PROFILE)$(GDB_SUFFIX)
-SELECTED_RUN_SCRIPT := ./scripts/run/$(ARCH)_$(PROFILE)_run.sh
 DEBUG_PROFILE := $(ARCH)-$(PROFILE)
 
 define TRACE
@@ -177,6 +124,7 @@ WARN_CMD = printf '%b[Makefile]%b\t%b[WARN]%b\t%s\n' "$(COLOR_ANSI_PURPLE)" "$(C
 ERROR_CMD = printf '%b[Makefile]%b\t%b[ERROR]%b\t%s exit_code=%s\n' "$(COLOR_ANSI_PURPLE)" "$(COLOR_ANSI_CLEAR)" "$(COLOR_ANSI_RED)" "$(COLOR_ANSI_CLEAR)" '$(subst ",,$(strip $(1)))' '$(2)' >&2
 
 help:
+	@echo "  ./wos  或  ./wos plan --json        仓库根目录的交互配置与构建计划"
 	@echo "  make stat [DIR=..]                  全部开发分支贡献度（默认整个仓库，DETAILS=1 查看明细）"
 	@echo "WaterOS 统一入口（默认 ARCH=rv PROFILE=pre SMP=8 SNAPSHOT=1）"
 	@echo "  make setup-rust                     安装清单中的 Rust 和两个裸机目标"
@@ -186,7 +134,7 @@ help:
 	@echo "  make test-qemu ARCH=rv SMP=2        内核行为回归，可设 CASE='fd ipc'"
 	@echo "  make test-boot ARCH=la SMP=2        initramfs 启动回归"
 	@echo "  make test ARCH=rv SMP=2             依次运行宿主、内核和启动回归"
-	@echo "  make build ARCH=rv PROFILE=pre       构建内核"
+	@echo "  make build ARCH=rv PROFILE=pre       构建内核（kernel 同义）"
 	@echo "  make check ARCH=la PROFILE=final     检查内核"
 	@echo "  make run ARCH=rv PROFILE=final       由用户态 /init 选择工作负载"
 	@echo "  make run SDCARD=none                仅启动内存根与交互终端"
@@ -199,7 +147,7 @@ help:
 	@echo "  make debug-server ARCH=rv PROFILE=pre  手动挡：终端一启动 QEMU"
 	@echo "  make gdb                             手动挡：终端二连接"
 	@echo "  make dd_img_vf2 DEVICE=/dev/sdX     烧录 VisionFive 2 整盘镜像（先 cd user && make disk）"
-	@echo "  make vf2_img_latest                  UI 有更新时自动重建 VisionFive 2 整盘镜像"
+	@echo "  make vf2_img_latest                  复用软件包缓存，重新组装 VisionFive 2 整盘镜像"
 	@echo "  make dd_img_2k1000 DEVICE=/dev/sdX  烧录 Loongson 2K1000 可启动整盘镜像"
 	@echo "  FILESYSTEM_IMAGES=a.ext4,b.ext4 FILESYSTEM_TYPES=83,83  为 user 整盘镜像追加文件系统分区"
 	@echo "  make la2k_tftp                       构建 SATA 镜像、内核并启动 2K1000 TFTP 服务"
@@ -311,12 +259,12 @@ setup-rust:
 	@python3 scripts/setup/environment.py --rust-only --install
 
 setup:
-	@python3 scripts/setup/environment.py --arch "$(ARCH)" --install
+	@python3 scripts/setup/environment.py --arch "$(ARCH)" $(if $(WOS_BOARD),--board "$(WOS_BOARD)") --install
 	@cargo fetch --locked
 	@python3 scripts/testing/host_tests.py --fetch
 
 doctor-build:
-	@python3 scripts/setup/environment.py --arch "$(ARCH)"
+	@python3 scripts/setup/environment.py --arch "$(ARCH)" $(if $(WOS_BOARD),--board "$(WOS_BOARD)")
 
 test-host:
 	@python3 -B scripts/maintenance/check_dependencies.py
@@ -350,31 +298,21 @@ stat:
 configure ./config.conf ./feature-tree.txt:
 	@bash ./scripts/config/configure.bash
 
-kernel:
-
-$(kernel_rv_build_artifact_path)/wateros: $(kernel_rv_dependencies) kernel
-	$(call INFO, "开始构建 riscv64 内核...")
-	@$(cargo_build) $(kernel_rv_flag)
-	$(call INFO,"构建成功！");
+kernel: build
 
 kernel-rv: kernel-rv-best
 
 kernel-rv-best: kernel-rv-final
-	@cp ./kernel-rv-final ./kernel-rv
-
-$(kernel_la_build_artifact_path)/wateros: $(common_dependencies) kernel
-	$(call INFO, "开始构建 loongarch64 内核...")
-	@$(cargo_build) $(kernel_la_flag)
-	$(call INFO,"构建成功！");
+	@cp ./kernel-rv-final$(GDB_SUFFIX) ./kernel-rv
 
 kernel-la: kernel-la-best
 
 kernel-la-best: kernel-la-final
-	@cp ./kernel-la-final ./kernel-la
+	@cp ./kernel-la-final$(GDB_SUFFIX) ./kernel-la
 
-kernel-rv-strip-image: $(kernel_rv_build_artifact_path)/wateros
+kernel-rv-strip-image: kernel-rv-pre
 	$(call INFO,"清除文件元数据...");
-	@rust-objcopy --strip-all $(kernel_rv_build_artifact_path)/wateros -O binary target/riscv64gc-unknown-none-elf/release/wateros.bin
+	@rust-objcopy --strip-all ./kernel-rv-pre$(GDB_SUFFIX) -O binary target/riscv64gc-unknown-none-elf/$(if $(filter 1,$(GDB_BUILD)),gdb,release)/wateros.bin
 	$(call INFO, "清除完成！请见target/riscv64gc-unknown-none-elf/release/wateros.bin")
 
 rv_elf_info: kernel-rv
@@ -393,25 +331,11 @@ la_elf_info: kernel-la
 	$(call INFO, "内核文件 elf 符号表")
 	@readelf -s ./kernel-la
 
-kernel-rv-pre: version
-	$(call INFO, "构建 riscv64 统一内核（pre 命名兼容产物）...")
-	@$(cargo_build) $(kernel_rv_pre_flag)
-	@cp $(kernel_rv_build_artifact_path)/wateros ./kernel-rv-pre$(GDB_SUFFIX)
+kernel-rv-pre kernel-rv-final kernel-la-pre kernel-la-final: version
+	@$(kernel_recipe) qemu-$(word 2,$(subst -, ,$@)) build --output "$@$(GDB_SUFFIX)"
 
-kernel-rv-final: version
-	$(call INFO, "构建 riscv64 统一内核（final 命名兼容产物）...")
-	@$(cargo_build) $(kernel_rv_final_flag)
-	@cp $(kernel_rv_build_artifact_path)/wateros ./kernel-rv-final$(GDB_SUFFIX)
-
-kernel-rv-final-log: version
-	$(call INFO, "构建带停滞诊断的 riscv64 统一内核...")
-	@$(cargo_build) $(kernel_rv_final_log_flag)
-	@cp $(kernel_rv_build_artifact_path)/wateros ./kernel-rv-final-log$(GDB_SUFFIX)
-
-kernel-rv-final-debug: version
-	$(call INFO, "构建带 dashboard 的 riscv64 决赛调试内核...")
-	@$(cargo_build) $(kernel_rv_final_debug_flag)
-	@cp $(kernel_rv_build_artifact_path)/wateros ./kernel-rv-final-debug$(GDB_SUFFIX)
+kernel-rv-final-log kernel-rv-final-debug: version
+	@$(kernel_recipe) qemu-rv build --output "$@$(GDB_SUFFIX)" --extra $(if $(filter %-log,$@),stall-debug,dashboard-debug)
 
 rv_pre_run:
 	$(call WARNING, "rv_pre_run 已弃用，请使用 make run ARCH=rv PROFILE=pre")
@@ -438,16 +362,6 @@ rv_qemu_run_snapshot: kernel-rv
 	$(call INFO, "riscv64 内核运行结束 snapshot")
 
 .PHONY: rv_qemu_run_snapshot
-
-kernel-la-pre: version
-	$(call INFO, "构建 loongarch64 统一内核（pre 命名兼容产物）...")
-	@$(cargo_build) $(kernel_la_pre_flag)
-	@cp $(kernel_la_build_artifact_path)/wateros ./kernel-la-pre$(GDB_SUFFIX)
-
-kernel-la-final: version
-	$(call INFO, "构建 loongarch64 统一内核（final 命名兼容产物）...")
-	@$(cargo_build) $(kernel_la_final_flag)
-	@cp $(kernel_la_build_artifact_path)/wateros ./kernel-la-final$(GDB_SUFFIX)
 
 la_pre_run:
 	$(call WARNING, "la_pre_run 已弃用，请使用 make run ARCH=la PROFILE=pre")
@@ -520,50 +434,33 @@ la_symbol_at: kernel-la
 	@python3 ./scripts/debug/resolve_pc_symbol.py --arch la --elf ./kernel-la $(ADDR)
 
 
-rv_check:
-	$(call INFO, "开始对 riscv 平台进行 cargo check ...")
-	@$(operator_env) $(cargo_env) cargo check $(SELECTED_RV_FLAG)
-	$(call INFO, "对 riscv 平台的 cargo check 完成！")
+rv_check la_check:
+	@$(kernel_recipe) qemu-$(firstword $(subst _, ,$@)) check
 
-la_check:
-	$(call INFO, "开始对 loongarch64 平台进行 cargo check ...")
-	@$(operator_env) $(cargo_env) cargo check $(SELECTED_LA_FLAG)
-	$(call INFO, "对 loongarch64 平台的 cargo check 完成！")
+jh7110_check la2k_check:
+	@$(kernel_recipe) $(if $(filter la2k_check,$@),la2k,vf2) check
 
-jh7110_check:
-	$(call INFO, "开始对 jh7110-visionfive2 平台进行 cargo check ...")
-	@$(operator_env) $(cargo_env) cargo check --no-default-features \
-		--features jh7110-visionfive2 --target riscv64gc-unknown-none-elf
-	$(call INFO, "对 jh7110-visionfive2 平台的 cargo check 完成！")
+kernel-la2k kernel-jh7110:
+	@$(kernel_recipe) $(if $(filter kernel-la2k,$@),la2k,vf2) build --output "$@"
 
-la2k_check:
-	$(call INFO, "开始对 loongson2k1000la 平台进行 cargo check ...")
-	@$(operator_env) RUSTFLAGS="$(la2k_rustflags)" cargo check $(la2k_build_std_flags) --no-default-features \
-		--features loongson2k1000la --target loongarch64-unknown-none
-	$(call INFO, "对 loongson2k1000la 平台的 cargo check 完成！")
+# wos 传入隔离的 ELF 路径，复用下列打包规则；旧入口仍先构建对应内核。
+LA2K_KERNEL ?= kernel-la2k
+VF2_KERNEL ?= kernel-jh7110
+VF2_BOOT_DIR ?= ./build/jh7110-boot
 
-# Loongson 2K1000LA 内核构建。QEMU/调试仍保留 ELF 与 uImage，真机启动
-# 使用同一 payload 的裸二进制，通过 U-Boot `go` 绕过 legacy bootm handoff。
-kernel-la2k:
-	$(call INFO, "开始构建 loongson2k1000la 内核...")
-	@$(operator_env) RUSTFLAGS="$(la2k_rustflags)" cargo build $(la2k_build_std_flags) $(CARGO_PROFILE_ARG) --no-default-features \
-		--features loongson2k1000la --target loongarch64-unknown-none
-	@cp ./target/loongarch64-unknown-none/release/wateros ./kernel-la2k
-	$(call INFO, "loongson2k1000la 内核构建完成！")
-
-la2k_raw: kernel-la2k
+la2k_raw: $(LA2K_KERNEL)
 	@loongarch64-linux-gnu-objcopy -O binary --strip-all --remove-section=.kernel.heap \
-		./kernel-la2k ./kernel-la2k.bin
+		$(LA2K_KERNEL) $(LA2K_KERNEL).bin
 	$(call INFO, "loongson2k1000la 裸内核生成完成：kernel-la2k.bin")
 
 la2k_uimage: la2k_raw
 	@if mkimage -A loongarch -O linux -T kernel -C none \
 		-a 0x98000000 -e 0x98000000 \
-		-n "WaterOS 2K1000LA" -d ./kernel-la2k.bin ./kernel-la2k.ui 2>/dev/null; then \
+		-n "WaterOS 2K1000LA" -d $(LA2K_KERNEL).bin ./kernel-la2k.ui 2>/dev/null; then \
 		echo "[Makefile] [INFO] uImage（mkimage）生成完成：kernel-la2k.ui"; \
 	else \
 		python3 ./scripts/root_image/mk_uimage.py \
-			--input ./kernel-la2k.bin --output ./kernel-la2k.ui \
+			--input $(LA2K_KERNEL).bin --output ./kernel-la2k.ui \
 			--load 0x98000000 --entry 0x98000000 \
 			--name "WaterOS 2K1000LA"; \
 	fi
@@ -580,7 +477,7 @@ la2k_dtb:
 
 la2k_bootdir: la2k_raw la2k_dtb
 	@mkdir -p "$(LA2K_BOOT_DIR)"
-	@cp ./kernel-la2k.bin "$(LA2K_BOOT_DIR)/kernel-la2k.bin"
+	@cp $(LA2K_KERNEL).bin "$(LA2K_BOOT_DIR)/kernel-la2k.bin"
 	@cp "$(LA2K_DTB_FILE)" "$(LA2K_BOOT_DIR)/loongson2k1000.dtb"
 	@if mkimage -A loongarch -T script -C none -n "WaterOS 2K1000 boot" \
 		-d ./scripts/root_image/boot-loongson2k1000.cmd "$(LA2K_BOOT_DIR)/boot.scr" 2>/dev/null; then \
@@ -602,7 +499,8 @@ LA2K_PARTITION_TABLE ?= gpt
 LA2K_IMAGE ?= ../user/build/images/wateros-la.img
 
 la2k_image: la2k_bootscr
-	@WATEROS_USER_CFLAGS="-mstrict-align" $(MAKE) -C ../user disk ARCH=la PACKAGE="$(LA2K_PACKAGE)" \
+	@flags="$$($(kernel_recipe) la2k user-flags)" && \
+	 WATEROS_USER_CFLAGS="$$flags" $(MAKE) -C ../user disk ARCH=la PACKAGE="$(LA2K_PACKAGE)" \
 		PARTITION_TABLE="$(LA2K_PARTITION_TABLE)" OUTPUT="$(LA2K_IMAGE:.img=.ext4)" \
 		BOOT_DIR="$(abspath $(LA2K_BOOT_DIR))" BOOT_LAYOUT=boot-root \
 		BOOT_SIZE_MB="$(LA2K_BOOT_SIZE_MB)" \
@@ -623,67 +521,53 @@ la2k_tftp: la2k_image
 	@bash ./scripts/la2k/prepare_tftp.sh $(LA2K_TFTP_ARGS)
 
 # VisionFive 2 / JH7110（U-Boot/uImage）构建与打包
-kernel-jh7110:
-	$(call INFO, "开始构建 jh7110-visionfive2 内核...")
-	@$(operator_env) $(cargo_env) cargo build $(CARGO_PROFILE_ARG) --no-default-features \
-		--features jh7110-visionfive2 --target riscv64gc-unknown-none-elf
-	@cp ./target/riscv64gc-unknown-none-elf/release/wateros ./kernel-jh7110
-	$(call INFO, "jh7110-visionfive2 内核构建完成！")
-
-jh7110_uimage: kernel-jh7110
+jh7110_uimage: $(VF2_KERNEL)
 	@riscv64-linux-gnu-objcopy -O binary --strip-all --remove-section=.kernel.heap \
-		./kernel-jh7110 ./kernel-jh7110.bin
+		$(VF2_KERNEL) $(VF2_KERNEL).bin
 	@if mkimage -A riscv -O linux -T kernel -C none \
 		-a 0x40200000 -e 0x40200000 \
-		-n "WaterOS VisionFive 2" -d ./kernel-jh7110.bin ./kernel-jh7110.ui 2>/dev/null; then \
+		-n "WaterOS VisionFive 2" -d $(VF2_KERNEL).bin $(VF2_KERNEL).ui 2>/dev/null; then \
 		echo "[Makefile] [INFO] uImage（mkimage）生成完成：kernel-jh7110.ui"; \
 	else \
 		python3 ./scripts/root_image/mk_uimage.py \
-			--input ./kernel-jh7110.bin --output ./kernel-jh7110.ui \
+			--input $(VF2_KERNEL).bin --output $(VF2_KERNEL).ui \
 			--load 0x40200000 --entry 0x40200000 --arch riscv \
 			--name "WaterOS VisionFive 2"; \
 	fi
 
 jh7110_bootdir: jh7110_uimage
-	@mkdir -p ./build/jh7110-boot/extlinux
-	@if cmp -s ./kernel-jh7110.ui ./build/jh7110-boot/wateros-jh7110.ui 2>/dev/null; then \
+	@mkdir -p $(VF2_BOOT_DIR)/extlinux
+	@if cmp -s $(VF2_KERNEL).ui $(VF2_BOOT_DIR)/wateros-jh7110.ui 2>/dev/null; then \
 		echo "[Makefile] [INFO] jh7110 UI 未变化，保留现有启动文件"; \
 	else \
-		cp ./kernel-jh7110.ui ./build/jh7110-boot/wateros-jh7110.ui; \
+		cp $(VF2_KERNEL).ui $(VF2_BOOT_DIR)/wateros-jh7110.ui; \
 		echo "[Makefile] [INFO] jh7110 UI 已更新"; \
 	fi
-	@cp ./scripts/root_image/jh7110-extlinux.conf ./build/jh7110-boot/extlinux/extlinux.conf
-	@cp ./scripts/root_image/jh7110-uEnv.txt ./build/jh7110-boot/uEnv.txt
-	@cp ./scripts/root_image/jh7110-vf2-uEnv.txt ./build/jh7110-boot/vf2_uEnv.txt
-	@if mkimage -A riscv -T script -C none -n "WaterOS VisionFive 2 boot" \
-		-d ./scripts/root_image/boot-visionfive2.cmd ./build/jh7110-boot/boot.scr 2>/dev/null; then \
-		echo "[Makefile] [INFO] boot.scr 生成完成"; \
+	@cp ./scripts/root_image/jh7110-extlinux.conf $(VF2_BOOT_DIR)/extlinux/extlinux.conf
+	@cp ./scripts/root_image/jh7110-uEnv.txt $(VF2_BOOT_DIR)/uEnv.txt
+	@cp ./scripts/root_image/jh7110-vf2-uEnv.txt $(VF2_BOOT_DIR)/vf2_uEnv.txt
+	@if command -v mkimage >/dev/null; then \
+		mkimage -A riscv -T script -C none -n "WaterOS VisionFive 2 boot" \
+			-d ./scripts/root_image/boot-visionfive2.cmd "$(VF2_BOOT_DIR)/boot.scr.tmp" && \
+		mv "$(VF2_BOOT_DIR)/boot.scr.tmp" "$(VF2_BOOT_DIR)/boot.scr"; \
 	else \
+		rm -f "$(VF2_BOOT_DIR)/boot.scr" "$(VF2_BOOT_DIR)/boot.scr.tmp"; \
 		echo "[Makefile] [WARN] mkimage 不可用，boot.scr 未生成（可手动 bootm）"; \
 	fi
-	$(call INFO, "启动素材目录：./build/jh7110-boot/（如需板级 DTB，放入 jh7110-starfive-visionfive-2-v1.3b.dtb）")
+	$(call INFO, "启动素材目录：$(VF2_BOOT_DIR)/（如需板级 DTB，放入 jh7110-starfive-visionfive-2-v1.3b.dtb）")
 
 # 整盘镜像烧录（先由 user/ 的 make disk 生成镜像，再执行本目标）。
 VF2_DD_IMAGE ?= ../user/build/images/wateros-rv.img
 LA2K_DD_IMAGE ?= ../user/build/images/wateros-la.img
-VF2_BOOT_UI ?= ./build/jh7110-boot/wateros-jh7110.ui
+VF2_BOOT_UI ?= $(VF2_BOOT_DIR)/wateros-jh7110.ui
 
-# 真实文件目标：只有启动 UI 比整盘镜像更新，或镜像尚不存在时，才重新
-# 调用 user/ 的 disk 构建。这样可以避免“UI 已经换了但镜像仍是旧的”这类
-# 依赖断裂，也避免每次调用便无条件重建整盘镜像。
-$(VF2_BOOT_UI): jh7110_bootdir
-
-$(VF2_DD_IMAGE): $(VF2_BOOT_UI)
-	@mkdir -p "$(dir $@)"
-	@$(MAKE) -C ../user vf2_disk_latest ARCH=rv \
-		VF2_BOOT_DIR="$(abspath $(dir $(VF2_BOOT_UI)))" \
-		VF2_BOOT_UI="$(abspath $(VF2_BOOT_UI))" \
-		VF2_DISK_IMAGE="$(abspath $@)" \
-		FILESYSTEM_IMAGES="$(FILESYSTEM_IMAGES_ABS)" \
-		FILESYSTEM_TYPES="$(FILESYSTEM_TYPES)"
-
-vf2_img_latest: $(VF2_DD_IMAGE)
-	@echo "[Makefile] [INFO] VisionFive 2 镜像已是最新：$(VF2_DD_IMAGE)"
+# 用户镜像还依赖软件包、启动素材及附加文件系统。每次交由用户态按输入复用包缓存。
+vf2_img_latest: jh7110_bootdir
+	@flags="$$($(kernel_recipe) vf2 user-flags)" && \
+	 WATEROS_USER_CFLAGS="$$flags" $(MAKE) -C ../user vf2_disk_latest ARCH=rv \
+		VF2_BOOT_DIR="$(abspath $(VF2_BOOT_DIR))" VF2_BOOT_UI="$(abspath $(VF2_BOOT_UI))" \
+		VF2_DISK_IMAGE="$(abspath $(VF2_DD_IMAGE))" \
+		FILESYSTEM_IMAGES="$(FILESYSTEM_IMAGES_ABS)" FILESYSTEM_TYPES="$(FILESYSTEM_TYPES)"
 
 dd_img_vf2:
 	@test -n "$(DEVICE)" || { $(call ERROR_CMD,请先指定目标块设备 variable=DEVICE example=/dev/sdX image=$(VF2_DD_IMAGE),2); exit 2; }
@@ -693,19 +577,8 @@ dd_img_2k1000:
 	@test -n "$(DEVICE)" || { $(call ERROR_CMD,请先指定目标块设备 variable=DEVICE example=/dev/sdX image=$(LA2K_DD_IMAGE),2); exit 2; }
 	@bash ./scripts/real-hardware/dd_image.sh "$(LA2K_DD_IMAGE)" "$(DEVICE)"
 
-# rv_link_app_asm:
-# 	$(call INFO, "开始生成批处理系统的 asm 文件...")
-# 	@bash ./scripts/maintenance/rv_link_app_gen.bash
-# 	$(call INFO, "批处理系统的 asm 文件生成完成！详见./src/riscv/assembly_code/linke_app.asm")
-
 check: validate-config $(SELECTED_CHECK_TARGET)
 	$(call INFO, "ARCH=$(ARCH) PROFILE=$(PROFILE) check 完成！")
-
-rv_user_mode_program:
-	$(call INFO, "开始为 riscv 平台生成用户态测试用程序...")
-	@$(MAKE) -C $(user_mode_program_root_dir) all
-	$(call INFO, "riscv 平台用户态测试用程序生成完成！")
-
 
 clean:
 	$(call INFO, "开始清理构建产物...")
@@ -725,12 +598,12 @@ all_start_info:
 all: all_start_info
 	@find . -maxdepth 1 \( -type f -o -type l \) -name 'kernel-*' -delete
 	$(call INFO, "构建 riscv64 决赛交付内核 kernel-rv...")
-	@cargo build --release --target riscv64gc-unknown-none-elf \
+	@cargo build --locked --target-dir ./target --release --target riscv64gc-unknown-none-elf \
 		--no-default-features \
 		--features qemu-riscv64-opensbi,heap-tlsf
 	@cp ./target/riscv64gc-unknown-none-elf/release/wateros ./kernel-rv
 	$(call INFO, "构建 loongarch64 决赛交付内核 kernel-la...")
-	@cargo build --release --target loongarch64-unknown-none \
+	@cargo build --locked --target-dir ./target --release --target loongarch64-unknown-none \
 		--no-default-features \
 		--features qemu-loongarch64-virt,heap-tlsf
 	@cp ./target/loongarch64-unknown-none/release/wateros ./kernel-la

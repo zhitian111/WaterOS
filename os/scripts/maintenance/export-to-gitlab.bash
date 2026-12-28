@@ -9,10 +9,12 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 DEST_DIR="${HOME}/project/WaterOS_gitlab"
 INITRAMFS_INPUTS=(
+  configs/platforms
   user/initramfs
   user/configs/architectures.toml
   user/tools/initramfs.py
   user/tools/userland.py
+  user/tools/packaging_core
   user/packages/busybox
   user/vendor/busybox
   user/vendor/BUSYBOX_SOURCE.md

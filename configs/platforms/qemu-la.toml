@@ -1,0 +1,4 @@
+name = "QEMU virt · LoongArch"
+arch = "la"
+feature = "qemu-loongarch64-virt"
+runner = "qemu"

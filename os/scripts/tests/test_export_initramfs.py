@@ -29,6 +29,8 @@ class ExportInitramfsTests(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(SCRIPTS / name, dest)
         self.inputs = (
+            "configs/platforms/qemu-rv.toml", "user/tools/packaging_core/__init__.py",
+            "user/tools/packaging_core/cache.py",
             "os/src/main.rs", "os/names with spaces", "user/initramfs/init",
             "user/initramfs/lib/wateros/dispatch.sh", "user/configs/architectures.toml",
             "user/tools/userland.py", "user/tools/initramfs.py", "user/packages/busybox/build.py",

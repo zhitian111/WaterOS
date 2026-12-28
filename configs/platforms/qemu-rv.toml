@@ -1,0 +1,4 @@
+name = "QEMU virt · RISC-V / OpenSBI"
+arch = "rv"
+feature = "qemu-riscv64-opensbi"
+runner = "qemu"

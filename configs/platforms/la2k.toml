@@ -1,0 +1,10 @@
+name = "龙芯 2K1000"
+arch = "la"
+feature = "loongson2k1000la"
+runner = "uboot"
+layout = "boot-root"
+boot_size_mb = 16
+# LA264 缺少硬件非对齐访问。高地址内核运行还需要 large code model。
+rustflags = ["-C", "code-model=large", "-C", "target-feature=-ual"]
+build_std = ["core", "alloc"]
+user_cflags = ["-mstrict-align"]

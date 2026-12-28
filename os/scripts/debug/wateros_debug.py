@@ -60,12 +60,9 @@ from qemu_run import QemuConfigError, build_qemu_launch  # noqa: E402
 
 
 PROFILES = {
-    "rv-pre": ("rv", "pre", "kernel-rv-pre-gdb"),
-    "rv-final": ("rv", "final", "kernel-rv-final-gdb"),
-    "la-pre": ("la", "pre", "kernel-la-pre-gdb"),
-    "la-final": ("la", "final", "kernel-la-final-gdb"),
+    f"{arch}-{profile}": (arch, profile, f"kernel-{arch}-{profile}-gdb")
+    for arch in ("rv", "la") for profile in ("pre", "final")
 }
-
 ARCH_TO_QEMU = {"rv": "qemu-system-riscv64", "la": "qemu-system-loongarch64"}
 ARCH_TO_BINUTILS = {
     "rv": ["riscv64-unknown-elf-nm", "riscv64-elf-nm", "nm"],
@@ -1024,9 +1021,16 @@ def tee_output(process: subprocess.Popen, destination: Path) -> None:
 
 
 def build_debug_elf(
-    profile_name: str, faults: bool, build_timeout: float = 600.0
+    profile_name: str, faults: bool, build_timeout: float = 600.0, kernel: Path | None = None
 ) -> tuple[str, str, Path]:
     arch, profile, elf_name = PROFILES[profile_name]
+    if kernel is not None:
+        if faults:
+            raise DebugToolError("预构建内核的故障注入由编译配置决定")
+        elf = kernel.resolve()
+        if not elf.is_file() or doctor(arch, elf) != 0:
+            raise DebugToolError(f"调试 ELF 校验失败：{elf}")
+        return arch, profile, elf
     if doctor(arch, None) != 0:
         raise DebugToolError("host debug dependencies are incomplete")
     command = [
@@ -1222,7 +1226,7 @@ def collect_live_report(
 
 def command_run(args: argparse.Namespace) -> int:
     arch, profile, elf = build_debug_elf(
-        args.profile, args.faults, args.build_timeout
+        args.profile, args.faults, args.build_timeout, args.kernel
     )
     ensure_port_available(args.host, args.port)
     environment = debug_environment(args, elf, start_paused=False)
@@ -1297,7 +1301,7 @@ def command_run(args: argparse.Namespace) -> int:
 
 def command_server(args: argparse.Namespace) -> int:
     arch, profile, elf = build_debug_elf(
-        args.profile, args.faults, args.build_timeout
+        args.profile, args.faults, args.build_timeout, args.kernel
     )
     ensure_port_available(args.host, args.port)
     environment = debug_environment(args, elf, start_paused=args.start_paused)
@@ -1363,6 +1367,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_parser.add_argument("--elf", type=Path, help="额外检查指定内核 ELF 的诊断 ABI")
 
     run_parser = subparsers.add_parser("run", help="构建、启动并监测调试内核")
+    run_parser.add_argument("--kernel", type=Path, help="复用完整的 GDB ELF，不再构建")
     run_parser.add_argument("profile", choices=sorted(PROFILES), help="调试配置，例如 rv-pre 或 la-final")
     run_parser.add_argument("--smp", type=int, default=8, choices=range(1, 9), help="Guest CPU 数量，默认为 8")
     run_parser.add_argument("--host", default="127.0.0.1", help="GDB server 地址，默认为 127.0.0.1")
@@ -1381,6 +1386,7 @@ def build_parser() -> argparse.ArgumentParser:
     server_parser = subparsers.add_parser(
         "server", help="构建并启动供双终端调试使用的 GDB server"
     )
+    server_parser.add_argument("--kernel", type=Path, help="复用完整的 GDB ELF，不再构建")
     server_parser.add_argument("profile", choices=sorted(PROFILES), help="调试配置，例如 rv-pre 或 la-final")
     server_parser.add_argument("--smp", type=int, default=8, choices=range(1, 9), help="Guest CPU 数量，默认为 8")
     server_parser.add_argument("--host", default="127.0.0.1", help="GDB server 地址，默认为 127.0.0.1")

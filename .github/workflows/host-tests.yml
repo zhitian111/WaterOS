@@ -13,24 +13,24 @@ jobs:
   host:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: os
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Prepare Rust and test dependencies
+      - name: Prepare Rust, host graphics tests and disk image tools
         run: |
-          command -v mke2fs
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential patch e2fsprogs fdisk dosfstools mtools
+          for tool in cc patch mke2fs debugfs e2fsck dumpe2fs sfdisk mkfs.vfat mcopy; do
+            command -v "$tool"
+          done
+          cd os
           make setup-rust
           cargo fetch --locked
           python3 scripts/testing/host_tests.py --fetch
-      - name: Run offline host tests and audit current guides
-        env:
-          CARGO_NET_OFFLINE: "true"
-          RUSTUP_AUTO_INSTALL: "0"
+      - name: Run offline kernel host tests, guide audits and userspace tests
         run: |
-          make test-host
-          (cd ../user && python3 -m unittest tests.test_package_cache)
+          ./wos --no-local test host --board qemu-rv --profile release --offline
+          ./wos --no-local test user --board qemu-rv --profile release --offline
           git diff --exit-code

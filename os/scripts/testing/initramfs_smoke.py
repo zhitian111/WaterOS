@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,18 +38,46 @@ def ext4(tree: Path) -> Path:
     return image
 
 
-def boot(settings: list[str], name: str, expected: list[str], timeout: int, *,
+@dataclass(frozen=True)
+class SmokeKernel:
+    arch: str
+    smp: int
+    path: Path
+
+    @classmethod
+    def prepare(cls, args) -> SmokeKernel:
+        if args.kernel:
+            path = args.kernel.resolve()
+        else:
+            if not getattr(args, "no_build", False):
+                subprocess.run(["make", "build", f"ARCH={args.arch}", "PROFILE=pre",
+                                "MODE=auto", "SCRIPT=", "GUEST_SHELL=", f"SMP={args.smp}",
+                                "SNAPSHOT=1", "WRITE_DISK=0", "GRAPHICS=0"], cwd=ROOT, check=True)
+            suffix = "-gdb" if os.environ.get("GDB_BUILD") == "1" else ""
+            path = ROOT / f"kernel-{args.arch}-pre{suffix}"
+        if not path.is_file():
+            raise RuntimeError(f"内核不存在 {path}")
+        return cls(args.arch, args.smp, path)
+
+
+def boot(settings: SmokeKernel, name: str, expected: list[str], timeout: int, *,
          disk: Path | None = None, archive: Path | None = None) -> None:
-    command = ["make", "boot", *settings, f"SDCARD={disk or 'none'}", f"INITRD={archive or ''}"]
+    command = [sys.executable, "-B", "scripts/run/qemu_run.py", "--arch", settings.arch,
+               "--profile", "pre"]
+    environment = dict(os.environ, WOS_QEMU_HOSTFWD="", WOS_QEMU_SNAPSHOT="1",
+                       WOS_WRITE_DISK="0", WOS_QEMU_GDB="0", WOS_GRAPHICS="0",
+                       WOS_QEMU_DISPLAY="none", WOS_SMP=str(settings.smp),
+                       WOS_KERNEL=str(settings.path), WOS_SDCARD=str(disk or "none"),
+                       WOS_INITRD=str(archive or ""))
     print(f"[smoke] {name}", flush=True)
     timed_out = False
-    with subprocess.Popen(command, cwd=ROOT, env=dict(os.environ, WOS_QEMU_HOSTFWD=""),
+    with subprocess.Popen(command, cwd=ROOT, env=environment,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           start_new_session=True) as process:
         try:
             output, _ = process.communicate(timeout=timeout)
         except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-            # make、启动脚本与 QEMU 位于同一个独立进程组。
+            # 启动脚本与 QEMU 位于同一个独立进程组。
             os.killpg(process.pid, signal.SIGKILL)
             output, _ = process.communicate()
             if isinstance(error, KeyboardInterrupt):
@@ -70,7 +99,7 @@ def boot(settings: list[str], name: str, expected: list[str], timeout: int, *,
     print(f"[smoke] {name} 通过", flush=True)
 
 
-def run(settings: list[str], arch: str, tmp: Path, timeout: int) -> None:
+def run(settings: SmokeKernel, arch: str, tmp: Path, timeout: int) -> None:
     architecture = userland.load_architecture(arch)
     package, _ = userland.build_package(userland.load_package("busybox"), architecture,
                                         userland.default_jobs(), userland.compiler_version(architecture))
@@ -133,13 +162,12 @@ def main() -> int:
     parser.add_argument("--arch", required=True, choices=("rv", "la"), help="目标架构")
     parser.add_argument("--smp", type=int, choices=range(1, 9), default=2, help="Guest CPU 数量")
     parser.add_argument("--timeout", type=int, default=60, help="单次启动和关机限时，单位为秒")
+    parser.add_argument("--kernel", type=Path, help="复用指定的 auto 内核 ELF，跳过构建")
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("--timeout 必须为正数")
-    settings = [f"ARCH={args.arch}", "PROFILE=pre", "MODE=auto", f"SMP={args.smp}",
-                "SNAPSHOT=1", "WRITE_DISK=0", "GRAPHICS=0", "SCRIPT=", "GUEST_SHELL="]
     try:
-        subprocess.run(["make", "build", *settings], cwd=ROOT, check=True)
+        settings = SmokeKernel.prepare(args)
         with tempfile.TemporaryDirectory(prefix="wateros-initramfs-") as tmp:
             run(settings, args.arch, Path(tmp), args.timeout)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:

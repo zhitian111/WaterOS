@@ -39,12 +39,14 @@ jobs:
         env:
           CARGO_NET_OFFLINE: 'true'
           RUSTUP_AUTO_INSTALL: '0'
+          WOS_OFFLINE: '1'
         run: |
           df -h .
+          # Cargo defaults are an independent entry point. wos always selects explicit features.
           (cd os && cargo check --locked --offline --target riscv64gc-unknown-none-elf)
-          for arch in rv la; do
-            make -C os "${arch}_check"
-            make -C os "${arch}_check" EXTRA_FEATURES=self_test,user-graphics
+          for board in qemu-rv qemu-la; do
+            ./wos --no-local check --board "$board" --profile release --offline
+            ./wos --no-local check --board "$board" --profile release --offline --features self_test,user-graphics
           done
           make all
           # os/Makefile validates its own outputs. Also check the root copies.
@@ -62,12 +64,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: rv
+          - board: qemu-rv
             target: riscv64
-          - arch: la
+          - board: qemu-la
             target: loongarch64
     env:
-      ARCH: ${{ matrix.arch }}
+      BOARD: ${{ matrix.board }}
       QEMU_TARGET: ${{ matrix.target }}
       QEMU_VERSION: '11.0.2'
       WOS_QEMU_HOSTFWD: ''
@@ -115,19 +117,22 @@ jobs:
           echo "$RUNNER_TEMP/wateros-qemu/bin" >> "$GITHUB_PATH"
           export PATH="$RUNNER_TEMP/wateros-qemu/bin:$PATH"
           "qemu-system-$QEMU_TARGET" --version
-          make setup ARCH="$ARCH"
+          ./wos --no-local setup --board "$BOARD" --profile release
           df -h .
 
       - name: Test kernel behavior and boot on temporary disks
         timeout-minutes: 25
-        env:
-          CARGO_NET_OFFLINE: 'true'
-          RUSTUP_AUTO_INSTALL: '0'
         run: |
-          # Both runners write kernel-<arch>-pre. Keep them sequential.
-          make test-qemu ARCH="$ARCH" SMP=2 EXTRA_FEATURES=self_test
+          ./wos --no-local test qemu --board "$BOARD" --profile release --offline --smp 2 --features self_test
           for smp in 2 8; do
-            make test-qemu ARCH="$ARCH" SMP="$smp"
-            make test-boot ARCH="$ARCH" SMP="$smp"
+            ./wos --no-local test qemu --board "$BOARD" --profile release --offline --smp "$smp"
+            ./wos --no-local test boot --board "$BOARD" --profile release --offline --smp "$smp"
           done
+          # Exercise the system image produced by the selected board, including disk init.
+          set -o pipefail
+          log="$RUNNER_TEMP/wateros-system.log"
+          timeout 180 ./wos --no-local run --board "$BOARD" --preset minimal --offline \
+            --mode run --script /etc/init.d/rcS 2>&1 | tee "$log"
+          grep -F '[init] dispatch mode=run root=system' "$log"
+          grep -F '[init] program=/etc/init.d/rcS exit_code=0' "$log"
           git diff --exit-code

@@ -1,5 +1,7 @@
 """Exercise setup policy without starting Rust installers or changing machine settings."""
 
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import os
 from pathlib import Path
 import sys
@@ -36,6 +38,61 @@ class EnvironmentTests(unittest.TestCase):
                 patch.object(env.subprocess, "run") as run:
             self.assertIn("RV_CROSS_COMPILE", env.check_guest("rv", True)[0])
             run.assert_not_called()
+
+    def test_board_infers_architecture_and_old_invocations_still_select_qemu(self):
+        for args, arch, board in (
+            ([], "rv", None),
+            (["--arch", "la"], "la", None),
+            (["--board", "la2k"], "la", "la2k"),
+            (["--arch", "rv", "--board", "vf2"], "rv", "vf2"),
+        ):
+            with self.subTest(args=args), patch.object(sys, "argv", ["environment.py", *args]), \
+                    patch.object(env, "check_rust", return_value=[]), \
+                    patch.object(env, "check_guest", return_value=[]) as guest:
+                self.assertEqual(env.main(), 0)
+                guest.assert_called_once_with(arch, False, env.board_named(board) if board else None)
+
+    def test_mismatched_or_unknown_board_fails_before_any_install(self):
+        for board in ("la2k", "unknown", "qemu-rv"):
+            with self.subTest(board=board), redirect_stderr(StringIO()), \
+                    patch.object(sys, "argv", ["environment.py", "--arch", "rv",
+                                               "--board", board, "--install"]), \
+                    patch.object(env.subprocess, "run") as run, \
+                    patch.object(env, "check_rust") as rust:
+                with self.assertRaises(SystemExit) as error:
+                    env.main()
+                self.assertEqual(error.exception.code, 2)
+                run.assert_not_called()
+                rust.assert_not_called()
+
+    def test_board_tools_and_static_probe_follow_boot_layout_without_qemu(self):
+        with patch.object(sys, "path", [str(env.USER / "tools"), *sys.path]):
+            import userland
+
+        common = {"sfdisk", "mkfs.ext4", "mkfs.vfat", "mcopy"}
+        for name, specific in (("vf2", {"riscv64-linux-gnu-objcopy", "mmd"}),
+                               ("la2k", {"loongarch64-linux-gnu-objcopy", "dtc", "mkimage"})):
+            board = env.board_named(name)
+            tools = common | specific
+            with self.subTest(name=name), redirect_stdout(StringIO()), redirect_stderr(StringIO()) as warning, \
+                    patch.dict(os.environ, {"RV_CROSS_COMPILE": "rv-", "LA_CROSS_COMPILE": "la-",
+                                            "WATEROS_USER_CFLAGS": "-O2"}, clear=True), \
+                    patch.object(userland, "doctor", return_value=[]) as doctor, \
+                    patch.object(userland, "compiler_version", return_value="test compiler"), \
+                    patch.object(env.shutil, "which", side_effect=lambda tool: tool in tools), \
+                    patch.object(env, "output") as version:
+                self.assertEqual(env.check_guest(board.arch, False, board), [])
+                flags = doctor.call_args.args[0].cflags
+                self.assertIn("-O2", flags)
+                self.assertEqual("-mstrict-align" in flags, name == "la2k")
+                if name == "vf2":
+                    self.assertIn("mkimage", warning.getvalue())
+                version.assert_not_called()
+                for tool in sorted(tools):
+                    with self.subTest(missing=tool):
+                        tools.remove(tool)
+                        self.assertIn(tool, " ".join(env.check_disk_tools(board)))
+                        tools.add(tool)
 
     def test_legacy_installers_only_invoke_project_installer(self):
         for name in ("rust-install.sh", "rustc_target_tools_install.sh", "toolchain_install.bash"):

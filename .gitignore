@@ -44,3 +44,9 @@ AGENTS.md
 !/os/AGENTS.md
 AGENT.md
 SKILL.md
+
+# WaterOS 开发配置与按配置隔离的产物
+/configs/local.toml
+/out/
+
+!/user/AGENTS.md

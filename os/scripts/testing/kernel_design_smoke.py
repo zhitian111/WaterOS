@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from initramfs_smoke import ROOT, ChineseArgumentParser, boot, executable, ext4, userland
+from initramfs_smoke import ChineseArgumentParser, SmokeKernel, boot, executable, ext4, userland
 
 SOURCES = Path(__file__).resolve().with_name("kernel_design")
 
@@ -91,7 +91,7 @@ def prepare_compat(arch: str, compiler: str, flags: tuple[str, ...], tree: Path)
                      for name in ("dynamic", "padded"))
 
 
-def run(arch: str, cases: list[str], tree: Path, settings: list[str], timeout: int) -> None:
+def run(arch: str, cases: list[str], tree: Path, settings: SmokeKernel, timeout: int) -> None:
     architecture = userland.load_architecture(arch)
     compiler = architecture.cross_compile + "gcc"
     directory = tree / "glibc"
@@ -124,14 +124,12 @@ def main() -> int:
     parser.add_argument("--smp", type=int, choices=range(1, 9), default=2, help="Guest CPU 数量")
     parser.add_argument("--timeout", type=int, default=60, help="单次启动至关机的限时秒数")
     parser.add_argument("--no-build", action="store_true", help="使用已构建的 auto 内核")
+    parser.add_argument("--kernel", type=Path, help="复用指定的 auto 内核 ELF，跳过构建")
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("--timeout 必须为正数")
-    settings = [f"ARCH={args.arch}", "PROFILE=pre", "MODE=auto", f"SMP={args.smp}",
-                "SNAPSHOT=1", "WRITE_DISK=0", "GRAPHICS=0", "SCRIPT=", "GUEST_SHELL="]
     try:
-        if not args.no_build:
-            subprocess.run(["make", "build", *settings], cwd=ROOT, check=True)
+        settings = SmokeKernel.prepare(args)
         with tempfile.TemporaryDirectory(prefix="wateros-design-") as tmp:
             run(args.arch, args.case or cases, Path(tmp) / "disk", settings, args.timeout)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
